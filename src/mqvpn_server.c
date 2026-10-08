@@ -1749,8 +1749,12 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
 
         size_t need = stream->capsule_len + (size_t)n;
         if (need > MAX_CAPSULE_BUF) {
-            LOG_E(s, "server capsule buffer overflow");
-            break;
+            /* The CONNECT-IP stream carries the tunnel control plane; once a
+             * chunk is dropped the capsule framing is lost and the stream can
+             * never resynchronise. Fail the connection (xquic closes it on a
+             * negative read-notify return) so the client reconnects. */
+            LOG_E(s, "server capsule buffer overflow, closing connection");
+            return -1;
         }
         if (need > stream->capsule_cap) {
             size_t new_cap = stream->capsule_cap ? stream->capsule_cap * 2 : 4096;
@@ -1762,7 +1766,10 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
                 new_cap *= 2;
             }
             uint8_t *nb = realloc(stream->capsule_buf, new_cap);
-            if (!nb) break;
+            if (!nb) {
+                LOG_E(s, "server capsule buffer allocation failed, closing connection");
+                return -1;
+            }
             stream->capsule_buf = nb;
             stream->capsule_cap = new_cap;
         }
