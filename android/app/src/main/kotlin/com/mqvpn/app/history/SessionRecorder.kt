@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 mp0rta and mqvpn contributors
+
+package com.mqvpn.app.history
+
+import android.content.Context
+import com.mqvpn.app.data.DemoSettings
+import com.mqvpn.app.data.SettingsRepository
+import com.mqvpn.app.data.SplitChoice
+import com.mqvpn.app.data.splitChoice
+import com.mqvpn.sdk.core.MqvpnManager
+import com.mqvpn.sdk.core.model.MqvpnState
+import com.mqvpn.sdk.core.model.PathInfo
+import com.mqvpn.sdk.core.model.VpnStats
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Records every VPN session into [SessionHistoryStore], independent of the UI:
+ * it lives in the application process (started from MqvpnApplication.onCreate)
+ * and reads the same process-wide flows the ViewModel does, so a session is
+ * recorded even while no activity is open.
+ *
+ * All work runs on one single-threaded dispatcher, so the accumulator and the
+ * store need no locking.
+ */
+@Singleton
+class SessionRecorder(
+    private val state: StateFlow<MqvpnState>,
+    private val stats: StateFlow<VpnStats>,
+    private val paths: StateFlow<List<PathInfo>>,
+    private val settings: Flow<DemoSettings>,
+    private val store: SessionHistoryStore,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long,
+    private val nanoClock: () -> Long,
+) {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Inject constructor(
+        manager: MqvpnManager,
+        settingsRepository: SettingsRepository,
+        @ApplicationContext context: Context,
+    ) : this(
+        manager.vpnState, manager.stats, manager.paths, settingsRepository.settings,
+        SessionHistoryStore(context.filesDir),
+        CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1)),
+        System::currentTimeMillis, System::nanoTime,
+    )
+
+    private val _history = MutableStateFlow<List<SessionRecord>>(emptyList())
+
+    /** Finished sessions, newest first. */
+    val history: StateFlow<List<SessionRecord>> = _history.asStateFlow()
+
+    private var current: SessionAccumulator? = null
+    private var ticker: Job? = null
+    private var wasConnected = false
+    private var started = false
+
+    /** Idempotent. Recovers a session the previous process could not finish, then records. */
+    fun start() {
+        if (started) return
+        started = true
+        scope.launch {
+            publish(store.recoverOngoing())
+            state.collect { onState(it) }
+        }
+    }
+
+    fun clear() {
+        scope.launch {
+            store.clear()
+            current?.let { store.saveOngoing(it.snapshot(clock(), EndReason.INTERRUPTED)) }
+            publish(emptyList())
+        }
+    }
+
+    private suspend fun onState(s: MqvpnState) {
+        when (s) {
+            is MqvpnState.Connected -> {
+                if (current == null) {
+                    val cfg = settings.firstOrNull()
+                    current = SessionAccumulator(clock(), cfg?.serverAddress.orEmpty(), cfg?.let(::modeLabel).orEmpty())
+                }
+                wasConnected = true
+                if (ticker?.isActive != true) ticker = scope.launch { tickLoop() }
+            }
+            is MqvpnState.Reconnecting -> {
+                stopTicker()
+                if (wasConnected) current?.onReconnect()
+                wasConnected = false
+            }
+            is MqvpnState.Connecting -> {
+                // mid-session handshake: keep the session, pause sampling
+                stopTicker()
+                current?.pause()
+                wasConnected = false
+            }
+            is MqvpnState.Disconnected -> finish(EndReason.DISCONNECTED, null)
+            is MqvpnState.Error -> finish(EndReason.ERROR, s.error.message)
+        }
+    }
+
+    private fun finish(reason: EndReason, errorText: String?) {
+        stopTicker()
+        wasConnected = false
+        val acc = current ?: return // never got connected: nothing to record
+        current = null
+        // Last sample: catches the bytes since the final tick. If the service already
+        // zeroed the metrics, the counters read that as a reset and keep their totals.
+        acc.onTick(nanoClock(), stats.value, paths.value)
+        publish(store.add(acc.snapshot(clock(), reason, errorText)))
+        store.clearOngoing()
+    }
+
+    private suspend fun tickLoop() {
+        var n = 0
+        while (true) {
+            current?.onTick(nanoClock(), stats.value, paths.value)
+            if (++n % CHECKPOINT_EVERY_TICKS == 0) {
+                current?.let { store.saveOngoing(it.snapshot(clock(), EndReason.INTERRUPTED)) }
+            }
+            delay(1_000)
+        }
+    }
+
+    private fun stopTicker() {
+        ticker?.cancel()
+        ticker = null
+    }
+
+    private fun publish(oldestFirst: List<SessionRecord>) {
+        _history.value = oldestFirst.asReversed().toList()
+    }
+
+    private companion object {
+        const val CHECKPOINT_EVERY_TICKS = 30
+
+        fun modeLabel(s: DemoSettings): String = buildList {
+            add(
+                when (s.splitChoice()) {
+                    SplitChoice.THROUGHPUT -> "Throughput"
+                    SplitChoice.LOW_LATENCY -> "Low latency"
+                    SplitChoice.REDUNDANT -> "Redundant"
+                    SplitChoice.BACKUP -> "Backup"
+                },
+            )
+            if (s.hybridEnabled) add("TCP boost")
+            if (s.reorderEnabled) add("Reorder")
+        }.joinToString(" · ")
+    }
+}
