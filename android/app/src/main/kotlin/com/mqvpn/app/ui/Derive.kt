@@ -52,6 +52,9 @@ private fun ifaceType(iface: String): PathType = when {
     else -> PathType.OTHER
 }
 
+/** "Wi-Fi" / "Cellular" / … for a path interface name (session history). */
+fun ifaceDisplayName(iface: String): String = ifaceType(iface).let { if (it == PathType.OTHER) iface else it.cardName() }
+
 private const val PATH_STATUS_ACTIVE = 1 // see pathStatusName in EventLog.kt
 
 /** Unavailable sub-lines: desktop "No cable" (backend.ts:86) and the phone mock's Bluetooth line. */

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,12 +24,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mqvpn.app.ui.BufferWaitCard
 import com.mqvpn.app.ui.Direction
 import com.mqvpn.app.ui.MqvpnViewModel
 import com.mqvpn.app.ui.RateChartCard
 import com.mqvpn.app.ui.ReorderRateCard
+import com.mqvpn.app.ui.SessionHistoryViewModel
 import com.mqvpn.app.ui.SettingsViewModel
 import com.mqvpn.app.ui.fmtElapsed
 import com.mqvpn.app.ui.theme.LocalMqColors
@@ -42,6 +45,7 @@ fun StatsScreen(
     settingsVm: SettingsViewModel,
     onGoHome: () -> Unit,
     modifier: Modifier = Modifier,
+    historyVm: SessionHistoryViewModel = hiltViewModel(),
 ) {
     val c = LocalMqColors.current
     val state by vm.vpnState.collectAsStateWithLifecycle()
@@ -51,6 +55,7 @@ fun StatsScreen(
     val loss by vm.lossPct.collectAsStateWithLifecycle()
     val elapsed by vm.elapsedSec.collectAsStateWithLifecycle()
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
+    val sessions by historyVm.history.collectAsStateWithLifecycle()
     // Charts take the wall clock; a new sample (1 Hz) is what triggers recomposition.
     val nowMs = remember(history, reorder) { System.currentTimeMillis() }
 
@@ -93,7 +98,7 @@ fun StatsScreen(
             }
         } else {
             Column(
-                Modifier.fillMaxSize().padding(top = 80.dp),
+                Modifier.fillMaxWidth().padding(top = 40.dp, bottom = 24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -103,11 +108,12 @@ fun StatsScreen(
                     modifier = Modifier.clickable(onClick = onGoHome).padding(8.dp))
             }
         }
+        SessionHistorySection(sessions, historyVm::clear)
     }
 }
 
 /** desktop fmtMB: whole MB under 1000, else GB with two decimals. */
-private fun fmtBytes(bytes: Long): String {
+internal fun fmtBytes(bytes: Long): String {
     val mb = bytes / 1_000_000.0
     return if (mb < 1000) String.format(Locale.US, "%.0f MB", mb) else String.format(Locale.US, "%.2f GB", mb / 1000)
 }
