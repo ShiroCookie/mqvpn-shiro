@@ -3,6 +3,8 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.sdk.core.model.MqvpnConfig
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -234,6 +236,35 @@ fun SettingsScreen(
                         "Carry TCP over its own lane — " + s.hybridTcpModeEnum().name.lowercase().replaceFirstChar(Char::uppercase),
                         s.hybridEnabled, editable, last = false, onOpen = { onNavigate("hybridDetail") },
                     ) { v -> settingsVm.update { it.copy(hybridEnabled = v) } }
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        OutlinedTextField(
+                            value = s.dnsServers,
+                            onValueChange = { t -> settingsVm.update { it.copy(dnsServers = t) } },
+                            label = { Text("DNS servers") },
+                            placeholder = { Text(MqvpnConfig.DEFAULT_DNS.joinToString(", ")) },
+                            isError = !s.dnsValid(),
+                            supportingText = {
+                                Text(
+                                    if (!s.dnsValid()) "Only IP addresses, separated by commas"
+                                    else "Used while connected, e.g. your home router to resolve local names. Empty = ${MqvpnConfig.DEFAULT_DNS.joinToString(", ")}",
+                                )
+                            },
+                            singleLine = true,
+                            enabled = editable,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Hairline()
+                    Column(Modifier.padding(vertical = 11.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Packet size (MTU)", color = c.text, fontSize = 13.sp)
+                        for ((mtu, label, dim) in MTU_OPTIONS) {
+                            SplitRadio(s.pathMtu == mtu, editable, label, dim, c) {
+                                settingsVm.update { it.copy(pathMtu = mtu) }
+                            }
+                        }
+                    }
+                    Hairline()
                     ToggleRow(
                         "Native packet path (experimental)",
                         "Read outgoing packets in native code, without the Kotlin hop per packet",
@@ -287,6 +318,13 @@ fun SettingsScreen(
         )
     }
 }
+
+/** Smaller packets get through mobile networks with a lower MTU (464XLAT/CLAT, tunnels) at a little overhead. */
+private val MTU_OPTIONS = listOf(
+    Triple(0, "Automatic", "Full-size packets (default)"),
+    Triple(1400, "1400", "If some networks connect but nothing loads"),
+    Triple(1280, "1280", "Smallest, works on every network"),
+)
 
 private val SPLIT_OPTIONS = listOf(
     Triple(SplitChoice.THROUGHPUT, "Throughput", "(recommended) — by each connection’s capacity"),

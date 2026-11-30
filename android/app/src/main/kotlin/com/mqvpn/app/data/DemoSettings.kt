@@ -45,6 +45,10 @@ data class DemoSettings(
     val ackOnFastestPath: Boolean = false,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
     val serverPin: String = "",
+    /** DNS servers for the tunnel, comma/space separated IP literals; "" = the SDK default. */
+    val dnsServers: String = "",
+    /** Largest packet the networks carry (MqvpnConfig.pathMtu); 0 = automatic (default size). */
+    val pathMtu: Int = 0,
 ) {
     enum class SchedulerChoice { DEFAULT, MIN_RTT, WLB, FAILOVER }
 
@@ -80,6 +84,17 @@ data class DemoSettings(
             tokens.all { (it.toIntOrNull() ?: -1) in 1..65535 }
     }
 
+    private fun dnsTokens(): List<String> =
+        dnsServers.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** The DNS list as written; empty when [dnsServers] is blank. Call only when [dnsValid]. */
+    fun parsedDnsServers(): List<String> = dnsTokens().distinct()
+
+    /** Every entry is an IPv4 or IPv6 address (no host names: they would need DNS themselves). */
+    fun dnsValid(): Boolean = dnsTokens().all { isIpLiteral(it) }
+
+    fun pathMtuValid(): Boolean = pathMtu == 0 || pathMtu in 1280..9000
+
     fun distinctValidPortCount(): Int = parsedReorderPorts().distinct().size
 
     /** Tokens that are non-blank after trimming but don't parse as a valid 1..65535 port. */
@@ -110,6 +125,8 @@ data class DemoSettings(
             hybridEnabled = hybridEnabled,
             hybridTcpMode = hybridTcpModeEnum(),
             bluetoothPathEnabled = bluetoothPathEnabled,
+            dnsServers = parsedDnsServers().ifEmpty { MqvpnConfig.DEFAULT_DNS },
+            pathMtu = pathMtu,
             nativeTunPath = nativeTunPath,
             ackOnFastestPath = ackOnFastestPath,
             wifiPathEnabled = pathWifi,
@@ -141,7 +158,7 @@ data class DemoSettings(
     fun pathPolicyValid(): Boolean = pathWifi || pathCellular || pathEthernet || bluetoothPathEnabled
 
     fun isValid(): Boolean = hostValid() && portValid() && reorderPortsValid() &&
-        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid()
+        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid()
 
     companion object {
         /**
@@ -156,6 +173,27 @@ data class DemoSettings(
         /** Mirrors `MQVPN_REDUNDANT_MAX_PORTS` in libmqvpn. */
         const val MAX_REDUNDANT_PORTS = 16
     }
+}
+
+/** IPv4 dotted quad or IPv6 (with at most one "::", optional trailing IPv4), no zone id. */
+fun isIpLiteral(s: String): Boolean {
+    val v4 = Regex("^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$")
+    if (v4.matches(s)) return true
+    if (':' !in s || s.length > 45) return false
+    var t = s
+    val lastColon = t.lastIndexOf(':')
+    if ('.' in t.substring(lastColon + 1)) {
+        if (!v4.matches(t.substring(lastColon + 1))) return false
+        t = t.substring(0, lastColon + 1) + "0:0"
+    }
+    val halves = t.split("::")
+    if (halves.size > 2) return false
+    fun groups(h: String): List<String>? =
+        if (h.isEmpty()) emptyList() else h.split(':').takeIf { g -> g.all { Regex("^[0-9a-fA-F]{1,4}$").matches(it) } }
+    val a = groups(halves[0]) ?: return false
+    val b = if (halves.size == 2) groups(halves[1]) ?: return false else emptyList()
+    val n = a.size + b.size
+    return if (halves.size == 2) n <= 7 else n == 8
 }
 
 /** The desktop-style "how to split traffic" choices, plus BACKUP (failover). */

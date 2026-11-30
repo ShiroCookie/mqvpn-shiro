@@ -50,7 +50,7 @@ data class MqvpnConfig(
     val reconnect: Boolean = true,
     val reconnectIntervalSec: Int = 5,
     val killSwitch: Boolean = false,
-    val dnsServers: List<String> = listOf("8.8.8.8", "1.1.1.1"),
+    val dnsServers: List<String> = DEFAULT_DNS,
     val reorderEnabled: Boolean = false,
     val reorderProfile: ReorderProfile = ReorderProfile.CELLULAR_BOND,
     val reorderPorts: List<Int> = emptyList(),
@@ -180,6 +180,9 @@ data class MqvpnConfig(
     fun toJson(): String = Json.encodeToString(serializer(), this)
 
     companion object {
+        /** DNS servers when none are configured. */
+        val DEFAULT_DNS: List<String> = listOf("8.8.8.8", "1.1.1.1")
+
         fun fromJson(json: String): MqvpnConfig =
             Json.decodeFromString(serializer(), json)
     }
