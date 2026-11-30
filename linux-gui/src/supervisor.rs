@@ -9,6 +9,7 @@
 
 use crate::config::{write_private, Settings};
 use crate::ifaces::{self, Iface};
+use crate::routes;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
@@ -143,9 +144,30 @@ struct Sup {
     pending: Option<(String, Instant)>,
     backoff: Duration,
     retry_at: Option<Instant>,
+    routes_checked: Instant,
 }
 
+/// Seconds between checks that the split-tunnel routes are still there.
+const ROUTE_CHECK: Duration = Duration::from_secs(10);
+
 impl Sup {
+    /// Split tunnel: put the configured networks on the TUN device.
+    fn apply_routes(&mut self, why: &str) {
+        let Some(s) = self.settings.clone() else { return };
+        let nets = s.split_nets();
+        if nets.is_empty() {
+            return;
+        }
+        self.routes_checked = Instant::now();
+        let errs = routes::apply(&nets, &s.tun_name);
+        let list: Vec<String> = nets.iter().map(|n| n.to_string()).collect();
+        if errs.is_empty() {
+            self.log(format!("[mqvpn-gui] Routen {why}: {} → {}", list.join(", "), s.tun_name));
+        } else {
+            self.log(format!("[mqvpn-gui] Routen-Fehler: {}", errs.join("; ")));
+        }
+    }
+
     fn send(&mut self, ev: &Event) {
         let mut o = self.out.lock();
         let _ = writeln!(o, "{}", serde_json::to_string(ev).unwrap());
@@ -285,6 +307,13 @@ impl Sup {
             }
             Some(p) => {
                 let reason = restart_reason(&s, &list, &p.paths);
+                if self.state == State::Connected && self.routes_checked.elapsed() >= ROUTE_CHECK {
+                    let nets = s.split_nets();
+                    self.routes_checked = Instant::now();
+                    if !nets.is_empty() && !routes::present(&nets, &s.tun_name) {
+                        self.apply_routes("erneuert");
+                    }
+                }
                 match (reason, self.pending.take()) {
                     (None, _) => {}
                     (Some(r), Some((old, since))) if old == r => {
@@ -322,7 +351,13 @@ impl Sup {
                 self.status(State::Stopped, "Getrennt");
             }
             Msg::Log(gen, line) => {
-                if self.proc.as_ref().is_some_and(|p| p.gen == gen) {
+                let current = self.proc.as_ref().is_some_and(|p| p.gen == gen);
+                if current && line.contains("TUN ") && line.contains(" configured:") {
+                    self.log(line);
+                    self.apply_routes("gesetzt");
+                    return true;
+                }
+                if current {
                     if let Some(st) = state_from_log(&line) {
                         if st != self.state {
                             let msg = match st {
@@ -377,6 +412,7 @@ pub fn run() -> i32 {
         pending: None,
         backoff: Duration::from_secs(2),
         retry_at: None,
+        routes_checked: Instant::now(),
     };
     sup.status(State::Stopped, "Bereit");
     let mut next_tick = Instant::now() + Duration::from_secs(1);
