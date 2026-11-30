@@ -1,3 +1,4 @@
+mod bypass;
 mod client;
 mod config;
 mod gui;

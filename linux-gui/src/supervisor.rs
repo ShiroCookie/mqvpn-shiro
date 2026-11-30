@@ -7,11 +7,13 @@
 //! mqvpn re-activates the path itself when it comes back. Closing stdin (GUI
 //! quit or crash) stops mqvpn and ends the supervisor.
 
+use crate::bypass::{self, Bypass};
 use crate::config::{write_private, Settings};
 use crate::ifaces::{self, Iface};
 use crate::routes;
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
+use std::net::ToSocketAddrs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
@@ -145,7 +147,13 @@ struct Sup {
     backoff: Duration,
     retry_at: Option<Instant>,
     routes_checked: Instant,
+    bypass: Bypass,
+    bypass_checked: Option<Instant>,
+    /// Resolved mqvpn server addresses: never turned into exceptions.
+    server_ips: Vec<std::net::IpAddr>,
 }
+
+const BYPASS_CHECK: Duration = Duration::from_secs(5);
 
 /// Seconds between checks that the split-tunnel routes are still there.
 const ROUTE_CHECK: Duration = Duration::from_secs(10);
@@ -277,8 +285,28 @@ impl Sup {
         self.status(State::Connecting, format!("Verbinde über {}", names.join(", ")));
     }
 
+    fn sync_bypass(&mut self, force: bool) {
+        let Some(s) = self.settings.clone() else { return };
+        if !force && self.bypass_checked.is_some_and(|t| t.elapsed() < BYPASS_CHECK) {
+            return;
+        }
+        self.bypass_checked = Some(Instant::now());
+        let entries = bypass::parse_list(&s.bypass).unwrap_or_default();
+        let server_ips = self.server_ips.clone();
+        for l in self.bypass.sync(&entries, &s.tun_name, &server_ips) {
+            self.log(format!("[mqvpn-gui] {l}"));
+        }
+    }
+
+    fn clear_bypass(&mut self) {
+        for l in self.bypass.clear() {
+            self.log(format!("[mqvpn-gui] {l}"));
+        }
+    }
+
     fn tick(&mut self) {
         let Some(s) = self.settings.clone() else { return };
+        self.sync_bypass(false);
         let list = ifaces::list();
 
         // mqvpn exited by itself?
@@ -336,7 +364,14 @@ impl Sup {
         match m {
             Msg::Cmd(Cmd::Apply { settings }) => {
                 let full_restart = self.settings.as_ref().is_none_or(|old| !same_connection(old, &settings));
+                self.server_ips = settings
+                    .server
+                    .trim()
+                    .to_socket_addrs()
+                    .map(|a| a.map(|a| a.ip()).collect())
+                    .unwrap_or_default();
                 self.settings = Some(settings);
+                self.sync_bypass(true);
                 self.backoff = Duration::from_secs(2);
                 self.retry_at = None;
                 if full_restart && self.proc.is_some() {
@@ -348,6 +383,7 @@ impl Sup {
             Msg::Cmd(Cmd::Stop) => {
                 self.settings = None;
                 self.stop_proc();
+                self.clear_bypass();
                 self.status(State::Stopped, "Getrennt");
             }
             Msg::Log(gen, line) => {
@@ -413,6 +449,9 @@ pub fn run() -> i32 {
         backoff: Duration::from_secs(2),
         retry_at: None,
         routes_checked: Instant::now(),
+        bypass: Bypass::default(),
+        bypass_checked: None,
+        server_ips: Vec::new(),
     };
     sup.status(State::Stopped, "Bereit");
     let mut next_tick = Instant::now() + Duration::from_secs(1);
@@ -433,6 +472,7 @@ pub fn run() -> i32 {
         }
     }
     sup.stop_proc();
+    sup.clear_bypass();
     let _ = std::fs::remove_file(RUN_CONFIG);
     0
 }

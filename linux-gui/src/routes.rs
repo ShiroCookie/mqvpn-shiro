@@ -5,7 +5,7 @@ use std::fmt;
 use std::net::IpAddr;
 use std::process::Command;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Net {
     pub addr: IpAddr,
     pub prefix: u8,
