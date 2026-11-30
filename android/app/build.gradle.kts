@@ -53,6 +53,12 @@ android {
     }
 
     buildTypes {
+        // Experimental test builds install next to the F-Droid app
+        // (own id, own settings, own VPN profile).
+        debug {
+            applicationIdSuffix = ".exp"
+            versionNameSuffix = "-exp1"
+        }
         release {
             isMinifyEnabled = false
             if (haveSigning) {

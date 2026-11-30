@@ -14,6 +14,7 @@ import com.mqvpn.sdk.core.model.MqvpnConfig
 import com.mqvpn.sdk.core.model.MqvpnError
 import com.mqvpn.sdk.core.model.TunnelInfo
 import com.mqvpn.sdk.network.NetworkMonitor
+import com.mqvpn.sdk.native_.NativeBridge
 import com.mqvpn.sdk.network.PathPolicy
 import com.mqvpn.sdk.runtime.MqvpnExecutor
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +49,9 @@ internal class Session(
     private var pathManager: PathManager? = null
     private var bridge: TunnelBridge? = null
     private var tunPfd: ParcelFileDescriptor? = null
+    private var reactorHandle = 0L
+    /** The reactor reads the TUN ([MqvpnConfig.nativeTunPath] took effect). */
+    private var nativeTun = false
 
     private val statsSampler = StatsSampler(STATS_INTERVAL_MS)
     private var lastReorderStatsMs = 0L
@@ -61,6 +65,7 @@ internal class Session(
      * would otherwise refuse every later start).
      */
     fun open(reactorHandle: Long): Boolean {
+        this.reactorHandle = reactorHandle
         machine.started()
         try {
             val t = MqvpnTunnel.create(config, this, reactorHandle)
@@ -147,6 +152,7 @@ internal class Session(
         try {
             monitor?.stop()
             bridge?.stop()
+            stopNativeTun()
             t?.disconnect()
             t?.tick() // send CONNECTION_CLOSE
         } finally {
@@ -198,17 +204,35 @@ internal class Session(
 
         t.setTunActive(true, pfd.fd)
 
-        // On reconnect: stop the old bridge, close the old TUN
+        // On reconnect: stop the old bridge or native reader, close the old TUN
         bridge?.stop()
+        bridge = null
+        stopNativeTun()
         tunPfd?.close()
         tunPfd = pfd
 
-        bridge = TunnelBridge(executor, t::onTunPacket).also {
-            it.startTunReader(FileInputStream(pfd.fileDescriptor), mtu, scope)
-            it.startSender(scope)
+        if (config.nativeTunPath && NativeBridge.reactorSetTun(reactorHandle, pfd.fd) == 0) {
+            // the reactor reads the TUN inside its poll(); no Kotlin reader
+            nativeTun = true
+            Log.i(TAG, "native TUN uplink on")
+        } else {
+            if (config.nativeTunPath) Log.w(TAG, "native TUN uplink unavailable; using the Kotlin reader")
+            bridge = TunnelBridge(executor, t::onTunPacket).also {
+                it.startTunReader(FileInputStream(pfd.fileDescriptor), mtu, scope)
+                it.startSender(scope)
+            }
         }
 
         machine.connected(info)
+    }
+
+    /** Engine thread: the reactor stops reading the TUN (before the fd is closed). */
+    private fun stopNativeTun() {
+        if (!nativeTun) return
+        nativeTun = false
+        NativeBridge.reactorSetTun(reactorHandle, -1)
+        val s = NativeBridge.reactorTunStats(reactorHandle)
+        Log.i(TAG, "native TUN uplink off: wakeups=${s[0]} packets=${s[1]} backpressure_stops=${s[2]}")
     }
 
     override fun onNativeTunnelClosed(errorCode: Int) = machine.tunnelClosed(errorCode)

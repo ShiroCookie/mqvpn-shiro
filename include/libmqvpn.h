@@ -741,6 +741,14 @@ MQVPN_API int mqvpn_config_set_path_mtu(mqvpn_config_t *cfg, int mtu);
  * caller with its own transport must set DF on its sockets itself. */
 MQVPN_API int mqvpn_config_set_pmtud(mqvpn_config_t *cfg, int enable);
 
+/* Client only. 1 = send ACK-only packets on the lowest-RTT path instead of
+ * the path the acknowledged data arrived on (xquic mp_ack_on_any_path; with
+ * the WLB and MinRTT schedulers an ACK-only packet carries no flow hash and
+ * is placed by MinRTT). Helps when one path has a slow or jittery uplink,
+ * e.g. weak cellular: its downlink data is then acknowledged over the fast
+ * path. Default 0 (ACK on the arrival path). */
+MQVPN_API int mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable);
+
 /* ─── Flow-aware reorder shim config (§16.1) ───
  *
  * These mirror the reorder design spec's builder surface. Values are validated

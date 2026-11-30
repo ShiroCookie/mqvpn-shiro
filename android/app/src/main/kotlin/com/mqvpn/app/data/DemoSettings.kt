@@ -38,6 +38,10 @@ data class DemoSettings(
      * renaming a PathType needs a migration.
      */
     val backupPaths: Set<String> = setOf(PathType.CELLULAR.name),
+    /** Experimental: TUN read in the native reactor (MqvpnConfig.nativeTunPath). */
+    val nativeTunPath: Boolean = false,
+    /** Experimental: ACK-only packets on the lowest-RTT path (MqvpnConfig.ackOnFastestPath). */
+    val ackOnFastestPath: Boolean = false,
 ) {
     enum class SchedulerChoice { DEFAULT, MIN_RTT, WLB, FAILOVER }
 
@@ -101,6 +105,8 @@ data class DemoSettings(
             hybridEnabled = hybridEnabled,
             hybridTcpMode = hybridTcpModeEnum(),
             bluetoothPathEnabled = bluetoothPathEnabled,
+            nativeTunPath = nativeTunPath,
+            ackOnFastestPath = ackOnFastestPath,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,
             ethernetPathEnabled = pathEthernet,

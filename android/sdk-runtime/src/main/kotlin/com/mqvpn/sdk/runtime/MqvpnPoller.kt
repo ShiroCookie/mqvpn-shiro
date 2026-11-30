@@ -48,6 +48,17 @@ class MqvpnPoller(
     private var thread: Thread? = null             // guarded by lock
 
     private var finished = false                   // engine thread only (set by the finalizer task)
+    private var dueStreak = 0                      // engine thread only
+
+    /**
+     * Shortest wait when the core asks for no wait (a timer already due).
+     * 1 ms historically; 0 lets the loop run the due work at once, with a
+     * guard: after [DUE_STREAK_LIMIT] zero-waits in a row one 1 ms wait is
+     * taken, so a timer that keeps reporting "due" cannot spin a core.
+     * Read on the engine thread at every loop.
+     */
+    @Volatile
+    var minWaitMs: Int = 1
     private var waitErrorLogged = false            // engine thread only
 
     override fun start() {
@@ -72,9 +83,17 @@ class MqvpnPoller(
                 val nextMs = interest[0]
                 val isIdle = interest.getOrElse(2) { 0 } == 1
                 val sleepMs = if (isIdle) {
+                    dueStreak = 0
                     nextMs.coerceIn(1, MAX_IDLE_SLEEP_MS)
+                } else if (nextMs > 0) {
+                    dueStreak = 0
+                    nextMs
+                } else if (minWaitMs <= 0 && dueStreak < DUE_STREAK_LIMIT) {
+                    dueStreak++
+                    0
                 } else {
-                    nextMs.coerceAtLeast(1)
+                    dueStreak = 0
+                    1
                 }
 
                 if (waiter.await(clientFn(), sleepMs) < 0 && !waitErrorLogged) {
@@ -177,5 +196,6 @@ class MqvpnPoller(
         private const val TAG = "MqvpnPoller"
         private const val MAX_IDLE_SLEEP_MS = 25_000
         private const val JOIN_TIMEOUT_MS = 2_000L
+        private const val DUE_STREAK_LIMIT = 64
     }
 }

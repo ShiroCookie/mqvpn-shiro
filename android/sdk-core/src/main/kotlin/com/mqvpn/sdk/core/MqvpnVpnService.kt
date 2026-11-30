@@ -106,6 +106,8 @@ abstract class MqvpnVpnService : VpnService() {
                 Log.w(TAG, "startTunnel: a session is already running")
                 return@enqueue
             }
+            // the native TUN path also drops the loop's 1 ms floor for due timers
+            executor.minWaitMs = if (config.nativeTunPath) 0 else 1
             val s = Session(this, executor, scope, config)
             session = s
             if (!s.open(waiter.reactorHandle)) session = null

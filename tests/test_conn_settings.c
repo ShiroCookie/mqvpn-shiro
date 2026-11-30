@@ -126,6 +126,32 @@ test_stream_rate_limit_client_only(void)
 }
 
 static int
+test_ack_any_path_client_multipath_only(void)
+{
+    xqc_conn_settings_t cs;
+    mqvpn_conn_settings_input_t in = {.is_server = false,
+                                      .enable_multipath = true,
+                                      .scheduler = MQVPN_SCHED_WLB};
+    mqvpn_build_conn_settings(&in, &cs);
+    ASSERT_EQ(cs.mp_ack_on_any_path, 0); /* default: ACK on the arrival path */
+
+    in.ack_any_path = true;
+    mqvpn_build_conn_settings(&in, &cs);
+    ASSERT_EQ(cs.mp_ack_on_any_path, 1);
+
+    in.enable_multipath = false; /* single path: nothing to choose */
+    mqvpn_build_conn_settings(&in, &cs);
+    ASSERT_EQ(cs.mp_ack_on_any_path, 0);
+
+    mqvpn_conn_settings_input_t s = {.is_server = true,
+                                     .scheduler = MQVPN_SCHED_WLB,
+                                     .ack_any_path = true};
+    mqvpn_build_conn_settings(&s, &cs);
+    ASSERT_EQ(cs.mp_ack_on_any_path, 0); /* client-only knob */
+    return 0;
+}
+
+static int
 test_tcp_stream_recv_rate_helper(void)
 {
     ASSERT_EQ(mqvpn_tcp_stream_recv_rate(0), 0);
@@ -638,6 +664,7 @@ main(void)
     failed += test_propagation_init_max_path_id();
     failed += test_path_mtu_sizes_packets();
     failed += test_pmtud_sizes();
+    failed += test_ack_any_path_client_multipath_only();
     failed += test_server_forces_multipath_regardless_of_input();
     failed += test_recv_rate_limit_wiring();
     failed += test_reinjection_mapping();

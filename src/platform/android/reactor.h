@@ -56,6 +56,27 @@ void mqvpn_android_reactor_free(mqvpn_android_reactor_t *r);
  * Returns 0, or -1 on any other error (logged once). */
 int mqvpn_android_reactor_wake(mqvpn_android_reactor_t *r);
 
+/* Native TUN uplink (opt-in, experimental). With fd >= 0 the reactor also
+ * polls this TUN fd -- only while mqvpn_client_get_interest() reports
+ * tun_readable -- and, when it is readable, reads up to
+ * MQVPN_REACTOR_TUN_BUDGET packets inside wait() and feeds each to
+ * mqvpn_client_on_tun_packet(), stopping at MQVPN_ERR_AGAIN (that packet is
+ * dropped, the core's contract; the rest stays queued in the kernel). This
+ * replaces the Kotlin reader -> channel -> engine-thread hop -> JNI copy per
+ * packet. The caller must drive the engine (tick) after wait(), as it already
+ * does, so the deferred flush sends what was fed.
+ * The fd is BORROWED (never closed here) and made O_NONBLOCK, which also
+ * makes the downlink write() non-blocking: a full TUN queue then drops
+ * instead of stalling the engine thread. fd < 0 stops it; call that before
+ * closing the fd. Engine thread only. Returns 0, -1 if O_NONBLOCK failed. */
+#define MQVPN_REACTOR_TUN_BUDGET 128
+int mqvpn_android_reactor_set_tun(mqvpn_android_reactor_t *r, int fd);
+
+/* Diagnostics for the native TUN uplink: wakeups that read, packets fed,
+ * MQVPN_ERR_AGAIN stops. Any field pointer may be NULL. */
+void mqvpn_android_reactor_tun_stats(const mqvpn_android_reactor_t *r, uint64_t *wakeups,
+                                     uint64_t *packets, uint64_t *again);
+
 /* poll() over the ATTACHED fds plus the eventfd, in one pass: every path
  * whose revents has POLLIN | POLLERR | POLLHUP is drained with
  * mqvpn_bind_posix_path_drain(…, 64) (a hard error is ignored — the platform's
@@ -64,6 +85,8 @@ int mqvpn_android_reactor_wake(mqvpn_android_reactor_t *r);
  * (out of the poll set, WARN, ctx untouched).
  * The eventfd never has priority over RX: returning early on a pending wake
  * would starve receive under sustained TUN enqueue.
+ * With a TUN set (mqvpn_android_reactor_set_tun) and the client accepting
+ * packets, the TUN fd is polled too and drained after the paths.
  * Returns the number of drains performed (>= 0); EINTR returns 0; any other
  * poll() error returns -1 (logged once). client == NULL is accepted only
  * while no entry is ATTACHED, otherwise -1 without polling. */

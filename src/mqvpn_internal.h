@@ -179,6 +179,7 @@ struct mqvpn_config_s {
                      TUN MTU */
     int path_mtu; /* 0 = default packet size, >0 = underlay MTU to size packets for */
     int pmtud;    /* 1 = discover the path MTU, path_mtu is the upper bound */
+    int ack_any_path; /* client: 1 = ACK-only packets on the lowest-RTT path */
 
     /* Flow-aware reorder shim config (§16). Seeded with
      * mqvpn_reorder_config_default() in mqvpn_config_new(); the library

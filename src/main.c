@@ -603,6 +603,7 @@ main(int argc, char *argv[])
             .tun_mtu = eff_tun_mtu,
             .path_mtu = eff_path_mtu,
             .pmtud = eff_pmtud,
+            .ack_any_path = file_cfg.ack_any_path,
             .cc = cc,
             .reinjection = reinjection,
             .reinj_srtt_factor_pct = file_cfg.reinjection_srtt_factor_pct,
