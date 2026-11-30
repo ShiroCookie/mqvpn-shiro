@@ -1,0 +1,539 @@
+From 70711c571ca21da240805352c2e60be89841c683 Mon Sep 17 00:00:00 2001
+From: 5G Proxy Pro VPN fork <fork@localhost>
+Date: Fri, 27 Nov 2026 11:59:00 +0000
+Subject: [PATCH 1/3] Add VPN egress mode: share an on-device VPN (e.g. mqvpn
+ bonding) over hotspot
+
+- EgressMode CELLULAR (default, unchanged) / VPN (follow default network only while it is a VPN; no egress otherwise, no leak)
+- In VPN mode the SOCKS5 listener skips interfaces that back a system network (Wi-Fi client, cellular, tun)
+- Checkbox in main screen, strings en/zh-TW, unit tests
+- Fork identity: applicationId .vpn, provider authority from applicationId, versionName 1.8.0-vpn1
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DFJzzfKAhhgHVWcANFiGKX
+---
+ HANDOFF-VPN-MODE.md                           | 82 ++++++++++++++++++
+ app/build.gradle                              |  5 +-
+ app/src/main/AndroidManifest.xml              |  2 +-
+ .../tokyoxpa3/androidproxy/DebugActivity.kt   | 33 +++++++
+ .../androidproxy/Socks5ProxyService.kt        | 25 +++++-
+ .../network/CellularNetworkManager.kt         | 86 ++++++++++++++++++-
+ .../androidproxy/network/EgressPolicy.kt      | 48 +++++++++++
+ app/src/main/res/values-zh-rTW/strings.xml    |  7 +-
+ app/src/main/res/values/strings.xml           |  7 +-
+ .../androidproxy/network/EgressPolicyTest.kt  | 42 +++++++++
+ 10 files changed, 328 insertions(+), 9 deletions(-)
+ create mode 100644 HANDOFF-VPN-MODE.md
+ create mode 100644 app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
+ create mode 100644 app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
+
+diff --git a/HANDOFF-VPN-MODE.md b/HANDOFF-VPN-MODE.md
+new file mode 100644
+index 0000000..cb30834
+--- /dev/null
++++ b/HANDOFF-VPN-MODE.md
+@@ -0,0 +1,82 @@
++# Handoff: VPN-Modus für 5G Proxy Pro (für Claude Code CLI)
++
++> Diese Datei ist die Übergabe aus einem Chat. Lies sie komplett, bevor du etwas änderst.
++> Kommuniziere mit dem Nutzer auf **Deutsch**.
++
++## Ziel
++
++Der Nutzer hat ein Android-Handy mit der **mqvpn**-App (Multipath-QUIC-VPN, bündelt
++Hotel-WLAN + Mobilfunk) und einen eigenen mqvpn-Server im Proxmox-LXC zu Hause.
++Ein **Android-Tablet ohne Mobilfunk** soll über den Hotspot des Handys mitsurfen und
++dabei vom Bonding und vom Zugriff aufs Heimnetz profitieren.
++
++Aufbau:
++
++```
++Tablet (FreeProxy aus F-Droid, Tun2Socks-VPN)
++   │  SOCKS5 über Hotspot (TCP + UDP ASSOCIATE)
++   ▼
++Handy: dieser Fork von 5G Proxy Pro  ──►  mqvpn-App (VpnService, Bonding)  ──►  Heimserver
++```
++
++Das Original-5G-Proxy-Pro bindet jeden ausgehenden Socket per `Network.bindSocket()`
++fest an Mobilfunk und umgeht damit jede VPN. Dieser Fork fügt einen **VPN-Modus** hinzu.
++
++## Was geändert wurde (Commit auf Branch `vpn-egress-mode`)
++
++- `network/EgressPolicy.kt` (neu): `EgressMode { CELLULAR, VPN }`, Pref-Key
++  `egress_via_vpn` in `proxy_config`, reine Entscheidungsfunktionen.
++- `network/CellularNetworkManager.kt`: Im VPN-Modus `registerDefaultNetworkCallback`
++  statt `requestNetwork(TRANSPORT_CELLULAR)`. Ausgabe-Netz ist das Standardnetz **nur
++  solange es `TRANSPORT_VPN` hat** (Entscheidung in `onCapabilitiesChanged`). Fällt die
++  VPN weg → kein Ausgang (kein Leak über WLAN/Mobilfunk). `requestCellularNetwork()`
++  liefert im VPN-Modus `activeNetwork`, wenn es eine VPN ist (für IP-Anzeige).
++  Der Rest der App (bindSocket, DNS über `network`, Health-Checks) arbeitet unverändert
++  mit dem gelieferten `Network`-Objekt.
++- `Socks5ProxyService.kt`: Fehlermeldung „keine VPN aktiv“; im VPN-Modus lauscht der
++  SOCKS5-Server **nicht** auf Interfaces, die ein System-Netz tragen (Hotel-WLAN-Client,
++  Mobilfunk, tun). Grund: Sonst könnten andere Hotelgäste über den Proxy ins Heimnetz.
++- `DebugActivity.kt`: Checkbox „Route through the active VPN (e.g. mqvpn bonding)“.
++- Strings (en, zh-TW), eigene `applicationId` `com.tokyoxpa3.androidproxy.vpn`,
++  Provider-Authority `${applicationId}.rotation`, App-Name „AndroidProxy VPN“,
++  `versionName 1.8.0-vpn1`. So lässt sich der Fork neben der F-Droid-Version installieren.
++- `EgressPolicyTest.kt` (neu): 5 JVM-Unit-Tests (im Chat bereits grün gelaufen).
++
++**Nicht im Chat geprüft:** Kompilieren von `Socks5ProxyService.kt` und
++`DebugActivity.kt` (kein Android-SDK verfügbar), Native-Build, Test auf Geräten.
++`CellularNetworkManager.kt` + `EgressPolicy.kt` wurden gegen Stubs typgeprüft.
++
++## Aufgaben für dich
++
++1. Build-Umgebung: Android SDK (compileSdk 34), **NDK 26.3.11579264**, JDK 17.
++   ```
++   ./gradlew testDebugUnitTest
++   ./gradlew assembleDebug
++   ```
++   Compilerfehler beheben, ohne das Verhalten des Cellular-Modus zu ändern.
++2. APK aufs Handy: `adb install -r app/build/outputs/apk/debug/app-debug.apk`
++3. Gerätetest mit dem Nutzer (logcat: `adb logcat -s CellularNetwork Socks5ProxyService`):
++   - mqvpn-App verbinden („How traffic is split“ = Throughput).
++   - In AndroidProxy VPN die Checkbox setzen, **Benutzer/Passwort** setzen, Hotspot an, Start.
++   - Log muss `startMonitoring: egressMode=VPN` und ein `onAvailable` mit tun-Interface zeigen.
++   - Listener-Adressen im Log prüfen: Hotspot-IP ja, Hotel-/Heim-WLAN-IP (wlan0) **nein**.
++   - Tablet: FreeProxy (F-Droid) → SOCKS5 `<Hotspot-IP des Handys>:1080` + Zugangsdaten.
++   - Tablet-Browser „Wie ist meine IP“ → muss die **öffentliche IP des Heimanschlusses** zeigen.
++   - Lokaler Dienst im Heimnetz vom Tablet aus erreichbar (IP und, falls `--lan-dns`
++     auf dem Server gesetzt ist, auch per Name).
++   - UDP: z. B. Videocall oder YouTube (QUIC) auf dem Tablet.
++   - mqvpn trennen → Tablet darf **kein** Internet mehr haben (kein Leak).
++4. Zu klärende Risiken:
++   - Erreichen UDP-Antworten an Hotspot-Clients die Clients, während die VPN aktiv ist?
++     (Antwort-Socket in `simple-socks5.c` ~Z. 2010 ist nicht netzgebunden.)
++   - Kann das Handy gleichzeitig WLAN-Client und Hotspot (STA/AP-Concurrency)?
++     Wenn nicht, fällt das Hotel-WLAN beim Hotspot-Start weg → nur Mobilfunk.
++   - Akku-Optimierung für beide Apps deaktivieren.
++
++## Hintergrund zum restlichen Setup (bereits erledigt)
++
++- mqvpn-Server läuft im Proxmox-LXC (Debian 13), UDP 8443, Zertifikat von Caddy
++  (Let's Encrypt) per Host-Script synchronisiert, optional DNS-Umleitung `--lan-dns`.
++- mqvpn-App (F-Droid `org.mqvpn.app`) verbindet bereits erfolgreich.
++- Upstream-Projekt: https://github.com/tokyoxpa3/5G-Proxy-Pro (MIT). Bei Interesse kann
++  der Nutzer den VPN-Modus als Pull Request vorschlagen.
+diff --git a/app/build.gradle b/app/build.gradle
+index 2839a6f..e3297b3 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -8,7 +8,8 @@ android {
+     compileSdk 34
+     
+     defaultConfig {
+-        applicationId "com.tokyoxpa3.androidproxy"
++        // Fork: own applicationId so it installs next to the F-Droid build (different signature).
++        applicationId "com.tokyoxpa3.androidproxy.vpn"
+         minSdk 26
+         targetSdk 34
+         // 1.7.5：換 IP 後主動清理綁在舊 PDP context 的 TCP 出口連線
+@@ -32,7 +33,7 @@ android {
+         //        120 秒，灌爆蜂巢上行並把核心 TCP 記憶體推過壓力門檻。現在 close
+         //        前先問 TIOCOUTQ，有積壓就 SO_LINGER(0) 直接 RST 丟棄佇列。
+         versionCode 30
+-        versionName "1.8.0"
++        versionName "1.8.0-vpn1"
+         
+         ndk {
+             abiFilters 'arm64-v8a', 'armeabi-v7a'
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index f16fbff..45b9bd2 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -47,7 +47,7 @@
+         -->
+         <provider
+             android:name=".RotationBridgeProvider"
+-            android:authorities="com.tokyoxpa3.androidproxy.rotation"
++            android:authorities="${applicationId}.rotation"
+             android:enabled="true"
+             android:exported="true" />
+ 
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/DebugActivity.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/DebugActivity.kt
+index 5baed03..bd05df6 100644
+--- a/app/src/main/java/com/tokyoxpa3/androidproxy/DebugActivity.kt
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/DebugActivity.kt
+@@ -25,6 +25,7 @@ import android.graphics.drawable.ColorDrawable
+ import android.graphics.drawable.GradientDrawable
+ import android.view.Gravity
+ import com.tokyoxpa3.androidproxy.network.CellularNetworkManager
++import com.tokyoxpa3.androidproxy.network.EgressMode
+ import com.tokyoxpa3.androidproxy.network.HotspotManager
+ import com.tokyoxpa3.androidproxy.network.PublicIPChecker
+ 
+@@ -423,6 +424,37 @@ class DebugActivity : Activity() {
+             })
+         }
+         
++        // [VPN egress mode] Share an on-device VPN (e.g. mqvpn bonding) instead of pinning
++        // egress to cellular. Read by CellularNetworkManager at the next proxy start.
++        val egressModeLayout = LinearLayout(this).apply {
++            orientation = LinearLayout.VERTICAL
++            setPadding(0, 0, 0, 16)
++            addView(CheckBox(this@DebugActivity).apply {
++                text = getString(R.string.label_egress_via_vpn)
++                textSize = 16f
++                setTextColor(0xFF212529.toInt())
++                setPadding(0, 0, 0, 0)
++                buttonTintList = android.content.res.ColorStateList.valueOf(0xFF6200EE.toInt())
++                isChecked = authPrefs.getBoolean(EgressMode.PREF_KEY, false)
++                setOnCheckedChangeListener { _, checked ->
++                    authPrefs.edit().putBoolean(EgressMode.PREF_KEY, checked).apply()
++                    if (Socks5ProxyService.isServiceRunning) {
++                        Toast.makeText(
++                            this@DebugActivity,
++                            getString(R.string.toast_egress_mode_next_start),
++                            Toast.LENGTH_LONG
++                        ).show()
++                    }
++                }
++            })
++            addView(TextView(this@DebugActivity).apply {
++                text = getString(R.string.hint_egress_via_vpn)
++                textSize = 12f
++                setTextColor(0xFF6C757D.toInt())
++                setPadding(8, 0, 8, 0)
++            })
++        }
++
+         // Main Action Button
+         mainButton = Button(this).apply {
+             text = getString(R.string.btn_start_proxy)
+@@ -506,6 +538,7 @@ class DebugActivity : Activity() {
+         rootLayout.addView(authLayout)
+         rootLayout.addView(passLayout)
+         rootLayout.addView(autoStartLayout)
++        rootLayout.addView(egressModeLayout)
+         rootLayout.addView(mainButton)
+         rootLayout.addView(limitHintText)
+         rootLayout.addView(ipCard)
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
+index a7f6270..8cb491d 100644
+--- a/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
+@@ -15,6 +15,8 @@ import com.tokyoxpa3.androidproxy.network.NetworkHealthClassifier
+ import com.tokyoxpa3.androidproxy.network.NetworkHealthStatus
+ import com.tokyoxpa3.androidproxy.network.PublicIPChecker
+ import com.tokyoxpa3.androidproxy.network.VpnDetector
++import com.tokyoxpa3.androidproxy.network.EgressMode
++import com.tokyoxpa3.androidproxy.network.EgressPolicy
+ import kotlinx.coroutines.*
+ import java.io.Closeable
+ 
+@@ -534,7 +536,13 @@ class Socks5ProxyService : Service() {
+                 networkManager.awaitNetwork(15000)
+                 if (stopRequested) { stopSelf(); return@launch }
+                 val network = networkManager.currentNetwork()
+-                if (network == null) { failStop(getString(R.string.error_cellular_unavailable)); return@launch }
++                if (network == null) {
++                    failStop(getString(
++                        if (networkManager.egressMode == EgressMode.VPN) R.string.error_vpn_egress_unavailable
++                        else R.string.error_cellular_unavailable
++                    ))
++                    return@launch
++                }
+                 cellularNetwork = network
+                 AppLog.i(TAG, "start: port=$port egress=$network")
+ 
+@@ -829,6 +837,18 @@ class Socks5ProxyService : Service() {
+         stopSelf()
+     }
+ 
++    /**
++     * Interfaces that back a system network (Wi-Fi client, cellular, VPN tun). In VPN egress
++     * mode the listener must stay off them — see [EgressPolicy.mayListenOn].
++     */
++    private fun upstreamInterfaceNames(): Set<String> = try {
++        connectivityManager.allNetworks.mapNotNull { n ->
++            try { connectivityManager.getLinkProperties(n)?.interfaceName?.lowercase() } catch (e: Exception) { null }
++        }.toSet()
++    } catch (e: Exception) {
++        emptySet()
++    }
++
+     /**
+      * 收集可安全綁定的 LAN 位址：僅限 Wi-Fi / 熱點 / USB 分享等本機區域網路介面，
+      * 排除 loopback、link-local 與任何行動網路介面，防止代理暴露在 5G 網段。
+@@ -837,10 +857,13 @@ class Socks5ProxyService : Service() {
+         val result = linkedSetOf<String>()
+         try {
+             val interfaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return emptyArray()
++            val mode = networkManager.egressMode
++            val upstream = if (mode == EgressMode.VPN) upstreamInterfaceNames() else emptySet()
+             for (nif in interfaces) {
+                 if (!nif.isUp || nif.isLoopback) continue
+                 val name = nif.name.lowercase()
+                 if (!LAN_IFACE_PREFIXES.any { name.startsWith(it) }) continue
++                if (!EgressPolicy.mayListenOn(mode, name, upstream)) continue
+                 for (addr in nif.inetAddresses) {
+                     if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) continue
+                     var ip = addr.hostAddress ?: continue
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/network/CellularNetworkManager.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/network/CellularNetworkManager.kt
+index dde1ad6..7be8604 100644
+--- a/app/src/main/java/com/tokyoxpa3/androidproxy/network/CellularNetworkManager.kt
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/network/CellularNetworkManager.kt
+@@ -42,12 +42,55 @@ class CellularNetworkManager(private val context: Context) {
+     // awaitNetwork 的續體：startMonitoring 的 onAvailable 抵達時喚醒首次等待
+     @Volatile
+     private var pendingNetworkWaiter: ((Network?) -> Unit)? = null
+-    
++
++    /**
++     * Egress mode, re-read from preferences at every [startMonitoring] /
++     * [requestCellularNetwork], so a change applies on the next proxy start.
++     * In [EgressMode.VPN] the "cellular network" this class hands out is the system
++     * default network while it is a VPN — see [EgressMode].
++     */
++    @Volatile
++    var egressMode: EgressMode = EgressMode.CELLULAR
++        private set
++
++    private fun readEgressMode(): EgressMode = try {
++        EgressMode.fromPref(
++            context.getSharedPreferences("proxy_config", Context.MODE_PRIVATE)
++                .getBoolean(EgressMode.PREF_KEY, false)
++        )
++    } catch (e: Exception) {
++        EgressMode.CELLULAR
++    }
++
++    private fun hasVpnTransport(network: Network): Boolean = try {
++        connectivityManager.getNetworkCapabilities(network)
++            ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
++    } catch (e: Exception) {
++        false
++    }
++
+     /**
+      * 一次性取得目前的行動網路（電信端切換 5G IP 時系統通常會重建 Network 物件，
+      * 因此每次都需要重新請求）。取得結果後會自動移除 callback，避免累積註冊。
+      */
+-    suspend fun requestCellularNetwork(timeoutMs: Long = 10000L): Network? = try {
++    suspend fun requestCellularNetwork(timeoutMs: Long = 10000L): Network? {
++        cellularNetwork?.let { return it }
++        egressMode = readEgressMode()
++        if (egressMode == EgressMode.VPN) {
++            // VPN mode: the egress is the current default network, but only if it is a VPN.
++            return try {
++                connectivityManager.activeNetwork?.takeIf {
++                    EgressPolicy.acceptsDefaultNetwork(egressMode, hasVpnTransport(it))
++                }
++            } catch (e: Exception) {
++                AppLog.e("CellularNetwork", "Exception reading default network", e)
++                null
++            }
++        }
++        return requestPinnedCellularNetwork(timeoutMs)
++    }
++
++    private suspend fun requestPinnedCellularNetwork(timeoutMs: Long): Network? = try {
+         // 已經有 pin 住的蜂巢網路時直接回傳。UI 顯示的 IP 必須與代理實際使用的
+         // Network 一致 —— 重新 requestNetwork 可能拿到另一個 PDN（出口 IP 不同），
+         // 實測就出現「畫面顯示的公網 IP 與代理實際出口完全不同」的脫節。
+@@ -137,9 +180,42 @@ class CellularNetworkManager(private val context: Context) {
+         onLinkChanged: () -> Unit = {}
+     ) {
+         stopMonitoring()
++        egressMode = readEgressMode()
++        AppLog.i("CellularNetwork", "startMonitoring: egressMode=$egressMode")
+         val callback = object : ConnectivityManager.NetworkCallback() {
+             override fun onAvailable(network: Network) {
+                 super.onAvailable(network)
++                // VPN mode: wait for onCapabilitiesChanged (always follows onAvailable on
++                // API 26+) to learn whether this default network is actually a VPN.
++                if (egressMode == EgressMode.VPN) return
++                adopt(network)
++            }
++
++            /**
++             * VPN mode only. With registerDefaultNetworkCallback every callback refers to the
++             * current default network: a VPN becomes the egress; anything else (the VPN went
++             * down and the default fell back to Wi-Fi/cellular) means there is no egress.
++             */
++            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
++                super.onCapabilitiesChanged(network, caps)
++                if (egressMode != EgressMode.VPN) return
++                try {
++                    val ok = EgressPolicy.acceptsDefaultNetwork(
++                        egressMode, caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
++                    )
++                    if (ok) {
++                        if (network != cellularNetwork) adopt(network)
++                    } else if (cellularNetwork != null) {
++                        AppLog.w("CellularNetwork", "default network is no longer a VPN ($network): no egress")
++                        cellularNetwork = null
++                        onLost()
++                    }
++                } catch (e: Exception) {
++                    AppLog.e("CellularNetwork", "Error in monitor onCapabilitiesChanged", e)
++                }
++            }
++
++            private fun adopt(network: Network) {
+                 try {
+                     cellularNetwork = network
+                     // [回報用] 這一行回答「系統眼中的這條蜂巢網路是什麼」：有沒有
+@@ -203,7 +279,11 @@ class CellularNetworkManager(private val context: Context) {
+             // 監控，但 LISTEN 只被動觀察、不會 pin 住網路；在 WiFi 為預設網路的裝置上
+             // 蜂巢式 PDN 會被系統收回 → onLost → 代理重建 → 新一輪 request → 再度收回，
+             // 形成重建迴圈（實測 5 分鐘內重建 16 次、onLost 時有 163 條連線被切斷）。
+-            connectivityManager.requestNetwork(cellularRequest(), callback)
++            if (egressMode == EgressMode.VPN) {
++                connectivityManager.registerDefaultNetworkCallback(callback)
++            } else {
++                connectivityManager.requestNetwork(cellularRequest(), callback)
++            }
+         } catch (e: Exception) {
+             AppLog.e("CellularNetwork", "Failed to register network monitor", e)
+             monitorCallback = null
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
+new file mode 100644
+index 0000000..2ce081a
+--- /dev/null
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
+@@ -0,0 +1,48 @@
++package com.tokyoxpa3.androidproxy.network
++
++/**
++ * Which network the proxy sends its outbound traffic through.
++ *
++ * - [CELLULAR] (default, original behaviour): every egress socket is pinned to the
++ *   cellular network with `Network.bindSocket`, bypassing Wi-Fi and any VPN.
++ * - [VPN]: egress follows the system default network, and only while that network is
++ *   a VPN (`TRANSPORT_VPN`). Use this to share an on-device VPN — for example a
++ *   multipath/bonding VPN such as mqvpn — with devices on the hotspot. If the VPN is
++ *   down, the proxy has no egress instead of silently leaking onto Wi-Fi or cellular.
++ *
++ * Pure decisions only (no Android types), so they run as plain JVM unit tests.
++ */
++enum class EgressMode {
++    CELLULAR, VPN;
++
++    companion object {
++        /** SharedPreferences key in "proxy_config"; true = [VPN]. */
++        const val PREF_KEY = "egress_via_vpn"
++
++        fun fromPref(viaVpn: Boolean): EgressMode = if (viaVpn) VPN else CELLULAR
++    }
++}
++
++object EgressPolicy {
++
++    /**
++     * Whether a default-network update for a network with the given transport may be used
++     * as egress. Only meaningful in [EgressMode.VPN]: the cellular mode never sees default
++     * network updates (it holds its own cellular request).
++     */
++    fun acceptsDefaultNetwork(mode: EgressMode, hasVpnTransport: Boolean): Boolean =
++        mode == EgressMode.VPN && hasVpnTransport
++
++    /**
++     * Whether the SOCKS5 listener may bind to the LAN interface [ifaceName].
++     *
++     * In [EgressMode.VPN] the proxy forwards into whatever the VPN reaches — often the
++     * user's home network. Listening on an upstream interface (the hotel Wi-Fi the phone
++     * is a client of, cellular, the VPN's own tun) would hand that access to every other
++     * guest on the hotel network. So in VPN mode the listener stays off every interface
++     * that backs a system network ([upstreamIfaces]) and serves the hotspot / USB / BT
++     * tethering interfaces only. Cellular mode keeps its original behaviour.
++     */
++    fun mayListenOn(mode: EgressMode, ifaceName: String, upstreamIfaces: Set<String>): Boolean =
++        mode == EgressMode.CELLULAR || ifaceName !in upstreamIfaces
++}
+diff --git a/app/src/main/res/values-zh-rTW/strings.xml b/app/src/main/res/values-zh-rTW/strings.xml
+index 46cc6e2..db5d1bc 100644
+--- a/app/src/main/res/values-zh-rTW/strings.xml
++++ b/app/src/main/res/values-zh-rTW/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">AndroidProxy</string>
++    <string name="app_name">AndroidProxy VPN</string>
+     <string name="service_title">5G Proxy Pro</string>
+     <string name="service_not_started">服務未啟動</string>
+     <string name="proxy_port_label">代理端口: </string>
+@@ -111,4 +111,9 @@
+     <string name="traffic_upload_label">↑ 上傳</string>
+     <string name="traffic_download_label">↓ 下載</string>
+     <string name="traffic_na">--</string>
++    <!-- VPN 出口模式（分享本機 VPN，例如 mqvpn 聚合） -->
++    <string name="label_egress_via_vpn">經由目前運作中的 VPN 轉送（例如 mqvpn 聚合）</string>
++    <string name="hint_egress_via_vpn">關：流量一律走行動網路。開：流量走手機目前的 VPN；VPN 未運作時完全無法上網（不會外洩）。此模式下代理只監聽熱點／USB／藍牙分享介面，絕不監聽手機本身連上的 Wi-Fi。請設定帳號密碼。下次啟動時生效。</string>
++    <string name="error_vpn_egress_unavailable">已開啟 VPN 模式，但找不到運作中的 VPN —— 請先啟動 VPN App</string>
++    <string name="toast_egress_mode_next_start">停止並重新啟動代理後生效</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index eafa354..f5b59a2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">AndroidProxy</string>
++    <string name="app_name">AndroidProxy VPN</string>
+     <string name="service_title">5G Proxy Pro</string>
+     <string name="service_not_started">Service not started</string>
+     <string name="proxy_port_label">Proxy Port: </string>
+@@ -115,4 +115,9 @@ Also set this App\'s battery saver to \"No restrictions\".</string>
+     <string name="traffic_upload_label">↑ UPLOAD</string>
+     <string name="traffic_download_label">↓ DOWNLOAD</string>
+     <string name="traffic_na">--</string>
++    <!-- VPN egress mode (share an on-device VPN, e.g. mqvpn bonding) -->
++    <string name="label_egress_via_vpn">Route through the active VPN (e.g. mqvpn bonding)</string>
++    <string name="hint_egress_via_vpn">Off: traffic always leaves via cellular. On: traffic leaves through the phone\'s active VPN; with no VPN running there is no internet at all (nothing leaks). In this mode the proxy listens only on hotspot / USB / Bluetooth tethering, never on the Wi-Fi the phone itself is connected to. Set a username and password. Applies on the next start.</string>
++    <string name="error_vpn_egress_unavailable">VPN mode is on, but no active VPN was found — start your VPN app first</string>
++    <string name="toast_egress_mode_next_start">Takes effect after you stop and start the proxy</string>
+ </resources>
+\ No newline at end of file
+diff --git a/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt b/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
+new file mode 100644
+index 0000000..f3194ed
+--- /dev/null
++++ b/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
+@@ -0,0 +1,42 @@
++package com.tokyoxpa3.androidproxy.network
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class EgressPolicyTest {
++
++    @Test
++    fun prefMapsToMode() {
++        assertEquals(EgressMode.CELLULAR, EgressMode.fromPref(false))
++        assertEquals(EgressMode.VPN, EgressMode.fromPref(true))
++    }
++
++    @Test
++    fun vpnModeAcceptsOnlyVpnDefaultNetwork() {
++        assertTrue(EgressPolicy.acceptsDefaultNetwork(EgressMode.VPN, hasVpnTransport = true))
++        // VPN down -> default falls back to Wi-Fi/cellular: must NOT become the egress (no leak)
++        assertFalse(EgressPolicy.acceptsDefaultNetwork(EgressMode.VPN, hasVpnTransport = false))
++    }
++
++    @Test
++    fun cellularModeNeverUsesDefaultNetwork() {
++        assertFalse(EgressPolicy.acceptsDefaultNetwork(EgressMode.CELLULAR, hasVpnTransport = true))
++        assertFalse(EgressPolicy.acceptsDefaultNetwork(EgressMode.CELLULAR, hasVpnTransport = false))
++    }
++
++    @Test
++    fun vpnModeDoesNotListenOnUpstreamInterfaces() {
++        val upstream = setOf("wlan0", "rmnet_data0", "tun0")
++        assertFalse(EgressPolicy.mayListenOn(EgressMode.VPN, "wlan0", upstream)) // hotel Wi-Fi
++        assertTrue(EgressPolicy.mayListenOn(EgressMode.VPN, "wlan1", upstream))  // hotspot
++        assertTrue(EgressPolicy.mayListenOn(EgressMode.VPN, "swlan0", upstream))
++        assertTrue(EgressPolicy.mayListenOn(EgressMode.VPN, "rndis0", upstream)) // USB tethering
++    }
++
++    @Test
++    fun cellularModeKeepsOriginalListenerBehaviour() {
++        assertTrue(EgressPolicy.mayListenOn(EgressMode.CELLULAR, "wlan0", setOf("wlan0")))
++    }
++}
+-- 
+2.43.0
+

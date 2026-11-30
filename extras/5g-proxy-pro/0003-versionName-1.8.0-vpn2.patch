@@ -1,0 +1,27 @@
+From 17f5af930e96aee5d9595ce5c543583710d553b7 Mon Sep 17 00:00:00 2001
+From: 5G Proxy Pro VPN fork <fork@localhost>
+Date: Sun, 29 Nov 2026 21:28:37 +0000
+Subject: [PATCH 3/3] versionName 1.8.0-vpn2
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DFJzzfKAhhgHVWcANFiGKX
+---
+ app/build.gradle | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index e3297b3..518a229 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -33,7 +33,7 @@ android {
+         //        120 秒，灌爆蜂巢上行並把核心 TCP 記憶體推過壓力門檻。現在 close
+         //        前先問 TIOCOUTQ，有積壓就 SO_LINGER(0) 直接 RST 丟棄佇列。
+         versionCode 30
+-        versionName "1.8.0-vpn1"
++        versionName "1.8.0-vpn2"
+         
+         ndk {
+             abiFilters 'arm64-v8a', 'armeabi-v7a'
+-- 
+2.43.0
+
