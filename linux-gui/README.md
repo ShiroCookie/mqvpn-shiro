@@ -14,6 +14,15 @@ Rust + GPUI (über [gpui-kit](https://crates.io/crates/gpui-kit) 0.11, das GPUI 
     anderen Pfade und nimmt den Pfad selbst wieder auf (netlink);
   - Haken entfernt → Neustart ohne dieses Interface;
   - mqvpn beendet sich → neuer Versuch mit Backoff (2 s … 30 s).
+- **Split-Tunnel** (Feld „Nur diese Netze durch den Tunnel“): z. B.
+  `192.168.178.0/24, 10.20.0.0/16`. mqvpn läuft dann mit `ManageRoutes = false`,
+  der Hilfsprozess setzt die Netze auf `mqvpn0` – nach jedem Verbinden, nach jedem
+  internen Neuaufbau (Logzeile „TUN … configured“) und prüft alle 10 s, ob sie noch
+  da sind. Leer = gesamter Verkehr. Als DNS werden dann nur Server gesetzt, die in
+  den getunnelten Netzen liegen (z. B. der Heimrouter); sonst bleibt der System-DNS.
+  Die GUI warnt, wenn ein Netz mit dem lokalen Netz eines Interfaces kollidiert, und
+  lehnt Netze ab, die die Server-Adresse enthalten. Gebündelt wird nur, was durch den
+  Tunnel geht.
 - **Konfig als Datei speichern** → `~/mqvpn-client.conf` (0600) für
   `sudo mqvpn --config ~/mqvpn-client.conf` oder systemd. `mqvpn-gui --print-config`
   gibt dieselbe Konfig auf stdout aus.
@@ -57,5 +66,6 @@ Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo inst
 | Pfad a weg | kein Neustart, 10 Mbit/s über b |
 | Pfad a zurück | 83 Mbit/s, ohne Neustart |
 | Hilfsprozess per SIGKILL beendet | mqvpn beendet sich, TUN weg |
+| Split-Tunnel 45.10.0.0/24 | nur dieses Netz im Tunnel (85 Mbit/s), anderes Netz nicht; Route gelöscht → nach ≤10 s wieder da; Server-Neustart → Route nach Neuaufbau wieder gesetzt |
 
 `cargo test --release` (Interface-Parser, INI, Neustart-Regeln, Protokoll).

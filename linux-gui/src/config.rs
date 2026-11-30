@@ -1,6 +1,7 @@
 //! Settings of the GUI (saved as JSON, 0600) and the mqvpn client INI built
 //! from them.
 
+use crate::routes;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -32,6 +33,8 @@ pub struct Settings {
     pub excluded: Vec<String>,
     pub mqvpn_path: String,
     pub tun_name: String,
+    /// Split tunnel: networks routed into the tunnel; empty = all traffic.
+    pub split_routes: String,
 }
 
 impl Default for Settings {
@@ -51,6 +54,7 @@ impl Default for Settings {
             excluded: Vec::new(),
             mqvpn_path: default_mqvpn_path(),
             tun_name: "mqvpn0".into(),
+            split_routes: String::new(),
         }
     }
 }
@@ -86,20 +90,52 @@ impl Settings {
         }
     }
 
-    pub fn problems(&self) -> Vec<&'static str> {
+    pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
         if self.server.trim().is_empty() {
-            p.push("Server fehlt");
+            p.push("Server fehlt".into());
         } else if !self.server.trim().rsplit_once(':').is_some_and(|(_, port)| port.parse::<u16>().is_ok()) {
-            p.push("Server als host:port angeben (z. B. vpn.example.de:8443)");
+            p.push("Server als host:port angeben (z. B. vpn.example.de:8443)".into());
         }
         if self.key.trim().is_empty() {
-            p.push("Schlüssel fehlt");
+            p.push("Schlüssel fehlt".into());
         }
         if self.insecure && !self.pin.trim().is_empty() {
-            p.push("Pin und \u{201E}Zertifikat nicht prüfen\u{201C} schließen sich aus");
+            p.push("Pin und \u{201E}Zertifikat nicht prüfen\u{201C} schließen sich aus".into());
+        }
+        match routes::parse_list(&self.split_routes) {
+            Err(e) => p.push(format!("Netze: {e}")),
+            Ok(nets) => {
+                let host = self.server.trim().rsplit_once(':').map(|(h, _)| h.trim_matches(['[', ']'])).unwrap_or("");
+                if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+                    if let Some(n) = nets.iter().find(|n| n.contains(&ip)) {
+                        p.push(format!("Netze: {n} enthält die Server-Adresse – das ergäbe eine Schleife"));
+                    }
+                }
+            }
         }
         p
+    }
+
+    /// Networks for the split tunnel; empty when the whole traffic goes through.
+    pub fn split_nets(&self) -> Vec<routes::Net> {
+        routes::parse_list(&self.split_routes).unwrap_or_default()
+    }
+
+    /// DNS servers to set. In split mode only those inside the routed
+    /// networks (e.g. the home router), so the system resolver is not
+    /// pointed at a server outside the tunnel for no reason.
+    pub fn effective_dns(&self) -> Vec<String> {
+        let nets = self.split_nets();
+        self.dns
+            .split([',', ' ', ';'])
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .filter(|d| {
+                nets.is_empty() || d.parse::<std::net::IpAddr>().is_ok_and(|ip| nets.iter().any(|n| n.contains(&ip)))
+            })
+            .map(String::from)
+            .collect()
     }
 
     /// Client INI. `paths` become `Path =` lines; empty = mqvpn picks the default route.
@@ -118,8 +154,19 @@ impl Settings {
         }
         s += &format!("\n[Auth]\nKey = {}\n", clean(&self.key));
         s += &format!("\n[Interface]\nTunName = {}\nLogLevel = info\nReconnect = true\n", clean(&self.tun_name));
-        if !self.dns.trim().is_empty() {
-            s += &format!("DNS = {}\n", clean(&self.dns));
+        let nets = self.split_nets();
+        if !nets.is_empty() {
+            let list: Vec<String> = nets.iter().map(|n| n.to_string()).collect();
+            s += &format!("# Split-Tunnel: nur {} durch den Tunnel. mqvpn-gui setzt die Routen selbst;\n", list.join(", "));
+            s += "# ohne GUI nach jedem Verbinden:\n";
+            for n in &list {
+                s += &format!("#   ip route replace {n} dev {}\n", clean(&self.tun_name));
+            }
+            s += "ManageRoutes = false\n";
+        }
+        let dns = self.effective_dns();
+        if !dns.is_empty() {
+            s += &format!("DNS = {}\n", clean(&dns.join(", ")));
         }
         s += &format!("\n[Multipath]\nScheduler = {}\n", clean(&self.scheduler));
         for p in paths {
@@ -211,6 +258,31 @@ mod tests {
         x.set_wanted("enx1", true, true);
         assert!(x.wants("enx1", true));
         assert!(x.excluded.is_empty());
+    }
+
+    #[test]
+    fn split_tunnel_ini_and_dns() {
+        let mut x = s();
+        x.dns = "192.168.178.1, 1.1.1.1".into();
+        x.split_routes = "192.168.178.0/24 10.20.0.0/16".into();
+        let ini = x.to_ini(&[]);
+        assert!(ini.contains("ManageRoutes = false\n"));
+        assert!(ini.contains("DNS = 192.168.178.1\n")); // 1.1.1.1 is outside the tunnel
+        x.dns = "1.1.1.1".into();
+        assert!(!x.to_ini(&[]).contains("DNS ="));
+        x.split_routes.clear();
+        let full = x.to_ini(&[]);
+        assert!(!full.contains("ManageRoutes") && full.contains("DNS = 1.1.1.1"));
+    }
+
+    #[test]
+    fn split_tunnel_problems() {
+        let mut x = s();
+        x.split_routes = "192.168.1.0/33".into();
+        assert_eq!(x.problems().len(), 1);
+        x.server = "203.0.113.7:8443".into();
+        x.split_routes = "203.0.113.0/24".into();
+        assert!(x.problems()[0].contains("Schleife"));
     }
 
     #[test]

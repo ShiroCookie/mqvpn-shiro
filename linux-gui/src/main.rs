@@ -2,6 +2,7 @@ mod client;
 mod config;
 mod gui;
 mod ifaces;
+mod routes;
 mod supervisor;
 
 use gpui_kit::*;

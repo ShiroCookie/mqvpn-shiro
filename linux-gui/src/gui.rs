@@ -33,6 +33,7 @@ pub struct MainView {
     pin: Entity<InputState>,
     dns: Entity<InputState>,
     mqvpn_path: Entity<InputState>,
+    split_routes: Entity<InputState>,
 
     ifaces: Vec<Iface>,
     rates: HashMap<String, Rate>,
@@ -68,6 +69,7 @@ impl MainView {
         let pin = input(&s.pin, "optional, aus mqvpn --show-link", false, window, cx);
         let dns = input(&s.dns, "1.1.1.1, 8.8.8.8", false, window, cx);
         let mqvpn_path = input(&s.mqvpn_path, "/usr/local/bin/mqvpn", false, window, cx);
+        let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 
         let ticker = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -84,6 +86,7 @@ impl MainView {
             pin,
             dns,
             mqvpn_path,
+            split_routes,
             ifaces: Vec::new(),
             rates: HashMap::new(),
             sup: None,
@@ -162,6 +165,7 @@ impl MainView {
         self.settings.pin = v(&self.pin).trim().to_string();
         self.settings.dns = v(&self.dns).trim().to_string();
         self.settings.mqvpn_path = v(&self.mqvpn_path).trim().to_string();
+        self.settings.split_routes = v(&self.split_routes).trim().to_string();
         if let Err(e) = config::save(&self.settings) {
             self.note = Some(format!("Einstellungen nicht gespeichert: {e}"));
         }
@@ -376,7 +380,41 @@ impl MainView {
         list
     }
 
+    /// Live description of the split-tunnel field: what goes through, DNS, clashes.
+    fn split_hint(&self, cx: &App) -> (String, Hsla) {
+        let text = self.split_routes.read(cx).value().to_string();
+        let t = cx.theme();
+        let nets = match crate::routes::parse_list(&text) {
+            Err(e) => return (e, t.danger),
+            Ok(n) if n.is_empty() => return ("Gesamter Verkehr geht durch den Tunnel".into(), t.muted_foreground),
+            Ok(n) => n,
+        };
+        let mut s = self.settings.clone();
+        s.split_routes = text;
+        s.dns = self.dns.read(cx).value().to_string();
+        let dns = s.effective_dns();
+        let mut msg = format!(
+            "Nur {} durch den Tunnel, alles andere direkt. DNS: {}",
+            nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "),
+            if dns.is_empty() { "unverändert (System)".to_string() } else { dns.join(", ") }
+        );
+        for i in &self.ifaces {
+            for a in &i.addrs {
+                let Ok(ip) = a.parse::<std::net::IpAddr>() else { continue };
+                if let Some(n) = nets.iter().find(|n| n.contains(&ip)) {
+                    msg += &format!(
+                        "\nAchtung: {n} ist auch dein lokales Netz an {} – Geräte dort wären nur noch über den Tunnel erreichbar.",
+                        i.name
+                    );
+                    return (msg, t.warning);
+                }
+            }
+        }
+        (msg, t.muted_foreground)
+    }
+
     fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (hint, hint_col) = self.split_hint(cx);
         let sched = |id: &'static str, label: &'static str, value: &'static str, cur: &str| {
             let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
             let b = if cur == value { b.primary() } else { b.outline() };
@@ -413,6 +451,8 @@ impl MainView {
                     })),
             )
             .child(h_flex().gap_3().child(Self::field("DNS", &self.dns, cx)).child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx)))
+            .child(Self::field("Nur diese Netze durch den Tunnel (Split-Tunnel)", &self.split_routes, cx))
+            .child(div().text_xs().text_color(hint_col).whitespace_normal().child(hint))
     }
 
     fn render_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
