@@ -117,6 +117,12 @@ data class MqvpnConfig(
      * store and the certificate's names are not consulted. Cannot be combined with [insecure].
      */
     val serverPin: String? = null,
+    /**
+     * Networks ("a.b.c.d/n" or IPv6) kept out of the VPN (Android 13+, ignored
+     * before), e.g. the hotspot subnet so tethered devices can reach apps on the
+     * phone such as a proxy. The tunnel's own subnet always stays in the VPN.
+     */
+    val excludedRoutes: List<String> = emptyList(),
 ) : Parcelable {
 
     @Serializable

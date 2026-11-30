@@ -3,6 +3,7 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.sdk.core.model.MqvpnConfig
 
 import androidx.compose.foundation.background
@@ -256,6 +257,34 @@ fun SettingsScreen(
                         )
                     }
                     Hairline()
+                    Column(Modifier.padding(vertical = 8.dp)) {
+                        OutlinedTextField(
+                            value = s.excludedRoutes,
+                            onValueChange = { t -> settingsVm.update { it.copy(excludedRoutes = t) } },
+                            label = { Text("Networks that bypass the VPN") },
+                            placeholder = { Text("e.g. ${DemoSettings.HOTSPOT_PRESET}") },
+                            isError = !s.excludedRoutesValid(),
+                            supportingText = {
+                                Text(
+                                    when {
+                                        !s.excludedRoutesValid() -> "Networks as a.b.c.d/n, separated by commas"
+                                        android.os.Build.VERSION.SDK_INT < 33 -> "Needs Android 13 or newer"
+                                        else -> "For hotspot / USB tethering: lets connected devices reach apps on this phone (e.g. a proxy). Their internet still goes through the proxy and the VPN."
+                                    },
+                                )
+                            },
+                            singleLine = true,
+                            enabled = editable,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (s.excludedRoutes.isBlank()) {
+                            TextButton({ settingsVm.update { it.copy(excludedRoutes = DemoSettings.HOTSPOT_PRESET) } }, enabled = editable) {
+                                Text("Use hotspot preset (${DemoSettings.HOTSPOT_PRESET})", color = c.accent, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    Hairline()
                     Column(Modifier.padding(vertical = 11.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Packet size (MTU)", color = c.text, fontSize = 13.sp)
                         for ((mtu, label, dim) in MTU_OPTIONS) {
@@ -323,7 +352,7 @@ fun SettingsScreen(
 private val MTU_OPTIONS = listOf(
     Triple(0, "Automatic", "Full-size packets (default)"),
     Triple(1400, "1400", "If some networks connect but nothing loads"),
-    Triple(1280, "1280", "Smallest, works on every network"),
+    Triple(1280, "1280", "Smallest — only if the server gives no IPv6 address"),
 )
 
 private val SPLIT_OPTIONS = listOf(

@@ -49,6 +49,8 @@ data class DemoSettings(
     val dnsServers: String = "",
     /** Largest packet the networks carry (MqvpnConfig.pathMtu); 0 = automatic (default size). */
     val pathMtu: Int = 0,
+    /** Networks that bypass the VPN (comma separated CIDRs), e.g. the hotspot subnet. */
+    val excludedRoutes: String = "",
 ) {
     enum class SchedulerChoice { DEFAULT, MIN_RTT, WLB, FAILOVER }
 
@@ -93,6 +95,21 @@ data class DemoSettings(
     /** Every entry is an IPv4 or IPv6 address (no host names: they would need DNS themselves). */
     fun dnsValid(): Boolean = dnsTokens().all { isIpLiteral(it) }
 
+    private fun excludedTokens(): List<String> =
+        excludedRoutes.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    /** Every entry is "ip/prefix" (or a bare IP); call only when [excludedRoutesValid]. */
+    fun parsedExcludedRoutes(): List<String> = excludedTokens().map { t ->
+        if ('/' in t) t else if (':' in t) "$t/128" else "$t/32"
+    }.distinct()
+
+    fun excludedRoutesValid(): Boolean = excludedTokens().all { t ->
+        val ip = t.substringBefore('/')
+        val max = if (':' in ip) 128 else 32
+        val p = if ('/' in t) t.substringAfter('/').toIntOrNull() else max
+        isIpLiteral(ip) && p != null && p in 1..max
+    }
+
     fun pathMtuValid(): Boolean = pathMtu == 0 || pathMtu in 1280..9000
 
     fun distinctValidPortCount(): Int = parsedReorderPorts().distinct().size
@@ -127,6 +144,7 @@ data class DemoSettings(
             bluetoothPathEnabled = bluetoothPathEnabled,
             dnsServers = parsedDnsServers().ifEmpty { MqvpnConfig.DEFAULT_DNS },
             pathMtu = pathMtu,
+            excludedRoutes = parsedExcludedRoutes(),
             nativeTunPath = nativeTunPath,
             ackOnFastestPath = ackOnFastestPath,
             wifiPathEnabled = pathWifi,
@@ -158,9 +176,12 @@ data class DemoSettings(
     fun pathPolicyValid(): Boolean = pathWifi || pathCellular || pathEthernet || bluetoothPathEnabled
 
     fun isValid(): Boolean = hostValid() && portValid() && reorderPortsValid() &&
-        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid()
+        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid() && excludedRoutesValid()
 
     companion object {
+        /** Typical hotspot/tethering ranges (Android picks a random /24 in them); 192.168/16 stays in the VPN for home LANs. */
+        const val HOTSPOT_PRESET = "10.0.0.0/8, 172.16.0.0/12"
+
         /**
          * Upper bound on distinct reorder ports the platform layer honors.
          * Mirrors `MQVPN_REORDER_MAX_RULES` in
