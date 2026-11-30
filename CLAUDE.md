@@ -12,7 +12,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 
 | Ort | Inhalt |
 |---|---|
-| Upstream-Code + eigene Commits | Android: Session-Historie, nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
+| Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
@@ -72,7 +72,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp3`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp4`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 
 Eigenheiten der Cloud-Sandbox (claude.ai):
