@@ -57,6 +57,7 @@ class SettingsRepository @Inject constructor(
         val SERVER_PIN = stringPreferencesKey("server_pin")
         val DNS_SERVERS = stringPreferencesKey("dns_servers")
         val PATH_MTU = intPreferencesKey("path_mtu")
+        val EXCLUDED_ROUTES = stringPreferencesKey("excluded_routes")
         val SCHEMA = intPreferencesKey("settings_schema_version")
     }
 
@@ -117,6 +118,7 @@ class SettingsRepository @Inject constructor(
                 serverPin = prefs[Keys.SERVER_PIN] ?: defaults.serverPin,
                 dnsServers = prefs[Keys.DNS_SERVERS] ?: defaults.dnsServers,
                 pathMtu = prefs[Keys.PATH_MTU] ?: defaults.pathMtu,
+                excludedRoutes = prefs[Keys.EXCLUDED_ROUTES] ?: defaults.excludedRoutes,
             )
         }
 
@@ -128,6 +130,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.SERVER_PIN] = newSettings.serverPin
             prefs[Keys.DNS_SERVERS] = newSettings.dnsServers
             prefs[Keys.PATH_MTU] = newSettings.pathMtu
+            prefs[Keys.EXCLUDED_ROUTES] = newSettings.excludedRoutes
             prefs[Keys.AUTH_KEY] = newSettings.authKey
             prefs[Keys.INSECURE] = newSettings.insecure
             prefs[Keys.KILL_SWITCH] = newSettings.killSwitch

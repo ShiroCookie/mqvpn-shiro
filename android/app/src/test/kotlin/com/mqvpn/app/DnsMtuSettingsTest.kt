@@ -48,3 +48,26 @@ class DnsMtuSettingsTest {
         assertFalse(base.copy(pathMtu = 1000).pathMtuValid())
     }
 }
+
+class ExcludedRoutesTest {
+    private val base = DemoSettings(serverAddress = "vpn.example.de", serverPort = 8443, authKey = "k")
+
+    @Test
+    fun `preset and bare ips`() {
+        val s = base.copy(excludedRoutes = DemoSettings.HOTSPOT_PRESET + ", 192.168.44.1 fd00::/8")
+        assertTrue(s.excludedRoutesValid())
+        assertEquals(
+            listOf("10.0.0.0/8", "172.16.0.0/12", "192.168.44.1/32", "fd00::/8"),
+            s.toMqvpnConfig().excludedRoutes,
+        )
+    }
+
+    @Test
+    fun `invalid entries`() {
+        for (bad in listOf("10.0.0.0/33", "10.0.0.0/0", "hotspot", "10.0.0/8")) {
+            assertFalse(bad, base.copy(excludedRoutes = bad).excludedRoutesValid())
+        }
+        assertTrue(base.copy(excludedRoutes = "").excludedRoutesValid())
+        assertEquals(emptyList<String>(), base.toMqvpnConfig().excludedRoutes)
+    }
+}

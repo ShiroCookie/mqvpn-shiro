@@ -9,10 +9,13 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.IpPrefix
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import com.mqvpn.app.R
@@ -28,6 +31,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.net.InetAddress
 
 class MyVpnService : MqvpnVpnService() {
 
@@ -99,9 +103,32 @@ class MyVpnService : MqvpnVpnService() {
         }
 
         config.dnsServers.forEach { builder.addDnsServer(it) }
+        if (Build.VERSION.SDK_INT >= 33 && config.excludedRoutes.isNotEmpty()) {
+            applyExcludedRoutes(builder, info, config.excludedRoutes)
+        }
 
         return builder.establish()
             ?: throw IllegalStateException("VPN permission denied")
+    }
+
+    /** Keeps [routes] out of the VPN; the tunnel's own subnets are added back so they stay inside. */
+    @RequiresApi(33)
+    private fun applyExcludedRoutes(builder: Builder, info: TunnelInfo, routes: List<String>) {
+        for (r in routes) {
+            try {
+                val (ip, len) = r.split('/', limit = 2)
+                builder.excludeRoute(IpPrefix(InetAddress.getByName(ip), len.toInt()))
+            } catch (e: Exception) {
+                Log.w(TAG, "excluded route $r ignored: ${e.message}")
+            }
+        }
+        try {
+            builder.addRoute(IpPrefix(InetAddress.getByName(info.assignedIp), info.prefix))
+            val ip6 = info.assignedIp6
+            if (info.hasV6 && ip6 != null) builder.addRoute(IpPrefix(InetAddress.getByName(ip6), info.prefix6))
+        } catch (e: Exception) {
+            Log.w(TAG, "tunnel subnet route: ${e.message}")
+        }
     }
 
     override fun onVpnStateChanged(newState: MqvpnState) {
