@@ -62,7 +62,7 @@ android {
         // (own id, own settings, own VPN profile).
         debug {
             applicationIdSuffix = ".exp"
-            versionNameSuffix = "-exp3"
+            versionNameSuffix = "-exp4"
         }
         release {
             isMinifyEnabled = false
