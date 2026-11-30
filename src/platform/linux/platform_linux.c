@@ -8,7 +8,7 @@
  *   - libevent event loop driving tick()
  *   - TUN device creation and I/O
  *   - UDP path sockets, one slot each (path_table.c)
- *   - Signal handling (SIGINT/SIGTERM)
+ *   - Signal handling (posix/stop_signals.h)
  *
  * Routing and killswitch are in separate files (routing.c, killswitch.c).
  */
@@ -175,8 +175,8 @@ cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
 
     /* Start periodic dropped-path re-add timer. Carrier-up netlink events
      * fire only once and `netmon_try_readd_removed_path()` can fail synchronously
-     * (e.g. xqc_conn_create_path returning -XQC_EMP_NO_AVAIL_PATH_ID before
-     * the server has distributed enough CIDs). Without this timer the slot
+     * (e.g. re-adding is deferred while the interface has no route to the
+     * server yet). Without this timer the slot
      * would sit in CLOSED_DROPPED indefinitely — no further netlink event
      * arrives because IP and link state never change again. The library's
      * tick_drive_retry_timer only services CREATE_WAIT/DEGRADED, not
@@ -238,8 +238,7 @@ cb_state_changed(mqvpn_client_state_t old_state, mqvpn_client_state_t new_state,
          * to reset here. Library handles slot recycling across reconnects.
          * Each slot's recover_failures IS reset — Level-2 reconnect creates
          * a fresh xquic conn with fresh path_id namespace, so prior failures
-         * (e.g. -XQC_EMP_NO_AVAIL_PATH_ID due to CID lag) shouldn't count
-         * against the new connection's retry budget. */
+         * shouldn't count against the new connection's retry budget. */
         for (int i = 0; i < p->n_paths; i++)
             p->paths[i].recover_failures = 0;
         if (p->ev_status) event_del(p->ev_status); /* pause — reused on reconnect */
@@ -487,6 +486,8 @@ on_signal(evutil_socket_t sig, short what, void *arg)
 int
 linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
 {
+    mqvpn_ignore_sigpipe();
+
     int rc = 1;
     platform_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
@@ -514,6 +515,8 @@ linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
     snprintf(ctx.dns.tun_name, sizeof(ctx.dns.tun_name), "%s", ctx.tun_name_cfg);
     for (int i = 0; i < cfg->n_dns; i++)
         mqvpn_dns_add_server(&ctx.dns, cfg->dns_servers[i]);
+    /* Even with no DNS configured now: an earlier run may have had one. */
+    mqvpn_dns_restore_stale(&ctx.dns);
 
     /* Resolve server address */
     if (mqvpn_resolve_host(cfg->server_addr, &ctx.server_addr, &ctx.server_addrlen) < 0) {
@@ -529,7 +532,11 @@ linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
         return 1;
     }
 
-    mqvpn_platform_apply_client_config(lib_cfg, cfg);
+    if (mqvpn_platform_apply_client_config(lib_cfg, cfg) != MQVPN_OK) {
+        LOG_ERR("invalid server pin; refusing to start");
+        mqvpn_config_free(lib_cfg);
+        return 1;
+    }
     /* Linux-only knob, deliberately outside the shared bridge (vpn_client.h).
      * Unconditional: 0 is a meaningful explicit-disable, not "unset". */
     mqvpn_config_set_udp_gso(lib_cfg, cfg->udp_gso);
@@ -630,10 +637,7 @@ linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
     setup_netlink(&ctx);
 
     /* Signal handlers */
-    ctx.ev_sigint = evsignal_new(ctx.eb, SIGINT, on_signal, &ctx);
-    ctx.ev_sigterm = evsignal_new(ctx.eb, SIGTERM, on_signal, &ctx);
-    event_add(ctx.ev_sigint, NULL);
-    event_add(ctx.ev_sigterm, NULL);
+    mqvpn_stop_signals_add(&ctx.stop_signals, ctx.eb, on_signal, &ctx);
 
     /* Tick timer */
     ctx.ev_tick = event_new(ctx.eb, -1, 0, on_tick_timer, &ctx);
@@ -709,14 +713,7 @@ cleanup:
         event_del(ctx.ev_tick);
         event_free(ctx.ev_tick);
     }
-    if (ctx.ev_sigint) {
-        event_del(ctx.ev_sigint);
-        event_free(ctx.ev_sigint);
-    }
-    if (ctx.ev_sigterm) {
-        event_del(ctx.ev_sigterm);
-        event_free(ctx.ev_sigterm);
-    }
+    mqvpn_stop_signals_free(&ctx.stop_signals);
     if (ctx.ev_status) {
         event_del(ctx.ev_status);
         event_free(ctx.ev_status);
@@ -771,8 +768,7 @@ typedef struct server_platform_ctx_s {
     struct event *ev_tick;
     struct event *ev_tun;
     struct event *ev_socket;
-    struct event *ev_sigint;
-    struct event *ev_sigterm;
+    mqvpn_stop_signals_t stop_signals;
     mqvpn_tun_t tun;
     int tun_up;
     int tun_offload; /* [Advanced] TunOffload */
@@ -1141,6 +1137,8 @@ svr_rx_stats(void *arg, uint64_t *receives, uint64_t *datagrams, uint64_t *queue
 int
 linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
 {
+    mqvpn_ignore_sigpipe();
+
     int rc = 1;
     server_platform_ctx_t sp;
     memset(&sp, 0, sizeof(sp));
@@ -1166,7 +1164,14 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
     if (cfg->auth_key) mqvpn_config_set_auth_key(lib_cfg, cfg->auth_key);
     for (int i = 0; i < cfg->n_users; i++) {
         if (cfg->user_names[i] && cfg->user_keys[i]) {
-            mqvpn_config_add_user(lib_cfg, cfg->user_names[i], cfg->user_keys[i]);
+            const char *uip = cfg->user_ips[i];
+            if (mqvpn_config_add_user_ip(lib_cfg, cfg->user_names[i], cfg->user_keys[i],
+                                         uip) != MQVPN_OK) {
+                LOG_ERR("invalid user '%s' (fixed IP %s)", cfg->user_names[i],
+                        uip ? uip : "none");
+                mqvpn_config_free(lib_cfg);
+                return 1;
+            }
         }
     }
     mqvpn_config_set_max_clients(lib_cfg, cfg->max_clients);
@@ -1287,10 +1292,7 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
     event_add(sp.ev_socket, NULL);
 
     /* Signal handlers */
-    sp.ev_sigint = evsignal_new(sp.eb, SIGINT, svr_on_signal, &sp);
-    sp.ev_sigterm = evsignal_new(sp.eb, SIGTERM, svr_on_signal, &sp);
-    event_add(sp.ev_sigint, NULL);
-    event_add(sp.ev_sigterm, NULL);
+    mqvpn_stop_signals_add(&sp.stop_signals, sp.eb, svr_on_signal, &sp);
 
     /* Tick timer */
     sp.ev_tick = event_new(sp.eb, -1, 0, svr_on_tick, &sp);
@@ -1362,14 +1364,7 @@ cleanup:
         event_del(sp.ev_tick);
         event_free(sp.ev_tick);
     }
-    if (sp.ev_sigint) {
-        event_del(sp.ev_sigint);
-        event_free(sp.ev_sigint);
-    }
-    if (sp.ev_sigterm) {
-        event_del(sp.ev_sigterm);
-        event_free(sp.ev_sigterm);
-    }
+    mqvpn_stop_signals_free(&sp.stop_signals);
     /* After server destroy: teardown may call egress_fd_unregister for any
      * still-open egress fds, which scans this registry — free it only once
      * the server is gone (but before the event base the events belong to). */

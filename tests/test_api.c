@@ -81,6 +81,51 @@ static int g_tests_passed = 0;
 
 /* ── Config tests ── */
 
+/* RFC 9484 §4.7.1: what the client accepts as an ADDRESS_ASSIGN payload.
+ * Each Assigned Address is request id, IP version, address, prefix length. */
+TEST(address_assign_validate)
+{
+    static const uint8_t v4_host[] = {0, 4, 10, 0, 0, 2, 32};
+    static const uint8_t v4_net[] = {0, 4, 10, 0, 0, 0, 24};
+    static const uint8_t v4_any[] = {0, 4, 0, 0, 0, 0, 0};
+    static const uint8_t v6_host[] = {0, 6, 0xfd, 0, 0, 0, 0, 0, 0,  0,
+                                      0, 0, 0,    0, 0, 0, 0, 2, 128};
+    static const uint8_t both[] = {0, 4, 10, 0, 0, 2, 32, 0, 6, 0xfd, 0, 0, 0,
+                                   0, 0, 0,  0, 0, 0, 0,  0, 0, 0,    0, 2, 128};
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_host, sizeof(v4_host)), 0);
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_net, sizeof(v4_net)), 0);
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_any, sizeof(v4_any)), 0);
+    ASSERT_EQ(mqvpn_address_assign_validate(v6_host, sizeof(v6_host)), 0);
+    ASSERT_EQ(mqvpn_address_assign_validate(both, sizeof(both)), 0);
+    ASSERT_EQ(mqvpn_address_assign_validate(both, 0), 0); /* no address */
+
+    /* prefix longer than the address */
+    static const uint8_t v4_33[] = {0, 4, 10, 0, 0, 2, 33};
+    static const uint8_t v4_255[] = {0, 4, 0, 0, 0, 0, 255};
+    static const uint8_t v6_129[] = {0, 6, 0xfd, 0, 0, 0, 0, 0, 0,  0,
+                                     0, 0, 0,    0, 0, 0, 0, 0, 129};
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_33, sizeof(v4_33)), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_255, sizeof(v4_255)), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v6_129, sizeof(v6_129)), -1);
+
+    /* address bits set beyond the prefix */
+    static const uint8_t v4_host_bits[] = {0, 4, 10, 0, 0, 2, 24};
+    static const uint8_t v4_bit_31[] = {0, 4, 10, 0, 0, 1, 31};
+    static const uint8_t v6_host_bits[] = {0, 6, 0xfd, 0, 0, 0, 0, 0, 0,  0,
+                                           0, 0, 0,    0, 0, 0, 0, 2, 112};
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_host_bits, sizeof(v4_host_bits)), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_bit_31, sizeof(v4_bit_31)), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v6_host_bits, sizeof(v6_host_bits)), -1);
+
+    /* does not parse: unknown IP version, truncated, a bad second address */
+    static const uint8_t ver5[] = {0, 5, 10, 0, 0, 2, 32};
+    static const uint8_t second_bad[] = {0, 4, 10, 0, 0, 2, 32, 0, 4, 10, 0, 0, 3, 40};
+    ASSERT_EQ(mqvpn_address_assign_validate(ver5, sizeof(ver5)), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v4_host, sizeof(v4_host) - 1), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(v6_host, sizeof(v6_host) - 1), -1);
+    ASSERT_EQ(mqvpn_address_assign_validate(second_bad, sizeof(second_bad)), -1);
+}
+
 TEST(config_new_free)
 {
     mqvpn_config_t *cfg = mqvpn_config_new();
@@ -132,6 +177,91 @@ TEST(config_add_remove_user)
     ASSERT_EQ(mqvpn_config_add_user(NULL, "alice", "k"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_add_user(cfg, "", "k"), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_remove_user(NULL, "alice"), MQVPN_ERR_INVALID_ARG);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_add_user_ip_accepts)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "alice", "ka", "10.0.0.10"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "alice", "ka", "10.0.0.10"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "alice", "kb", NULL), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "bob", "kb2", "10.0.0.10"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_remove_user(cfg, "alice"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "bob", "kb2", "10.0.0.10"), MQVPN_OK);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_add_user_ip_rejects)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    const char *bad[] = {"10.0.0.256", "fd00::1", "0.0.0.0", ""};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "carol", "kc", bad[i]),
+                  MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_remove_user(cfg, "carol"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "(global)", "kg", "10.0.0.10"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "(global)", "kg", NULL), MQVPN_OK);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_add_user_rejects_long_name)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    char n63[64], n64[65], n70[71];
+    memset(n63, 'p', 63);
+    n63[63] = '\0';
+    memset(n70, 'p', 70);
+    n70[70] = '\0';
+    memcpy(n64, n70, 64);
+    n64[64] = '\0';
+    ASSERT_EQ(mqvpn_config_add_user(cfg, n63, "k"), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, n64, "k"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user(cfg, n70, "k"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, n64, "k", NULL), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, n70, "k", "10.0.0.9"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(cfg->n_users, 1);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_users_json_long_name)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    char json[512];
+    char p[64];
+    memset(p, 'p', 63);
+    p[63] = '\0';
+    snprintf(json, sizeof(json),
+             "{\"users\":[{\"name\":\"%s\",\"key\":\"k1\",\"ip\":\"10.0.0.10\"},"
+             "{\"name\":\"%sx\",\"key\":\"k2\"}]}",
+             p, p);
+    ASSERT_NE(mqvpn_config_load_json(cfg, json), MQVPN_OK);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_users_json_ip)
+{
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    ASSERT_EQ(mqvpn_config_load_json(
+                  cfg, "{\"users\":[{\"name\":\"a\",\"key\":\"ka\",\"ip\":\"10.0.0.10\"},"
+                       "\"b:kb:10.0.0.11\",{\"name\":\"c\",\"key\":\"x:y\"}]}"),
+              MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "z", "kz", "10.0.0.10"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "z", "kz", "10.0.0.11"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_add_user_ip(cfg, "z", "kz", "10.0.0.12"), MQVPN_OK);
+    const char *bad[] = {
+        "{\"users\":[{\"name\":\"a\",\"key\":\"ka\",\"ip\":5}]}",
+        "{\"users\":[{\"name\":\"a\",\"key\":\"ka\",\"ip\":\"nope\"}]}",
+        "{\"users\":[{\"name\":\"a\",\"key\":\"ka\",\"ip\":\"255.255.255.255junk\"}]}",
+        "{\"users\":[\"c:x:y\"]}",
+        "{\"users\":[\"c:kc:10.0.0.13/24\"]}",
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++)
+        ASSERT_NE(mqvpn_config_load_json(cfg, bad[i]), MQVPN_OK);
     mqvpn_config_free(cfg);
 }
 
@@ -230,6 +360,26 @@ TEST(config_load_json)
     ASSERT_STR_EQ(cfg->user_keys[1], "b1");
     ASSERT_EQ(mqvpn_config_load_json(NULL, json), MQVPN_ERR_INVALID_ARG);
     ASSERT_EQ(mqvpn_config_load_json(cfg, NULL), MQVPN_ERR_INVALID_ARG);
+    mqvpn_config_free(cfg);
+}
+
+TEST(config_load_json_pin)
+{
+    static const char good[] = "I7FvtHlDziB1xdZGyn_LS3mEDKTQoCGvgGp4_4HRzvM";
+    char json[256];
+    mqvpn_config_t *cfg = mqvpn_config_new();
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"pin\":123}"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"pin\":\"abc\"}"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"pin\":\"\"}"), MQVPN_ERR_INVALID_ARG);
+    /* 43 bytes that start with a NUL must not read as "clear the pin" */
+    ASSERT_EQ(mqvpn_config_load_json(
+                  cfg, "{\"pin\":\"\\u0000AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"),
+              MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, "{\"Pin\":\"abc\"}"), MQVPN_ERR_INVALID_ARG);
+    ASSERT_EQ(cfg->has_server_pin, 0);
+    snprintf(json, sizeof(json), "{\"pin\":\"%s\"}", good);
+    ASSERT_EQ(mqvpn_config_load_json(cfg, json), MQVPN_OK);
+    ASSERT_EQ(cfg->has_server_pin, 1);
     mqvpn_config_free(cfg);
 }
 
@@ -4366,11 +4516,17 @@ main(void)
     run_config_set_server();
     run_config_set_auth_key();
     run_config_add_remove_user();
+    run_config_add_user_ip_accepts();
+    run_config_add_user_ip_rejects();
+    run_config_add_user_rejects_long_name();
+    run_config_users_json_long_name();
+    run_config_users_json_ip();
     run_config_add_user_max_capacity();
     run_config_username_length();
     run_config_load_json();
     run_config_set_redundant_validates();
     run_config_json_redundant();
+    run_config_load_json_pin();
     run_config_load_json_duplicate_users_last_wins();
     run_config_load_json_invalid_users();
     run_config_load_json_users_brace_in_string_value();
@@ -4606,6 +4762,7 @@ main(void)
 
     /* Utility tests */
     run_generate_key();
+    run_address_assign_validate();
 
     printf("\n  %d/%d tests passed\n", g_tests_passed, g_tests_run);
     return g_tests_passed == g_tests_run ? 0 : 1;

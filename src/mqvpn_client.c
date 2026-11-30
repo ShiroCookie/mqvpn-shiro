@@ -48,6 +48,8 @@
 #  include "hybrid/tcp_lane.h"
 #endif
 #include "icmp.h"
+#include "auth.h"
+#include "mqvpn_pin.h"
 #include "path_state_machine.h"
 #include "reorder.h"
 #include "reorder_gate.h"
@@ -284,6 +286,10 @@ struct mqvpn_client_s {
     int n_paths;
     int64_t next_path_handle;
     int multipath_ready; /* 1 after cb_ready_to_create_path */
+    /* Bit i: mqvpn_client_reactivate_path() asked for paths[i] and xquic had
+     * no path ID for it; cb_ready_to_create_path creates the path once xquic
+     * has one. */
+    uint32_t wait_path_id_mask;
     /* 1 from a scheduler request until TUNNEL_READY: secondary paths stay PENDING so
      * the server sees only path 0 when it swaps its scheduler. */
     int hold_extra_paths;
@@ -339,6 +345,7 @@ struct mqvpn_client_s {
     int owner_thread_set;
 #endif
 };
+_Static_assert(MQVPN_MAX_PATHS <= 32, "wait_path_id_mask has one bit per path slot");
 
 /* ─── State transition table (M0-5) ─── */
 
@@ -1056,6 +1063,7 @@ static void
 client_reset_paths_for_reconnect(mqvpn_client_t *c)
 {
     c->multipath_ready = 0;
+    c->wait_path_id_mask = 0;
     c->hold_extra_paths = 0;
     for (int i = 0; i < c->n_paths; i++) {
         client_reset_path_runtime(c, &c->paths[i]);
@@ -1309,10 +1317,41 @@ cli_report_cert_rejected(cli_conn_t *conn)
     cli_signal_connect_fail(conn, MQVPN_ERR_TLS, 0);
 }
 
+int
+mqvpn_client_cert_verify_flags(const mqvpn_config_t *cfg)
+{
+    if (cfg->insecure) return XQC_TLS_CERT_FLAG_ALLOW_SELF_SIGNED;
+    if (cfg->has_server_pin || cfg->cert_verify_fn)
+        return XQC_TLS_CERT_FLAG_NEED_VERIFY | XQC_TLS_CERT_FLAG_APP_VERIFY;
+    return XQC_TLS_CERT_FLAG_NEED_VERIFY;
+}
+
+int
+mqvpn_client_cert_check(const mqvpn_config_t *cfg, const unsigned char *const certs[],
+                        const size_t cert_len[], size_t n_certs, const char *hostname)
+{
+    if (cfg->has_server_pin) {
+        /* The pin is the only judge: every failure below rejects, never
+         * falls through to the verifier. */
+        uint8_t got[MQVPN_PIN_LEN];
+        if (n_certs == 0 || !certs || !cert_len || !certs[0]) return -1;
+        if (mqvpn_pin_from_cert_der(certs[0], cert_len[0], got) != 0) return -1;
+        return mqvpn_auth_ct_compare((const char *)got, MQVPN_PIN_LEN,
+                                     (const char *)cfg->server_pin, MQVPN_PIN_LEN) == 0
+                   ? 0
+                   : -1;
+    }
+    if (!cfg->cert_verify_fn) return -1;
+    return cfg->cert_verify_fn(certs, cert_len, n_certs, hostname,
+                               cfg->cert_verify_ctx) == 0
+               ? 0
+               : -1;
+}
+
 /* xquic hands us the chain the server presented (leaf first, DER). Reached
- * on every handshake when a verifier is configured (APP_VERIFY): the verifier
- * is the sole judge. Without a verifier, xquic's legacy path routes only an
- * unknown issuer (X509 error 20) here; refusing it is a library-side
+ * on every handshake when a pin or a verifier is configured (APP_VERIFY): the
+ * pin, else the verifier, is the sole judge. Without either, xquic's legacy path
+ * routes only an unknown issuer (X509 error 20) here; refusing it is a library-side
  * rejection like any other, reported by cb_cert_verify_failed, so this site
  * stays silent rather than report it twice. insecure never gets here:
  * verify_mode is NONE and xquic installs no callback. An empty chain is
@@ -1325,11 +1364,11 @@ cb_cert_verify(const unsigned char *certs[], const size_t cert_len[], size_t cer
     cli_conn_t *conn = (cli_conn_t *)conn_user_data;
     const mqvpn_config_t *cfg = &conn->client->config;
 
-    if (!cfg->cert_verify_fn) return -1;
-    if (cfg->cert_verify_fn(certs, cert_len, certs_len, cli_effective_sni(cfg),
-                            cfg->cert_verify_ctx) == 0)
+    if (mqvpn_client_cert_check(cfg, certs, cert_len, certs_len,
+                                cli_effective_sni(cfg)) == 0)
         return 0;
-    cli_report_cert_rejected(conn);
+    /* No pin and no verifier: xquic's library path reports it (see above). */
+    if (cfg->has_server_pin || cfg->cert_verify_fn) cli_report_cert_rejected(conn);
     return -1;
 }
 
@@ -1782,7 +1821,44 @@ stream_append_capsules(cli_stream_t *s, const uint8_t *buf, size_t len)
     return 0;
 }
 
-static void
+/* RFC 9484 §4.7.1: a prefix length is at most the address length, and no
+ * address bit beyond it is set. */
+static int
+ip_prefix_wellformed(uint8_t ip_ver, const uint8_t *addr, uint8_t prefix)
+{
+    unsigned bits = ip_ver == 4 ? 32 : 128;
+    if (prefix > bits) return 0;
+    for (unsigned bit = prefix; bit < bits; bit++)
+        if (addr[bit / 8] & (0x80u >> (bit % 8))) return 0;
+    return 1;
+}
+
+/* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
+ * §4.7.1): every Assigned Address parses to the end of the payload and has a
+ * well-formed prefix. The platforms size the TUN's netmask from the prefix,
+ * so one that is out of range must not reach them. 0 if well formed, -1 if
+ * not. Declared in mqvpn_internal.h for the unit tests. */
+int
+mqvpn_address_assign_validate(const uint8_t *payload, size_t len)
+{
+    while (len > 0) {
+        uint64_t req_id;
+        uint8_t ip_ver, ip_addr[16], prefix;
+        size_t ip_len = sizeof(ip_addr), consumed;
+        if (xqc_h3_ext_connectip_parse_address_assign(payload, len, &req_id, &ip_ver,
+                                                      ip_addr, &ip_len, &prefix,
+                                                      &consumed) != XQC_OK)
+            return -1;
+        if (!ip_prefix_wellformed(ip_ver, ip_addr, prefix)) return -1;
+        payload += consumed;
+        len -= consumed;
+    }
+    return 0;
+}
+
+/* Returns -1 on a malformed capsule (RFC 9484 §4.7.1 and §4.7.3); the caller
+ * fails the connection. */
+static int
 process_capsules(cli_stream_t *stream)
 {
     cli_conn_t *conn = stream->conn;
@@ -1799,6 +1875,10 @@ process_capsules(cli_stream_t *stream)
         if (xret != XQC_OK) break;
 
         if (cap_type == XQC_H3_CAPSULE_ADDRESS_ASSIGN) {
+            if (mqvpn_address_assign_validate(payload, cap_len) != 0) {
+                LOG_E(c, "ADDRESS_ASSIGN validation failed");
+                return -1;
+            }
             const uint8_t *ap = payload;
             size_t aremain = cap_len;
             while (aremain > 0) {
@@ -1836,8 +1916,7 @@ process_capsules(cli_stream_t *stream)
             xret = xqc_h3_ext_connectip_validate_route_advertisement(payload, cap_len);
             if (xret != XQC_OK) {
                 LOG_E(c, "ROUTE_ADVERTISEMENT validation failed");
-                xqc_h3_request_close(stream->h3_request);
-                return;
+                return -1;
             }
             /* Log routes but no action needed */
         }
@@ -1847,6 +1926,7 @@ process_capsules(cli_stream_t *stream)
                     stream->capsule_len - consumed);
         stream->capsule_len -= consumed;
     }
+    return 0;
 }
 
 /* ─── H3 request callbacks ─── */
@@ -2056,6 +2136,16 @@ cli_tun_mtu(cli_conn_t *conn, int mtu)
     return mtu;
 }
 
+/* Close a connection whose CONNECT-IP response cannot be used, and report
+ * @reason once. */
+static void
+cli_fail_conn(cli_conn_t *conn, mqvpn_error_t reason)
+{
+    conn->tunnel_ok = 0;
+    xqc_conn_close(conn->client->engine, &conn->cid);
+    cli_signal_connect_fail(conn, reason, 0);
+}
+
 static int
 cli_check_ipv6_mtu(cli_conn_t *conn, int mtu)
 {
@@ -2064,9 +2154,7 @@ cli_check_ipv6_mtu(cli_conn_t *conn, int mtu)
         mtu -= MQVPN_REORDER_HDR_LEN;
     if (!conn->addr6_assigned || mtu >= IPV6_MIN_MTU) return 0;
     LOG_E(c, "IPv6 requires an inner MTU of at least 1280 (available=%d)", mtu);
-    conn->tunnel_ok = 0;
-    xqc_conn_close(c->engine, &conn->cid);
-    cli_signal_connect_fail(conn, MQVPN_ERR_INVALID_ARG, 0);
+    cli_fail_conn(conn, MQVPN_ERR_INVALID_ARG);
     return -1;
 }
 
@@ -2085,7 +2173,13 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin);
         if (n <= 0) break;
         if (stream_append_capsules(stream, buf, (size_t)n) < 0) return -1;
-        process_capsules(stream);
+        if (process_capsules(stream) < 0) {
+            /* A malformed message is a stream error (RFC 9297 §3.3), and the
+             * tunnel is this stream: fail the connection, which reconnects
+             * or stops like any other close. */
+            cli_fail_conn(conn, MQVPN_ERR_PROTOCOL);
+            return 0;
+        }
     } while (!fin);
 
     if (conn->tunnel_notified) return 0;
@@ -2597,37 +2691,80 @@ client_path_is_backup(const mqvpn_client_t *c, const path_entry_t *p, int bootst
     return !bootstrap;
 }
 
-/* PR4 — Call xqc_conn_create_path() and classify per spec §6.6.
- * On OK, *out_path_id receives the new xqc-side path_id; on fail it is 0.
- * The caller passes the classification + path_id into path_on_event()'s
- * ctx (ACTIVATE_REQUESTED / RETRY_TIMER / MANUAL_REACTIVATE). */
-static activate_result_t
-activate_via_xquic_classify(mqvpn_client_t *c, const path_entry_t *p,
-                            uint64_t *out_path_id)
+/* Call xqc_conn_create_path() for p. On OK, *out_path_id receives the new
+ * xqc-side path_id; on fail it is 0. */
+static xqc_int_t
+create_xquic_path(mqvpn_client_t *c, const path_entry_t *p, uint64_t *out_path_id)
 {
     int path_status = client_path_is_backup(c, p, 0) ? 1 : 0;
     *out_path_id = 0;
-    xqc_int_t ret =
-        xqc_conn_create_path(c->engine, &c->conn->cid, out_path_id, path_status);
+    return xqc_conn_create_path(c->engine, &c->conn->cid, out_path_id, path_status);
+}
+
+/* Classify an xqc_conn_create_path() result per spec §6.6. */
+static activate_result_t
+activate_classify(xqc_int_t ret)
+{
     if (ret == 0) return ACTIVATE_OK;
     if (ret == -XQC_EMP_CREATE_PATH) return ACTIVATE_PERMANENT_FAIL;
     return ACTIVATE_TRANSIENT_FAIL;
 }
 
+/* PR4 — Call xqc_conn_create_path() and classify per spec §6.6.
+ * On OK, *out_path_id receives the new xqc-side path_id; on fail it is 0.
+ * The caller passes the classification + path_id into path_on_event()'s
+ * ctx (RETRY_TIMER / MANUAL_REACTIVATE).
+ *
+ * requested: the platform asked for the path (mqvpn_client_reactivate_path).
+ * A refusal for want of a path ID then marks the slot in wait_path_id_mask,
+ * and reactivate_waiting_paths carries the request out when xquic has one.
+ * The retry timer (requested = 0) marks nothing: its refused attempt is a
+ * failed retry like any other. Any attempt xquic does not refuse that way
+ * ends the wait. */
+static activate_result_t
+activate_via_xquic_classify(mqvpn_client_t *c, const path_entry_t *p, int requested,
+                            uint64_t *out_path_id)
+{
+    xqc_int_t ret = create_xquic_path(c, p, out_path_id);
+    uint32_t bit = 1u << (p - c->paths);
+    if (ret != -XQC_EMP_NO_AVAIL_PATH_ID)
+        c->wait_path_id_mask &= ~bit;
+    else if (requested)
+        c->wait_path_id_mask |= bit;
+    return activate_classify(ret);
+}
+
 /* Create an xquic path for a secondary path entry. Thin caller — all state
  * mutation happens inside path_on_event(ACTIVATE_REQUESTED) per spec §6.6.
+ *
+ * xquic opens a new path only on the next unused path ID, and only once the
+ * server has acknowledged a connection ID of ours for it
+ * (xqc_conn_get_available_path_id): after the handshake, the server's ACKs
+ * of the connection IDs we issue for every path ID make the path IDs usable
+ * one after another, and past the path ID limit its MAX_PATH_ID grant adds
+ * more. Until then xqc_conn_create_path() fails with
+ * -XQC_EMP_NO_AVAIL_PATH_ID, and xquic calls ready_to_create_path_notify
+ * again as soon as a path ID is usable. That is no failure of the path: the
+ * slot stays PENDING for cb_ready_to_create_path, as before multipath was
+ * ready, and spends neither a retry nor the retry delay on it. Returns -1
+ * then, 0 otherwise.
  *
  * A backup path (client_path_is_backup) is created in STANDBY (path_status=1):
  * xquic's backup_fec scheduler routes only FEC repair symbols to it, and the
  * failover one no data while an AVAILABLE path works. Per xquic's public
  * API: 1 = STANDBY, anything else = AVAILABLE (xquic.h L2210). */
-static void
+static int
 client_activate_path(mqvpn_client_t *c, path_entry_t *p, int idx)
 {
-    if (p->xquic_path_live) return;
+    if (p->xquic_path_live) return 0;
 
     uint64_t new_id = 0;
-    activate_result_t r = activate_via_xquic_classify(c, p, &new_id);
+    xqc_int_t ret = create_xquic_path(c, p, &new_id);
+    if (ret == -XQC_EMP_NO_AVAIL_PATH_ID) {
+        LOG_I(c, "path[%d] activate: no path ID available yet, waiting for one", idx);
+        return -1;
+    }
+    activate_result_t r = activate_classify(ret);
     LOG_I(c, "path[%d] activate: result=%s id=%llu", idx,
           r == ACTIVATE_OK               ? "OK"
           : r == ACTIVATE_PERMANENT_FAIL ? "PERMANENT"
@@ -2640,21 +2777,60 @@ client_activate_path(mqvpn_client_t *c, path_entry_t *p, int idx)
         .now_us = client_now_us(c),
     };
     path_on_event(c, p, PATH_EVENT_ACTIVATE_REQUESTED, &ctx);
+    return 0;
 }
 
-/* Activate every path currently in PATH_LC_PENDING.
+/* Activate every path currently in PATH_LC_PENDING, in slot order, until
+ * xquic has no path ID for one (see client_activate_path): it would refuse
+ * the paths after it alike, and they all wait for the next
+ * ready_to_create_path notification. Returns -1 then, 0 otherwise.
  *
  * PR3 translator: the legacy predicate (xquic_path_live=0 && transport_attached=1)
  * is now expressed by the PENDING lifecycle state. CREATE_WAIT slots (also
  * have xquic_path_live=0) are correctly skipped — they wait for their retry
  * timer in tick(), not for re-activation here. */
-static void
+static int
 activate_pending_paths(mqvpn_client_t *c)
 {
     for (int i = 0; i < c->n_paths; i++) {
         path_entry_t *p = &c->paths[i];
         if (p->state != PATH_LC_PENDING) continue;
-        client_activate_path(c, p, i);
+        if (client_activate_path(c, p, i) < 0) return -1;
+    }
+    return 0;
+}
+
+static int reactivate_slot_eligible(const path_entry_t *p);
+
+/* Carry out each reactivation in wait_path_id_mask, in slot order, until
+ * xquic has no path ID for one again: the same attempt and event as in
+ * mqvpn_client_reactivate_path(). The bit of a slot that call would refuse
+ * by now is dropped. */
+static void
+reactivate_waiting_paths(mqvpn_client_t *c)
+{
+    for (int i = 0; i < c->n_paths; i++) {
+        path_entry_t *p = &c->paths[i];
+        uint32_t bit = 1u << i;
+        if (!(c->wait_path_id_mask & bit)) continue;
+        if (reactivate_slot_eligible(p) != MQVPN_OK) {
+            c->wait_path_id_mask &= ~bit;
+            continue;
+        }
+        uint64_t new_id = 0;
+        activate_result_t r = activate_via_xquic_classify(c, p, 1, &new_id);
+        if (c->wait_path_id_mask & bit) return; /* no path ID again */
+        LOG_I(c, "path[%d] path ID available, reactivating: result=%s id=%llu", i,
+              r == ACTIVATE_OK               ? "OK"
+              : r == ACTIVATE_PERMANENT_FAIL ? "PERMANENT"
+                                             : "TRANSIENT",
+              (unsigned long long)new_id);
+        path_event_ctx_t ctx = {
+            .result = r,
+            .new_xqc_path_id = new_id,
+            .now_us = client_now_us(c),
+        };
+        path_on_event(c, p, PATH_EVENT_MANUAL_REACTIVATE, &ctx);
     }
 }
 
@@ -2680,7 +2856,8 @@ cb_ready_to_create_path(const xqc_cid_t *cid, void *conn_user_data)
     c->multipath_ready = 1;
     if (!c->config.multipath || c->hold_extra_paths) return;
 
-    activate_pending_paths(c);
+    if (activate_pending_paths(c) < 0) return; /* none left for the waiting paths */
+    reactivate_waiting_paths(c);
 }
 
 MQVPN_INTERNAL
@@ -3051,19 +3228,13 @@ cli_start_connection(mqvpn_client_t *c)
     }
 
     /* One owner of the certificate decision, readable from the config alone:
-     * insecure → none (xquic never calls cb_cert_verify); verifier → the
-     * platform, on every handshake (APP_VERIFY); otherwise the library's root
+     * insecure → none (xquic never calls cb_cert_verify); pin or verifier → the
+     * platform or pin, on every handshake (APP_VERIFY); otherwise the library's root
      * store + hostname check. insecure must stay first: it takes precedence
      * over a verifier (mqvpn_client_new warned about that). */
     xqc_conn_ssl_config_t ssl_cfg;
     memset(&ssl_cfg, 0, sizeof(ssl_cfg));
-    if (c->config.insecure)
-        ssl_cfg.cert_verify_flag = XQC_TLS_CERT_FLAG_ALLOW_SELF_SIGNED;
-    else if (c->config.cert_verify_fn)
-        ssl_cfg.cert_verify_flag =
-            XQC_TLS_CERT_FLAG_NEED_VERIFY | XQC_TLS_CERT_FLAG_APP_VERIFY;
-    else
-        ssl_cfg.cert_verify_flag = XQC_TLS_CERT_FLAG_NEED_VERIFY;
+    ssl_cfg.cert_verify_flag = mqvpn_client_cert_verify_flags(&c->config);
 
     const char *sni = cli_effective_sni(&c->config);
 
@@ -3261,6 +3432,9 @@ mqvpn_client_new(const mqvpn_config_t *cfg, const mqvpn_client_callbacks_t *cbs,
      * warn once at creation rather than on every (re)connect. */
     if (c->config.insecure && c->config.cert_verify_fn)
         LOG_W(c, "insecure=1 overrides the configured certificate verifier: "
+                 "the server certificate will not be checked");
+    if (c->config.insecure && c->config.has_server_pin)
+        LOG_W(c, "insecure=1 overrides the configured server pin: "
                  "the server certificate will not be checked");
 
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
@@ -3504,11 +3678,13 @@ mqvpn_client_disconnect(mqvpn_client_t *c)
  *
  * @invariant post-activate: s ∈ {
  *     VALIDATING, ACTIVE, STANDBY,    // sync success (xqc path live)
+ *     PENDING,                         // no path ID yet: activates from
+ *                                      // cb_ready_to_create_path
  *     CREATE_WAIT,                     // sync transient failure
  *     CLOSED_RECOVERABLE               // sync permanent failure (budget/OOM)
  * }
  * activate_pending_paths -> client_activate_path always lands the slot in
- * one of these 5 states. The other 4 (PENDING, DEGRADED, CLOSED_DROPPED,
+ * one of these 6 states. The other 3 (DEGRADED, CLOSED_DROPPED,
  * CLOSED_FREE) only occur if an upstream invariant is violated — fail
  * loud in debug/ASAN builds, fall back to OK in release so a freshly-
  * added handle still reports "stored, will activate later" semantics
@@ -3521,12 +3697,12 @@ add_path_outcome_from_state(path_lifecycle_t s)
      * (consolidated to header). */
 
     switch (s) {
+    case PATH_LC_PENDING:
     case PATH_LC_VALIDATING:
     case PATH_LC_ACTIVE:
     case PATH_LC_STANDBY: return MQVPN_ADD_PATH_OK;
     case PATH_LC_CREATE_WAIT: return MQVPN_ADD_PATH_TRANSIENT_FAIL;
     case PATH_LC_CLOSED_RECOVERABLE: return MQVPN_ADD_PATH_PERMANENT_FAIL;
-    case PATH_LC_PENDING:
     case PATH_LC_DEGRADED:
     case PATH_LC_CLOSED_DROPPED:
     case PATH_LC_CLOSED_FREE:
@@ -3592,6 +3768,7 @@ mqvpn_client_add_path(mqvpn_client_t *c, const mqvpn_path_desc_t *desc,
      * transitions cleanly to PENDING; the attached/released flags are
      * applied inside path_on_add. */
     path_entry_init(p);
+    c->wait_path_id_mask &= ~(1u << idx);
     p->handle = c->next_path_handle++;
     client_copy_path_ops(&p->ops, ops);
     p->transport_ctx = transport_ctx;
@@ -3766,7 +3943,7 @@ mqvpn_client_reactivate_path(mqvpn_client_t *c, mqvpn_path_handle_t handle)
           path_lifecycle_name(p->state));
 
     uint64_t new_id = 0;
-    activate_result_t r = activate_via_xquic_classify(c, p, &new_id);
+    activate_result_t r = activate_via_xquic_classify(c, p, 1, &new_id);
     path_event_ctx_t ctx = {
         .result = r,
         .new_xqc_path_id = new_id,
@@ -4300,7 +4477,7 @@ tick_drive_retry_timer(mqvpn_client_t *c, path_entry_t *p, int idx, uint64_t now
     if (p->recreate_after_us == 0 || now < p->recreate_after_us) return;
 
     uint64_t new_id = 0;
-    activate_result_t r = activate_via_xquic_classify(c, p, &new_id);
+    activate_result_t r = activate_via_xquic_classify(c, p, 0, &new_id);
     LOG_I(c, "path[%d] retry: result=%s retries=%d/%d", idx,
           r == ACTIVATE_OK               ? "OK"
           : r == ACTIVATE_PERMANENT_FAIL ? "PERMANENT"

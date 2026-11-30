@@ -16,6 +16,7 @@
 #include "mqvpn_bind_posix.h"
 #include "tun.h"
 #include "dns.h"
+#include "stop_signals.h"
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -49,8 +50,8 @@ typedef struct platform_path {
     void *bind_ctx;             /* current transport ctx; NULL once finalised */
     /* Consecutive re-add failures. Pure backpressure, NOT a state mirror —
      * lifecycle state is queried via mqvpn_client_get_paths(). Bounds the
-     * busy-loop on transient xquic errors (e.g. -XQC_EMP_NO_AVAIL_PATH_ID
-     * during WiFi reassoc CID lag). Reset on success or Level-2 reconnect. */
+     * busy-loop on transient xquic errors. Reset on success or Level-2
+     * reconnect. */
     int recover_failures;
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
 } platform_path_t;
@@ -62,8 +63,7 @@ struct platform_ctx {
     struct event_base *eb;
     struct event *ev_tick;
     struct event *ev_tun;
-    struct event *ev_sigint;
-    struct event *ev_sigterm;
+    mqvpn_stop_signals_t stop_signals;
     struct event *ev_status;  /* periodic status log timer */
     struct event *ev_recover; /* periodic dropped-path re-add timer (3s) */
 

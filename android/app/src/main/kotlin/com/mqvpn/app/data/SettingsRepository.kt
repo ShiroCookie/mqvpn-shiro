@@ -54,6 +54,7 @@ class SettingsRepository @Inject constructor(
         val AUTO_RECONNECT = booleanPreferencesKey("auto_reconnect")
         val SCHEDULER = stringPreferencesKey("scheduler")
         val BACKUP_PATHS = stringSetPreferencesKey("backup_paths")
+        val SERVER_PIN = stringPreferencesKey("server_pin")
         val SCHEMA = intPreferencesKey("settings_schema_version")
     }
 
@@ -111,6 +112,7 @@ class SettingsRepository @Inject constructor(
                 autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: defaults.autoReconnect,
                 scheduler = prefs[Keys.SCHEDULER] ?: defaults.scheduler,
                 backupPaths = prefs[Keys.BACKUP_PATHS] ?: defaults.backupPaths,
+                serverPin = prefs[Keys.SERVER_PIN] ?: defaults.serverPin,
             )
         }
 
@@ -119,6 +121,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.SERVER_ADDRESS] = newSettings.serverAddress
             prefs[Keys.SERVER_PORT] = newSettings.serverPort
             prefs[Keys.TLS_SERVER_NAME] = newSettings.tlsServerName
+            prefs[Keys.SERVER_PIN] = newSettings.serverPin
             prefs[Keys.AUTH_KEY] = newSettings.authKey
             prefs[Keys.INSECURE] = newSettings.insecure
             prefs[Keys.KILL_SWITCH] = newSettings.killSwitch
