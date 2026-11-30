@@ -248,6 +248,9 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
         out->enable_multipath = in->enable_multipath ? 1 : 0;
         out->mp_ping_on = in->enable_multipath ? 1 : 0;
         out->ping_on = 1;
+        /* ACK_MP may leave on any path; the scheduler then places the
+         * ACK-only packet like any packet without a flow hash (MinRTT). */
+        out->mp_ack_on_any_path = (in->enable_multipath && in->ack_any_path) ? 1 : 0;
 
         if (in->recv_rate_bytes_per_sec) {
             out->recv_rate_bytes_per_sec = in->recv_rate_bytes_per_sec;

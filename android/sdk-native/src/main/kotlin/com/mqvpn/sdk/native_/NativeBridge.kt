@@ -94,6 +94,9 @@ object NativeBridge {
     /** mqvpn_config_set_pmtud(cfg, enable) */
     external fun configSetPmtud(cfg: Long, enable: Boolean): Int
 
+    /** mqvpn_config_set_ack_any_path: ACK-only packets on the lowest-RTT path (client). */
+    external fun configSetAckAnyPath(cfg: Long, enable: Boolean): Int
+
     /** mqvpn_config_set_reorder_enabled(cfg, mode: 0=OFF, 1=ON) */
     external fun configSetReorderEnabled(cfg: Long, mode: Int): Int
 
@@ -178,6 +181,16 @@ object NativeBridge {
      * attached.
      */
     external fun reactorWait(reactor: Long, client: Long, timeoutMs: Int): Int
+
+    /**
+     * Native TUN uplink: the reactor polls [tunFd] and feeds it to the client
+     * inside [reactorWait]; -1 turns it off (do that before closing the fd).
+     * The fd is borrowed and made non-blocking. Engine thread. 0, or -1.
+     */
+    external fun reactorSetTun(reactor: Long, tunFd: Int): Int
+
+    /** Native TUN uplink counters: [wakeups, packets, errAgainStops]. */
+    external fun reactorTunStats(reactor: Long): LongArray
 
     /**
      * The next path handle whose fd was found closed behind the platform

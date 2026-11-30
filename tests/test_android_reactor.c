@@ -567,6 +567,61 @@ test_error_branches(void)
     printf("  test_error_branches: OK\n");
 }
 
+/* Native TUN uplink: the TUN fd is polled only while the client reports
+ * tun_readable, is drained with a budget, and is borrowed (never closed).
+ * A SOCK_SEQPACKET pair stands in for the TUN: it keeps packet boundaries. */
+static void
+test_native_tun(void)
+{
+    mqvpn_android_reactor_t *r = mqvpn_android_reactor_new();
+    CHECK(r);
+    mqvpn_client_t *c = make_client();
+    int sp[2];
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, sp) == 0);
+    CHECK(mqvpn_android_reactor_set_tun(r, sp[0]) == 0);
+    CHECK(fcntl(sp[0], F_GETFL) & O_NONBLOCK);
+
+    uint8_t pkt[20] = {0x45};
+    uint64_t wk = 0, pk = 0, ag = 0;
+
+    /* TUN not active in the client: not polled, nothing read, the wait runs
+     * to its timeout even though the fd is readable. */
+    CHECK(write(sp[1], pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt));
+    int64_t t0 = now_ms();
+    CHECK(mqvpn_android_reactor_wait(r, c, 50) == 0);
+    CHECK(now_ms() - t0 >= 30);
+    mqvpn_android_reactor_tun_stats(r, &wk, &pk, &ag);
+    CHECK(wk == 0 && pk == 0);
+
+    /* Active: drained inside wait(), at most MQVPN_REACTOR_TUN_BUDGET per wait. */
+    CHECK(mqvpn_client_set_tun_active(c, 1, sp[0]) == MQVPN_OK);
+    const int extra = 21;
+    for (int i = 0; i < MQVPN_REACTOR_TUN_BUDGET + extra; i++)
+        CHECK(write(sp[1], pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt));
+    CHECK(mqvpn_android_reactor_wait(r, c, 1000) == 1);
+    mqvpn_android_reactor_tun_stats(r, &wk, &pk, &ag);
+    CHECK(wk == 1 && pk == MQVPN_REACTOR_TUN_BUDGET);
+    CHECK(mqvpn_android_reactor_wait(r, c, 1000) == 1);
+    mqvpn_android_reactor_tun_stats(r, &wk, &pk, &ag);
+    CHECK(wk == 2 && pk == (uint64_t)MQVPN_REACTOR_TUN_BUDGET + 1 + extra);
+    /* queue empty again: no further read, the wait times out */
+    CHECK(mqvpn_android_reactor_wait(r, c, 20) == 0);
+
+    /* Off: not polled any more; the fd stays open (borrowed). */
+    CHECK(mqvpn_android_reactor_set_tun(r, -1) == 0);
+    CHECK(write(sp[1], pkt, sizeof(pkt)) == (ssize_t)sizeof(pkt));
+    CHECK(mqvpn_android_reactor_wait(r, c, 20) == 0);
+    CHECK(fcntl(sp[0], F_GETFD) >= 0);
+    CHECK(mqvpn_android_reactor_set_tun(r, 1 << 20) == -1); /* not an open fd */
+
+    CHECK(mqvpn_client_set_tun_active(c, 0, -1) == MQVPN_OK);
+    mqvpn_android_reactor_client_destroy(r, c); /* destroys the client too */
+    mqvpn_android_reactor_free(r);
+    close(sp[0]);
+    close(sp[1]);
+    printf("  test_native_tun: OK\n");
+}
+
 int
 main(void)
 {
@@ -579,6 +634,7 @@ main(void)
     test_bad_fd_reuse();
     test_poisoned();
     test_error_branches();
+    test_native_tun();
     mqvpn_log_set_sink(NULL, NULL); /* stderr again */
     printf("test_android_reactor: all OK\n");
     return 0;

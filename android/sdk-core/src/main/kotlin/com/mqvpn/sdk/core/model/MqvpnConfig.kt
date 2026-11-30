@@ -98,6 +98,19 @@ data class MqvpnConfig(
     val ethernetPathBackup: Boolean = false,
     /** Bluetooth networks are backups; see [wifiPathBackup]. */
     val bluetoothPathBackup: Boolean = false,
+    /**
+     * Experimental: read the TUN in the native reactor, in the same poll() as
+     * the path sockets, instead of the Kotlin reader -> channel -> engine
+     * thread -> JNI copy per packet; the engine loop then also skips its 1 ms
+     * minimum wait when a timer is already due. Fixed when the tunnel starts.
+     */
+    val nativeTunPath: Boolean = false,
+    /**
+     * Experimental: send ACK-only packets on the lowest-RTT path instead of the
+     * path the data arrived on (libmqvpn ack_any_path), e.g. to keep a weak
+     * cellular uplink out of the ACK loop. Fixed when the tunnel starts.
+     */
+    val ackOnFastestPath: Boolean = false,
 ) : Parcelable {
 
     @Serializable

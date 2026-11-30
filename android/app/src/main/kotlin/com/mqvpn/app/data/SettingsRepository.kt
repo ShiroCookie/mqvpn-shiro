@@ -46,6 +46,8 @@ class SettingsRepository @Inject constructor(
         val HYBRID_ENABLED = booleanPreferencesKey("hybrid_enabled")
         val HYBRID_TCP_MODE = stringPreferencesKey("hybrid_tcp_mode")
         val BLUETOOTH_PATH_ENABLED = booleanPreferencesKey("bluetooth_path_enabled")
+        val NATIVE_TUN_PATH = booleanPreferencesKey("native_tun_path")
+        val ACK_ON_FASTEST_PATH = booleanPreferencesKey("ack_on_fastest_path")
         val PATH_WIFI = booleanPreferencesKey("path_wifi")
         val PATH_CELLULAR = booleanPreferencesKey("path_cellular")
         val PATH_ETHERNET = booleanPreferencesKey("path_ethernet")
@@ -101,6 +103,8 @@ class SettingsRepository @Inject constructor(
                 hybridEnabled = prefs[Keys.HYBRID_ENABLED] ?: defaults.hybridEnabled,
                 hybridTcpMode = prefs[Keys.HYBRID_TCP_MODE] ?: defaults.hybridTcpMode,
                 bluetoothPathEnabled = prefs[Keys.BLUETOOTH_PATH_ENABLED] ?: defaults.bluetoothPathEnabled,
+                nativeTunPath = prefs[Keys.NATIVE_TUN_PATH] ?: defaults.nativeTunPath,
+                ackOnFastestPath = prefs[Keys.ACK_ON_FASTEST_PATH] ?: defaults.ackOnFastestPath,
                 pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
                 pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
                 pathEthernet = prefs[Keys.PATH_ETHERNET] ?: defaults.pathEthernet,
@@ -126,6 +130,8 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.HYBRID_ENABLED] = newSettings.hybridEnabled
             prefs[Keys.HYBRID_TCP_MODE] = newSettings.hybridTcpMode
             prefs[Keys.BLUETOOTH_PATH_ENABLED] = newSettings.bluetoothPathEnabled
+            prefs[Keys.NATIVE_TUN_PATH] = newSettings.nativeTunPath
+            prefs[Keys.ACK_ON_FASTEST_PATH] = newSettings.ackOnFastestPath
             prefs[Keys.PATH_WIFI] = newSettings.pathWifi
             prefs[Keys.PATH_CELLULAR] = newSettings.pathCellular
             prefs[Keys.PATH_ETHERNET] = newSettings.pathEthernet

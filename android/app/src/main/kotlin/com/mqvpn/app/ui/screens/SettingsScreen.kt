@@ -222,6 +222,16 @@ fun SettingsScreen(
                         "Carry TCP over its own lane — " + s.hybridTcpModeEnum().name.lowercase().replaceFirstChar(Char::uppercase),
                         s.hybridEnabled, editable, last = false, onOpen = { onNavigate("hybridDetail") },
                     ) { v -> settingsVm.update { it.copy(hybridEnabled = v) } }
+                    ToggleRow(
+                        "Native packet path (experimental)",
+                        "Read outgoing packets in native code, without the Kotlin hop per packet",
+                        s.nativeTunPath, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(nativeTunPath = v) } }
+                    ToggleRow(
+                        "ACKs on fastest path (experimental)",
+                        "Acknowledge over the lowest-latency connection instead of the one the data came on",
+                        s.ackOnFastestPath, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(ackOnFastestPath = v) } }
                     ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
                         // Same rule as Paths: never leave zero enabled connections.
                         if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {

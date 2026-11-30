@@ -829,6 +829,15 @@ JNI_FN(configSetPmtud)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
     return mqvpn_config_set_pmtud((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
 }
 
+/* configSetAckAnyPath(cfg, enable) → int */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetAckAnyPath)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_ack_any_path((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
+}
+
 /* configSetReorderEnabled(cfg, mode) → int */
 JNIEXPORT jint JNICALL
 JNI_FN(configSetReorderEnabled)(JNIEnv *env, jobject thiz, jlong cfg, jint mode)
@@ -1175,6 +1184,29 @@ JNI_FN(reactorWait)(JNIEnv *env, jobject thiz, jlong reactor, jlong client,
     (void)thiz;
     return mqvpn_android_reactor_wait((mqvpn_android_reactor_t *)(intptr_t)reactor,
                                       (mqvpn_client_t *)(intptr_t)client, (int)timeoutMs);
+}
+
+/* reactorSetTun(reactor, tunFd) → int. Engine thread; -1 turns it off. */
+JNIEXPORT jint JNICALL
+JNI_FN(reactorSetTun)(JNIEnv *env, jobject thiz, jlong reactor, jint tunFd)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_android_reactor_set_tun((mqvpn_android_reactor_t *)(intptr_t)reactor,
+                                         (int)tunFd);
+}
+
+/* reactorTunStats(reactor) → LongArray [wakeups, packets, errAgainStops] */
+JNIEXPORT jlongArray JNICALL
+JNI_FN(reactorTunStats)(JNIEnv *env, jobject thiz, jlong reactor)
+{
+    (void)thiz;
+    uint64_t w = 0, p = 0, a = 0;
+    mqvpn_android_reactor_tun_stats((mqvpn_android_reactor_t *)(intptr_t)reactor, &w, &p, &a);
+    jlong vals[3] = {(jlong)w, (jlong)p, (jlong)a};
+    jlongArray arr = (*env)->NewLongArray(env, 3);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 3, vals);
+    return arr;
 }
 
 /* reactorTakeBadFd(reactor) → long: the next handle whose fd was found closed
