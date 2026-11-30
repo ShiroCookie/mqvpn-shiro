@@ -16,6 +16,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
+| `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client: Interfaces wählen, Konfig, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
 ## Git
 
@@ -75,6 +76,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
   `android/app/build.gradle.kts` hochzählen (zuletzt `-exp5`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
+- Linux-GUI: `cd linux-gui && cargo build --release` (erster Build ~15 min mit 2 Kernen; Systempakete siehe README). GUI-Test in der Sandbox: `Xvfb :99` + `mesa-vulkan-drivers`, Screenshot per `xwd | convert`, Klicks per `xdotool`; GUI im netns `lc` des Labors starten.
 
 Eigenheiten der Cloud-Sandbox (claude.ai):
 - Maven Central antwortet über die geteilte Egress-IP sporadisch 404/429 →
