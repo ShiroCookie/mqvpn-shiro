@@ -23,3 +23,13 @@ Voraussetzung im Host: `pct set 112 -dev0 /dev/net/tun`, Container neu starten.
 Zertifikat: Caddy holt per DNS-Challenge `*.<domain>`; die App nutzt als
 „TLS server name“ eine beliebige Subdomain darunter. DNS-Eintrag der VPN-Adresse
 ohne Cloudflare-Proxy, und ohne AAAA-Eintrag oder mit IPv6-Freigabe auf CT 112.
+
+## Bekanntes Boot-Problem (behoben im Script)
+
+Startet mqvpn-server beim Booten, bevor der Container per DHCP/SLAAC seine
+Default-Route hat, legt das NAT-Script von mqvpn kein IPv4-NAT an
+(`journalctl -u mqvpn-server -b | grep NAT` zeigt
+„could not detect default interface, skipping IPv4 NAT rules“). Folge: Clients
+erreichen per TCP boost noch alles, aber Ping, DNS und anderes UDP nicht.
+`mqvpn-lxc-install.sh` legt deshalb `wait-route.conf` an: vor dem NAT-Setup bis
+zu 60 s auf die IPv4- (und mit `Subnet6` bis zu 30 s auf die IPv6-)Default-Route warten.
