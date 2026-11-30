@@ -12,7 +12,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 
 | Ort | Inhalt |
 |---|---|
-| Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
+| Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, DNS-Feld + MTU-Wahl, nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
@@ -74,7 +74,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp5`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp6`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 - Linux-GUI: `cd linux-gui && cargo build --release` (erster Build ~15 min mit 2 Kernen; Systempakete siehe README). GUI-Test in der Sandbox: `Xvfb :99` + `mesa-vulkan-drivers`, Screenshot per `xwd | convert`, Klicks per `xdotool`; GUI im netns `lc` des Labors starten.
   Tray-Test ohne Desktop: `dbus-daemon --session --fork --print-address`, eigener StatusNotifierWatcher + Abfragen per `dbus-next` (Python). GPUI beendet auf Linux sonst beim letzten Fenster → `QuitMode::Explicit` ist gesetzt.
