@@ -27,8 +27,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   git merge upstream/main        # Konflikte meist in Session.kt, StatsScreen.kt, reactor.c, mqvpn_conn_settings.c
   git submodule update --init --recursive
   ```
-- Stand beim Anlegen: Basis Upstream `1430f4e` (27.11.2026); Upstream war am
-  30.11.2026 schon 19 Commits weiter (bis `b8e1e12`) – noch nicht gemergt.
+- Stand: Upstream bis `b8e1e12` gemergt (30.11.2026, Merge-Commit `Merge upstream/main …`).
+  Konflikte waren nur angehängte Felder in `MqvpnConfig.kt` / `DemoSettings.kt` –
+  beim Auflösen auf die KDoc-Kommentare achten (fehlendes `/**` bricht den Build).
 - Commit-Messages enden mit den Attribution-Zeilen, die die Sitzung vorgibt.
 
 ## Setup des Nutzers (Stand 30.11.2026)
@@ -71,7 +72,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp2`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp3`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 
 Eigenheiten der Cloud-Sandbox (claude.ai):
