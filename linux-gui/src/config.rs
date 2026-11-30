@@ -37,6 +37,8 @@ pub struct Settings {
     pub split_routes: String,
     /// Never through the tunnel: IPs, networks, host names (e.g. a WireGuard endpoint).
     pub bypass: String,
+    /// "system", "light" or "dark".
+    pub theme: String,
 }
 
 impl Default for Settings {
@@ -58,6 +60,7 @@ impl Default for Settings {
             tun_name: "mqvpn0".into(),
             split_routes: String::new(),
             bypass: String::new(),
+            theme: "system".into(),
         }
     }
 }

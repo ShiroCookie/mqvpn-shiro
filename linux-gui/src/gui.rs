@@ -1,32 +1,31 @@
 //! The window: server settings, interface list with live rates, connect.
+//! It mirrors [AppState] (which outlives it) and sends changes back to it.
 
-use crate::client::SupervisorClient;
-use crate::config::{self, Settings};
-use crate::ifaces::{self, Iface};
-use crate::supervisor::{Event, State};
+use crate::config::Settings;
+use crate::ifaces::Iface;
+use crate::state::{rate_text, state_title, AppState, Rate};
+use crate::supervisor::State;
 use gpui_kit::component::button::*;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::*;
-use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 use std::collections::{HashMap, VecDeque};
-use std::time::{Duration, Instant};
 
-const LOG_LINES: usize = 200;
-
-struct Rate {
-    at: Instant,
-    rx: u64,
-    tx: u64,
-    down_bps: u64,
-    up_bps: u64,
+/// "system" follows the desktop (xdg-desktop-portal color-scheme), else fixed.
+pub fn apply_theme(mode: &str, window: Option<&mut Window>, cx: &mut App) {
+    match mode {
+        "dark" => Theme::change(ThemeMode::Dark, window, cx),
+        "light" => Theme::change(ThemeMode::Light, window, cx),
+        _ => Theme::sync_system_appearance(window, cx),
+    }
 }
 
 pub struct MainView {
-    settings: Settings,
+    app: Entity<AppState>,
     server: Entity<InputState>,
     key: Entity<InputState>,
     server_name: Entity<InputState>,
@@ -35,31 +34,23 @@ pub struct MainView {
     mqvpn_path: Entity<InputState>,
     split_routes: Entity<InputState>,
     bypass: Entity<InputState>,
+    show_log: bool,
 
+    // mirror of AppState, refreshed whenever it changes
+    settings: Settings,
     ifaces: Vec<Iface>,
     rates: HashMap<String, Rate>,
-    sup: Option<SupervisorClient>,
     state: State,
     status_msg: String,
     active_paths: Vec<String>,
     log: VecDeque<String>,
     note: Option<String>,
-    show_log: bool,
-    _ticker: Task<()>,
-}
-
-fn rate_text(bps: u64) -> String {
-    if bps >= 1_000_000 {
-        let v = bps as f64 / 1e6;
-        if v >= 100.0 { format!("{v:.0} Mbit/s") } else { format!("{v:.1} Mbit/s") }
-    } else {
-        format!("{:.0} kbit/s", bps as f64 / 1e3)
-    }
+    _subs: Vec<Subscription>,
 }
 
 impl MainView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let s = config::load();
+    pub fn new(app: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let s = app.read(cx).settings.clone();
         let input = |v: &str, ph: &str, masked: bool, window: &mut Window, cx: &mut Context<Self>| {
             let (v, ph) = (v.to_string(), ph.to_string());
             cx.new(|cx| InputState::new(window, cx).placeholder(ph).default_value(v).masked(masked))
@@ -73,15 +64,22 @@ impl MainView {
         let bypass = input(&s.bypass, "z. B. WireGuard-Endpoint: wg.example.de, 203.0.113.50", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 
-        let ticker = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| loop {
-            cx.background_executor().timer(Duration::from_secs(1)).await;
-            if this.update(cx, |v, cx| v.tick(cx)).is_err() {
-                break;
-            }
-        });
+        let subs = vec![
+            cx.observe(&app, |v, _, cx| {
+                v.sync(cx);
+                cx.notify();
+            }),
+            // desktop switched light/dark
+            cx.observe_window_appearance(window, |v, window, cx| {
+                if v.settings.theme == "system" {
+                    Theme::sync_system_appearance(Some(window), cx);
+                }
+            }),
+        ];
+        apply_theme(&s.theme, Some(window), cx);
 
         let mut v = Self {
-            settings: s,
+            app,
             server,
             key,
             server_name,
@@ -90,159 +88,67 @@ impl MainView {
             mqvpn_path,
             split_routes,
             bypass,
+            show_log: false,
+            settings: s,
             ifaces: Vec::new(),
             rates: HashMap::new(),
-            sup: None,
             state: State::Stopped,
             status_msg: String::new(),
             active_paths: Vec::new(),
             log: VecDeque::new(),
             note: None,
-            show_log: false,
-            _ticker: ticker,
+            _subs: subs,
         };
-        v.refresh_ifaces();
+        v.sync(cx);
         v
     }
 
-    fn refresh_ifaces(&mut self) {
-        self.ifaces = ifaces::list();
-        let now = Instant::now();
-        let mut names: Vec<String> = self.ifaces.iter().map(|i| i.name.clone()).collect();
-        names.push(self.settings.tun_name.clone());
-        for n in names {
-            let Some((rx, tx)) = ifaces::counters(&n) else {
-                self.rates.remove(&n);
-                continue;
-            };
-            let r = self.rates.entry(n).or_insert(Rate { at: now, rx, tx, down_bps: 0, up_bps: 0 });
-            let dt = now.duration_since(r.at).as_secs_f64();
-            if dt >= 0.5 {
-                r.down_bps = (rx.saturating_sub(r.rx) as f64 * 8.0 / dt) as u64;
-                r.up_bps = (tx.saturating_sub(r.tx) as f64 * 8.0 / dt) as u64;
-                r.at = now;
-                r.rx = rx;
-                r.tx = tx;
-            }
-        }
+    fn sync(&mut self, cx: &App) {
+        let a = self.app.read(cx);
+        self.settings = a.settings.clone();
+        self.ifaces = a.ifaces.clone();
+        self.rates = a.rates.clone();
+        self.state = a.state;
+        self.status_msg = a.status_msg.clone();
+        self.active_paths = a.active_paths.clone();
+        self.log = a.log.clone();
+        self.note = a.note.clone();
     }
 
-    fn tick(&mut self, cx: &mut Context<Self>) {
-        self.refresh_ifaces();
-        if let Some(sup) = self.sup.as_mut() {
-            for ev in sup.drain() {
-                match ev {
-                    Event::Status { state, paths, msg } => {
-                        self.state = state;
-                        self.active_paths = paths;
-                        self.status_msg = msg;
-                    }
-                    Event::Log { line } => {
-                        if self.log.len() >= LOG_LINES {
-                            self.log.pop_front();
-                        }
-                        self.log.push_back(line);
-                    }
-                }
-            }
-            if let Some(st) = sup.exited() {
-                self.sup = None;
-                self.state = State::Stopped;
-                self.active_paths.clear();
-                self.status_msg = if st.code() == Some(126) || st.code() == Some(127) {
-                    "Anmeldung als Administrator abgebrochen".into()
-                } else {
-                    format!("Hilfsprozess beendet ({st})")
-                };
-            }
-        }
-        cx.notify();
-    }
-
-    /// Reads the text fields into the settings and saves them.
-    fn collect(&mut self, cx: &App) {
-        let v = |e: &Entity<InputState>| e.read(cx).value().to_string();
-        self.settings.server = v(&self.server).trim().to_string();
-        self.settings.key = v(&self.key).trim().to_string();
-        self.settings.server_name = v(&self.server_name).trim().to_string();
-        self.settings.pin = v(&self.pin).trim().to_string();
-        self.settings.dns = v(&self.dns).trim().to_string();
-        self.settings.mqvpn_path = v(&self.mqvpn_path).trim().to_string();
-        self.settings.split_routes = v(&self.split_routes).trim().to_string();
-        self.settings.bypass = v(&self.bypass).trim().to_string();
-        if let Err(e) = config::save(&self.settings) {
-            self.note = Some(format!("Einstellungen nicht gespeichert: {e}"));
-        }
+    /// Text fields + toggles → AppState (saved).
+    fn collect(&mut self, cx: &mut Context<Self>) {
+        let v = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
+        let mut s = self.settings.clone();
+        s.server = v(&self.server);
+        s.key = v(&self.key);
+        s.server_name = v(&self.server_name);
+        s.pin = v(&self.pin);
+        s.dns = v(&self.dns);
+        s.mqvpn_path = v(&self.mqvpn_path);
+        s.split_routes = v(&self.split_routes);
+        s.bypass = v(&self.bypass);
+        self.settings = s.clone();
+        self.app.update(cx, |a, cx| a.set_settings(s, false, cx));
     }
 
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.collect(cx);
-        let problems = self.settings.problems();
-        if !problems.is_empty() {
-            self.note = Some(problems.join(" · "));
-            cx.notify();
-            return;
-        }
-        self.note = None;
-        if self.sup.is_none() {
-            match SupervisorClient::spawn() {
-                Ok(s) => self.sup = Some(s),
-                Err(e) => {
-                    self.note = Some(e);
-                    cx.notify();
-                    return;
-                }
-            }
-        }
-        if let Some(sup) = self.sup.as_mut() {
-            if let Err(e) = sup.apply(&self.settings) {
-                self.note = Some(format!("Hilfsprozess: {e}"));
-            }
-        }
-        self.state = State::Connecting;
-        self.status_msg = "Starte…".into();
-        cx.notify();
+        self.app.update(cx, |a, cx| a.connect(cx));
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {
-        if let Some(sup) = self.sup.as_mut() {
-            let _ = sup.stop();
-        }
-        cx.notify();
+        self.app.update(cx, |a, cx| a.disconnect(cx));
     }
 
-    /// Interface/option changes take effect right away while running.
+    /// Interface/option toggles take effect right away while running.
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        let _ = config::save(&self.settings);
-        let running = !matches!(self.state, State::Stopped);
-        if running {
-            if let Some(sup) = self.sup.as_mut() {
-                let _ = sup.apply(&self.settings);
-            }
-        }
-        cx.notify();
+        let s = self.settings.clone();
+        self.app.update(cx, |a, cx| a.set_settings(s, true, cx));
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
         self.collect(cx);
-        let paths: Vec<String> = self
-            .ifaces
-            .iter()
-            .filter(|i| self.settings.wants(&i.name, i.physical))
-            .map(|i| i.name.clone())
-            .collect();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-        let file = home.join("mqvpn-client.conf");
-        self.note = Some(match config::write_private(&file, &self.settings.to_ini(&paths)) {
-            Ok(()) => format!(
-                "Gespeichert: {} – starten mit: sudo {} --config {}",
-                file.display(),
-                self.settings.mqvpn_path,
-                file.display()
-            ),
-            Err(e) => format!("{}: {e}", file.display()),
-        });
-        cx.notify();
+        self.app.update(cx, |a, cx| a.export(cx));
     }
 
     fn status_color(&self, cx: &App) -> Hsla {
@@ -279,14 +185,7 @@ impl MainView {
         let rates = tun
             .map(|r| format!("↓ {}   ↑ {}", rate_text(r.down_bps), rate_text(r.up_bps)))
             .unwrap_or_default();
-        let title = match self.state {
-            State::Connected => "Verbunden",
-            State::Connecting => "Verbinde…",
-            State::Reconnecting => "Verbinde neu…",
-            State::Waiting => "Warte auf Interface",
-            State::Error => "Fehler",
-            State::Stopped => "Getrennt",
-        };
+        let title = state_title(self.state);
         h_flex()
             .gap_3()
             .items_center()
@@ -449,7 +348,26 @@ impl MainView {
                 v.settings_changed(cx);
             }))
         };
+        let theme_btn = |id: &'static str, label: &'static str, value: &'static str, cur: &str| {
+            let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
+            let b = if cur == value { b.primary() } else { b.outline() };
+            b.on_click(cx.listener(move |v, _, window, cx| {
+                v.settings.theme = value.into();
+                apply_theme(value, Some(window), cx);
+                let s = v.settings.clone();
+                v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+            }))
+        };
         Self::section("Optionen", cx)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().text_sm().w(px(170.)).child("Darstellung"))
+                    .child(theme_btn("th-sys", "System", "system", &self.settings.theme))
+                    .child(theme_btn("th-light", "Hell", "light", &self.settings.theme))
+                    .child(theme_btn("th-dark", "Dunkel", "dark", &self.settings.theme)),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -530,8 +448,8 @@ impl Render for MainView {
                     .label("Zertifikat nicht prüfen (nur zum Testen)")
                     .on_click(cx.listener(|v, on: &bool, _, cx| {
                         v.settings.insecure = *on;
-                        let _ = config::save(&v.settings);
-                        cx.notify();
+                        let s = v.settings.clone();
+                        v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
                     })),
             );
 

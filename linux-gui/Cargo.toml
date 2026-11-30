@@ -1,6 +1,6 @@
 [package]
 name = "mqvpn-gui"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Small Linux GUI for the mqvpn client: pick interfaces, write the config, connect and follow interface changes"
@@ -10,6 +10,7 @@ gpui-kit = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [profile.release]
 opt-level = 3

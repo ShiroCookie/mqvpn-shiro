@@ -88,6 +88,7 @@ fn same_connection(a: &Settings, b: &Settings) -> bool {
         selected: vec![],
         excluded: vec![],
         auto_new: false,
+        theme: String::new(), // cosmetic
         ..s.clone()
     };
     strip(a) == strip(b)
