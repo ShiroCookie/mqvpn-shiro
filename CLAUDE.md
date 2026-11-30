@@ -54,6 +54,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | **Nativer TUN-Pfad** (Schalter) | Feld: Bonding **> 100 Mbit/s** auf DSL + Mobilfunk – der Kotlin-Uplink (Reader → Channel → Thread-Hop → JNI pro Paket) war der Engpass |
 | ACKs auf schnellstem Pfad (Schalter) | Labor schlechter (81–82 → 65–76), Feld nicht besser → aus lassen |
 | TUN-Offload (Linux-Client) | bei 80 Mbit/s ohne Einfluss |
+| `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
 
 Offene Ideen: ganze Engine-Schleife (`MqvpnPoller`) nach C; nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -72,7 +73,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp4`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp5`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 
 Eigenheiten der Cloud-Sandbox (claude.ai):

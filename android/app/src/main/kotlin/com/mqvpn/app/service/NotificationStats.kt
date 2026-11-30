@@ -5,9 +5,7 @@ package com.mqvpn.app.service
 
 import com.mqvpn.app.history.LinkKind
 import com.mqvpn.app.history.linkKindOf
-import com.mqvpn.app.history.liveLinkSplit
 import com.mqvpn.sdk.core.model.PathInfo
-import com.mqvpn.sdk.core.model.VpnStats
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -22,60 +20,80 @@ data class LiveRates(
     val linkBps: Long get() = wifiBps + cellularBps + otherBps
 }
 
+/** Bytes since the meter started; a path that goes away keeps its share. */
+data class LiveTotals(
+    val rx: Long = 0,
+    val tx: Long = 0,
+    val wifi: Long = 0,
+    val cellular: Long = 0,
+    val other: Long = 0,
+)
+
 /**
- * Turns the cumulative tunnel and path counters into rates. A counter that
- * goes backwards (reconnect, path re-added) counts as 0 for that window.
+ * Turns the cumulative per-path counters into rates. The path counters are
+ * used, not the tunnel's VpnStats: those count only DATAGRAM traffic, so a
+ * download over the TCP boost lane would read as 0. A counter that goes
+ * backwards and a path seen for the first time count as 0 for that window.
  */
 class RateMeter {
     private var lastNs = -1L
-    private var lastRx = 0L
-    private var lastTx = 0L
-    private val lastPath = HashMap<Long, Long>() // handle -> rx + tx
+    private val lastPath = HashMap<Long, LongArray>() // handle -> [rx, tx]
+
+    /** Running totals; a path's counters start at 0 when it is added, so its first reading counts whole. */
+    var totals = LiveTotals()
+        private set
 
     /** Null for the first sample (no window yet) or a window under 100 ms. */
-    fun sample(nowNs: Long, stats: VpnStats, paths: List<PathInfo>): LiveRates? {
+    fun sample(nowNs: Long, paths: List<PathInfo>): LiveRates? {
         val dtNs = nowNs - lastNs
         val first = lastNs < 0
         if (!first && dtNs < 100_000_000L) return null
 
+        var down = 0L
+        var up = 0L
         var wifi = 0L
         var cell = 0L
         var other = 0L
-        val seen = HashMap<Long, Long>(paths.size)
+        var t = totals
+        val seen = HashMap<Long, LongArray>(paths.size)
         for (p in paths) {
-            val total = p.bytesRx + p.bytesTx
-            seen[p.handle] = total
-            val d = (total - (lastPath[p.handle] ?: total)).coerceAtLeast(0)
-            when (linkKindOf(p.iface)) {
-                LinkKind.WIFI -> wifi += d
-                LinkKind.CELLULAR -> cell += d
-                LinkKind.OTHER -> other += d
+            seen[p.handle] = longArrayOf(p.bytesRx, p.bytesTx)
+            val prev = lastPath[p.handle]
+            val dRx = (p.bytesRx - (prev?.get(0) ?: 0)).coerceAtLeast(0)
+            val dTx = (p.bytesTx - (prev?.get(1) ?: 0)).coerceAtLeast(0)
+            val kind = linkKindOf(p.iface)
+            t = t.copy(
+                rx = t.rx + dRx,
+                tx = t.tx + dTx,
+                wifi = t.wifi + if (kind == LinkKind.WIFI) dRx + dTx else 0,
+                cellular = t.cellular + if (kind == LinkKind.CELLULAR) dRx + dTx else 0,
+                other = t.other + if (kind == LinkKind.OTHER) dRx + dTx else 0,
+            )
+            if (prev == null) continue // no window for a path seen first: no rate spike
+            down += dRx
+            up += dTx
+            when (kind) {
+                LinkKind.WIFI -> wifi += dRx + dTx
+                LinkKind.CELLULAR -> cell += dRx + dTx
+                LinkKind.OTHER -> other += dRx + dTx
             }
         }
-        val dRx = (stats.bytesRx - lastRx).coerceAtLeast(0)
-        val dTx = (stats.bytesTx - lastTx).coerceAtLeast(0)
+        totals = t
 
         lastNs = nowNs
-        lastRx = stats.bytesRx
-        lastTx = stats.bytesTx
         lastPath.clear()
         lastPath.putAll(seen)
         if (first) return null
 
         fun bps(bytes: Long) = bytes * 8 * 1_000_000_000L / dtNs
-        return LiveRates(bps(dRx), bps(dTx), bps(wifi), bps(cell), bps(other))
-    }
-
-    fun reset() {
-        lastNs = -1
-        lastPath.clear()
+        return LiveRates(bps(down), bps(up), bps(wifi), bps(cell), bps(other))
     }
 }
 
 /** Text of the connected notification: one collapsed line and the expanded lines. */
 data class NotificationText(val short: String, val expanded: String)
 
-fun notificationText(rates: LiveRates?, stats: VpnStats, paths: List<PathInfo>): NotificationText {
+fun notificationText(rates: LiveRates?, totals: LiveTotals): NotificationText {
     val rateLine = if (rates == null) {
         "↓ – · ↑ –"
     } else {
@@ -85,14 +103,14 @@ fun notificationText(rates: LiveRates?, stats: VpnStats, paths: List<PathInfo>):
     val nowSplit = rates?.takeIf { it.linkBps > MIN_SPLIT_BPS }?.let {
         splitText(it.wifiBps, it.cellularBps, it.otherBps)
     }
-    val total = liveLinkSplit(paths)
-    val sessionSplit = if (total.total > 0) splitText(total.wifi, total.cellular, total.other) else null
+    val linkTotal = totals.wifi + totals.cellular + totals.other
+    val sessionSplit = if (linkTotal > 0) splitText(totals.wifi, totals.cellular, totals.other) else null
 
     val short = listOfNotNull(rateLine, nowSplit).joinToString(" · ")
     val expanded = listOfNotNull(
         rateLine,
         "Now: " + (nowSplit ?: "idle"),
-        "Session: ↓ ${fmtSize(stats.bytesRx)} · ↑ ${fmtSize(stats.bytesTx)}" +
+        "Session: ↓ ${fmtSize(totals.rx)} · ↑ ${fmtSize(totals.tx)}" +
             (sessionSplit?.let { " · $it" } ?: ""),
     ).joinToString("\n")
     return NotificationText(short, expanded)

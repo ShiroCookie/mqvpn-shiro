@@ -170,11 +170,10 @@ class MyVpnService : MqvpnVpnService() {
                 val power = getSystemService<PowerManager>()
                 val meter = RateMeter()
                 while (true) {
-                    val stats = manager.stats.value
                     val paths = manager.paths.value
-                    val rates = meter.sample(SystemClock.elapsedRealtimeNanos(), stats, paths)
+                    val rates = meter.sample(SystemClock.elapsedRealtimeNanos(), paths)
                     if (power?.isInteractive != false) {
-                        val text = notificationText(rates, stats, paths)
+                        val text = notificationText(rates, meter.totals)
                         synchronized(liveLock) {
                             if (liveOn) updateNotification(connectedTitle, text.short, text.expanded, connectedAtMs)
                         }
