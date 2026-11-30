@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=mqvpn
+Comment=WLAN, LAN und Mobilfunk über mqvpn bündeln
+Exec=/usr/local/bin/mqvpn-gui
+Icon=network-vpn
+Terminal=false
+Categories=Network;
