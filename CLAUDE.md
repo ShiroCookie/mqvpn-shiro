@@ -1,0 +1,85 @@
+# CLAUDE.md – mqvpn-shiro (inoffizieller Fork von mqvpn)
+
+Mit dem Nutzer **auf Deutsch** sprechen. Für den Upstream-Code gelten zusätzlich
+die Regeln in `AGENTS.md` (vom Original-Projekt) – diese Datei ergänzt sie nur.
+
+## Was dieses Repo ist
+
+Inoffizieller, privat gepflegter Fork von https://github.com/mqvpn/mqvpn (Multipath-QUIC-VPN, bündelt
+WLAN + Mobilfunk) mit eigenen Änderungen an der Android-App, Homelab-Scripts und
+einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLAN
++ Mobilfunk) schneller und besser messbar machen.
+
+| Ort | Inhalt |
+|---|---|
+| Upstream-Code + eigene Commits | Android: Session-Historie, nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
+| `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
+| `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
+| `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
+
+## Git
+
+- `origin` = dieses private Repo, `upstream` = `mp0rta/mqvpn`.
+- Eigene Änderungen bleiben **einzelne Commits** auf `main`, damit Upstream-Updates
+  sauber übernommen werden können:
+  ```
+  git fetch upstream
+  git merge upstream/main        # Konflikte meist in Session.kt, StatsScreen.kt, reactor.c, mqvpn_conn_settings.c
+  git submodule update --init --recursive
+  ```
+- Stand beim Anlegen: Basis Upstream `1430f4e` (27.11.2026); Upstream war am
+  30.11.2026 schon 19 Commits weiter (bis `b8e1e12`) – noch nicht gemergt.
+- Commit-Messages enden mit den Attribution-Zeilen, die die Sitzung vorgibt.
+
+## Setup des Nutzers (Stand 30.11.2026)
+
+- Handy: Android-Handy (Android 15+). Tablet ohne Mobilfunk (Android).
+- Server: Proxmox auf einem kleinen Heimserver. mqvpn in **CT 112** (Debian 13, unprivilegiert,
+  `/dev/net/tun` per `pct set 112 -dev0 /dev/net/tun`), UDP **8443**, Heimanschluss
+  schneller Anschluss, öffentliche IPv4.
+- Caddy in **CT 101**, Wildcard-Zertifikat `*.<domain>` per DNS-Challenge;
+  `homelab/mqvpn-cert-sync.sh` kopiert es nach CT 112.
+- Server-Config: TCP boost (Hybrid) an, **`EgressAllow` = Heimnetz** (sonst scheitern
+  Verbindungen zu privaten Zielen wie dem WebDAV-NAS), Reorder an, Scheduler wlb.
+- App: „How traffic is split“ = Throughput, TCP boost an (Auto), Reorder an.
+
+## Erkenntnisse (gemessen)
+
+| Was | Ergebnis |
+|---|---|
+| Server-Kern ohne Leitungslimit | ~4,3–4,6 Gbit/s auf einem Kern – nie der Engpass |
+| Labor 80/25 ms + 12/60 ms, CUBIC-Sender, privates Ziel | WireGuard 72, mqvpn 1 Pfad 71, Bonding ohne TCP boost **1,3**, mit TCP boost ohne EgressAllow **keine Verbindung**, mit EgressAllow **80,5** Mbit/s |
+| Feld: WLAN nur, WebDAV | WireGuard ~80, mqvpn-App (alt) ~40–50 Mbit/s |
+| **Nativer TUN-Pfad** (Schalter) | Feld: Bonding **> 100 Mbit/s** auf DSL + Mobilfunk – der Kotlin-Uplink (Reader → Channel → Thread-Hop → JNI pro Paket) war der Engpass |
+| ACKs auf schnellstem Pfad (Schalter) | Labor schlechter (81–82 → 65–76), Feld nicht besser → aus lassen |
+| TUN-Offload (Linux-Client) | bei 80 Mbit/s ohne Einfluss |
+
+Offene Ideen: ganze Engine-Schleife (`MqvpnPoller`) nach C; nativen TUN-Pfad als
+Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
+(Akku, Netzwechsel, Standby).
+
+## Bauen
+
+Android (ohne Android Studio): JDK 17, SDK `platforms;android-37.0`,
+`ndk;28.2.13676358`, `cmake;3.22.1`, Gradle-Wrapper aus dem Repo.
+
+```
+git submodule update --init --recursive
+bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/28.2.13676358
+cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
+```
+
+- Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
+  F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp2`).
+- Linux/Tests: `./build.sh`, dann `cd build && ctest`.
+
+Eigenheiten der Cloud-Sandbox (claude.ai):
+- Maven Central antwortet über die geteilte Egress-IP sporadisch 404/429 →
+  `lab/buildtools/` (Retry-Spiegel + `-I mirror.init.gradle`, ggf. `--refresh-dependencies`).
+- Robolectric-Jars (sdk-core/sdk-network-Tests) liefert Central dort oft gar nicht
+  (429 „per-IP download limit“) – diese Tests lokal laufen lassen.
+- Kein `netem`, kein IPv6, kein Kernel-WireGuard → `lab/` nutzt UDP-Relay und
+  boringtun (boringtun braucht dort einen Patch: IPv6-Socket optional machen).
+- `pkill -f` mit einem Muster, das in der eigenen Kommandozeile vorkommt, beendet
+  die eigene Shell – Muster mit `[x]`-Trick schreiben.

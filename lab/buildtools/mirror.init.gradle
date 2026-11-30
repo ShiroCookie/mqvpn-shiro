@@ -1,0 +1,20 @@
+// Points every Maven Central / Gradle plugin portal repository at the local retry mirror.
+def MIRROR = 'http://127.0.0.1:8081/maven2/'
+def redirect = { RepositoryHandler repos ->
+    repos.withType(MavenArtifactRepository).configureEach { r ->
+        def h = r.url?.host ?: ''
+        if (h == 'repo.maven.apache.org' || h == 'repo1.maven.org' || h == 'plugins.gradle.org') {
+            r.url = MIRROR
+            r.allowInsecureProtocol = true
+        }
+    }
+}
+beforeSettings { s ->
+    redirect(s.pluginManagement.repositories)
+    redirect(s.dependencyResolutionManagement.repositories)
+    s.buildscript.repositories.with(redirect)
+}
+allprojects {
+    buildscript.repositories.with(redirect)
+    repositories.with(redirect)
+}

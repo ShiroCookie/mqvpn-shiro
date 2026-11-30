@@ -1,0 +1,142 @@
+From d1e35b4a2ff20561d6fcd3c9c2f58aa232f56e04 Mon Sep 17 00:00:00 2001
+From: 5G Proxy Pro VPN fork <fork@localhost>
+Date: Sun, 29 Nov 2026 20:59:47 +0000
+Subject: [PATCH 2/3] VPN mode: don't treat the Android 15+ hotspot local
+ network as upstream
+
+Android 15+ registers the tethering downstream as a system network
+(NET_CAPABILITY_LOCAL_NETWORK, no INTERNET). The VPN-mode listener filter
+excluded every interface backing a system network, so it also excluded the
+hotspot and the proxy failed with 'No LAN interface found'. Only networks
+with INTERNET and without LOCAL_NETWORK now count as upstream. Adds logs
+for the decision and lists all up interfaces when no LAN address is found.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01DFJzzfKAhhgHVWcANFiGKX
+---
+ .../androidproxy/Socks5ProxyService.kt        | 39 +++++++++++++++++--
+ .../androidproxy/network/EgressPolicy.kt      |  9 +++++
+ .../androidproxy/network/EgressPolicyTest.kt  |  8 ++++
+ 3 files changed, 52 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
+index 8cb491d..cd7dccf 100644
+--- a/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/Socks5ProxyService.kt
+@@ -10,6 +10,7 @@ import android.content.Intent
+ import android.os.IBinder
+ import android.util.Log
+ import android.content.SharedPreferences
++import android.net.NetworkCapabilities
+ import com.tokyoxpa3.androidproxy.network.EgressProbeBackoff
+ import com.tokyoxpa3.androidproxy.network.NetworkHealthClassifier
+ import com.tokyoxpa3.androidproxy.network.NetworkHealthStatus
+@@ -393,6 +394,9 @@ class Socks5ProxyService : Service() {
+ 
+         // 允許監聽的 LAN 介面前綴（Wi-Fi / 熱點 / USB 分享 / 乙太網路 / 藍牙 PAN）。
+         // 刻意排除所有行動網路介面（rmnet/ccmni/wwan 等），避免代理暴露到 5G 網段。
++        /** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK (API 35); compileSdk 34 has no constant. */
++        private const val NET_CAPABILITY_LOCAL_NETWORK = 36
++
+         private val LAN_IFACE_PREFIXES = listOf(
+             "wlan", "wl", "ap", "sap", "swlan", "softap",
+             "rndis", "usb", "ncm", "eth", "bnep", "p2p", "up"
+@@ -838,12 +842,27 @@ class Socks5ProxyService : Service() {
+     }
+ 
+     /**
+-     * Interfaces that back a system network (Wi-Fi client, cellular, VPN tun). In VPN egress
+-     * mode the listener must stay off them — see [EgressPolicy.mayListenOn].
++     * Interfaces that carry traffic to the internet (Wi-Fi client, cellular, VPN tun). In VPN
++     * egress mode the listener must stay off them — see [EgressPolicy.mayListenOn].
++     *
++     * Android 15+ also registers the hotspot / tethering downstream as a system network
++     * (NET_CAPABILITY_LOCAL_NETWORK, no INTERNET). Those are exactly the interfaces the proxy
++     * must serve, so only networks that count as upstream ([EgressPolicy.isUpstream]) are
++     * collected here.
+      */
++    @android.annotation.SuppressLint("WrongConstant") // NET_CAPABILITY_LOCAL_NETWORK is API 35
+     private fun upstreamInterfaceNames(): Set<String> = try {
+         connectivityManager.allNetworks.mapNotNull { n ->
+-            try { connectivityManager.getLinkProperties(n)?.interfaceName?.lowercase() } catch (e: Exception) { null }
++            try {
++                val caps = connectivityManager.getNetworkCapabilities(n) ?: return@mapNotNull null
++                val upstream = EgressPolicy.isUpstream(
++                    hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
++                    isLocalNetwork = caps.hasCapability(NET_CAPABILITY_LOCAL_NETWORK),
++                )
++                val iface = connectivityManager.getLinkProperties(n)?.interfaceName?.lowercase()
++                Log.i(TAG, "VPN mode: network $n iface=$iface upstream=$upstream")
++                if (upstream) iface else null
++            } catch (e: Exception) { null }
+         }.toSet()
+     } catch (e: Exception) {
+         emptySet()
+@@ -863,7 +882,10 @@ class Socks5ProxyService : Service() {
+                 if (!nif.isUp || nif.isLoopback) continue
+                 val name = nif.name.lowercase()
+                 if (!LAN_IFACE_PREFIXES.any { name.startsWith(it) }) continue
+-                if (!EgressPolicy.mayListenOn(mode, name, upstream)) continue
++                if (!EgressPolicy.mayListenOn(mode, name, upstream)) {
++                    Log.i(TAG, "VPN mode: not listening on upstream interface $name")
++                    continue
++                }
+                 for (addr in nif.inetAddresses) {
+                     if (addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isAnyLocalAddress) continue
+                     var ip = addr.hostAddress ?: continue
+@@ -875,6 +897,15 @@ class Socks5ProxyService : Service() {
+         } catch (e: Exception) {
+             Log.e(TAG, "收集 LAN 綁定位址失敗", e)
+         }
++        if (result.isEmpty()) {
++            // Diagnostics for "No LAN interface found": which interfaces exist at all.
++            val seen = try {
++                java.net.NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
++                    .filter { it.isUp && !it.isLoopback }
++                    .joinToString { "${it.name}${it.inetAddresses.toList().map { a -> a.hostAddress }}" }
++            } catch (e: Exception) { "?" }
++            Log.w(TAG, "No LAN bind address (mode=${networkManager.egressMode}); up interfaces: $seen")
++        }
+         return result.toTypedArray()
+     }
+ 
+diff --git a/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt b/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
+index 2ce081a..eb09773 100644
+--- a/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
++++ b/app/src/main/java/com/tokyoxpa3/androidproxy/network/EgressPolicy.kt
+@@ -43,6 +43,15 @@ object EgressPolicy {
+      * that backs a system network ([upstreamIfaces]) and serves the hotspot / USB / BT
+      * tethering interfaces only. Cellular mode keeps its original behaviour.
+      */
++    /**
++     * Whether a system network is an upstream (carries traffic to the internet) whose interface
++     * the listener must avoid in VPN mode. Android 15+ also registers the hotspot / tethering
++     * downstream as a "local network" (NET_CAPABILITY_LOCAL_NETWORK, no INTERNET): that is the
++     * interface the proxy has to serve, so it never counts as upstream.
++     */
++    fun isUpstream(hasInternet: Boolean, isLocalNetwork: Boolean): Boolean =
++        hasInternet && !isLocalNetwork
++
+     fun mayListenOn(mode: EgressMode, ifaceName: String, upstreamIfaces: Set<String>): Boolean =
+         mode == EgressMode.CELLULAR || ifaceName !in upstreamIfaces
+ }
+diff --git a/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt b/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
+index f3194ed..213960b 100644
+--- a/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
++++ b/app/src/test/java/com/tokyoxpa3/androidproxy/network/EgressPolicyTest.kt
+@@ -39,4 +39,12 @@ class EgressPolicyTest {
+     fun cellularModeKeepsOriginalListenerBehaviour() {
+         assertTrue(EgressPolicy.mayListenOn(EgressMode.CELLULAR, "wlan0", setOf("wlan0")))
+     }
++
++    @Test
++    fun hotspotLocalNetworkIsNotUpstream() {
++        assertTrue(EgressPolicy.isUpstream(hasInternet = true, isLocalNetwork = false))   // Wi-Fi client, cellular, VPN
++        assertFalse(EgressPolicy.isUpstream(hasInternet = false, isLocalNetwork = true))  // Android 15+ hotspot
++        assertFalse(EgressPolicy.isUpstream(hasInternet = true, isLocalNetwork = true))
++        assertFalse(EgressPolicy.isUpstream(hasInternet = false, isLocalNetwork = false))
++    }
+ }
+-- 
+2.43.0
+
