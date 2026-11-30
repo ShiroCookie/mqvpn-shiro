@@ -55,6 +55,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | **Nativer TUN-Pfad** (Schalter) | Feld: Bonding **> 100 Mbit/s** auf DSL + Mobilfunk – der Kotlin-Uplink (Reader → Channel → Thread-Hop → JNI pro Paket) war der Engpass |
 | ACKs auf schnellstem Pfad (Schalter) | Labor schlechter (81–82 → 65–76), Feld nicht besser → aus lassen |
 | TUN-Offload (Linux-Client) | bei 80 Mbit/s ohne Einfluss |
+| Server nach Reboot: Ping/DNS/UDP tot, TCP (boost) geht | NAT-Script lief vor DHCP → „could not detect default interface, skipping IPv4 NAT rules“. Fix: Drop-in `wait-route.conf` (wartet auf Default-Route), steckt jetzt in `homelab/mqvpn-lxc-install.sh` |
+| Server-IPv6 im CT | Proxmox IPv6 = SLAAC + `net.ipv6.conf.eth0.accept_ra = 2` (Forwarding an → sonst keine RAs) |
+| App-MTU 1280 + IPv6 im Tunnel | Verbindung scheitert (−1): IPv6 braucht innen ≥ 1280, 1280 außen ergibt ~1180; 1400 geht |
 | `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
 
 Offene Ideen: ganze Engine-Schleife (`MqvpnPoller`) nach C; nativen TUN-Pfad als

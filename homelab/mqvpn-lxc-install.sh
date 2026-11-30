@@ -68,7 +68,9 @@ if [ -n "$UNINSTALL" ]; then
     fetch_installer
     bash "$TMP/install.sh" "$UNINSTALL"
     rm -f /etc/systemd/system/mqvpn-server.service.d/lxc.conf \
-          /etc/systemd/system/mqvpn-server.service.d/lan-dns.conf
+          /etc/systemd/system/mqvpn-server.service.d/lan-dns.conf \
+          /etc/systemd/system/mqvpn-server.service.d/wait-route.conf \
+          /usr/local/lib/mqvpn/wait-default-route.sh
     systemctl daemon-reload
     exit 0
 fi
@@ -156,6 +158,34 @@ if [ -n "$LAN_DNS" ]; then
     systemctl daemon-reload
     ok "DNS der VPN-Clients wird an $LAN_DNS umgeleitet"
 fi
+
+# --- Beim Booten auf die Default-Route warten --------------------------------
+# Das NAT-Script von mqvpn sucht das Uplink-Interface nur einmal beim Start.
+# Startet der Dienst, bevor DHCP/SLAAC fertig ist, legt es KEIN IPv4-NAT an
+# ("could not detect default interface, skipping IPv4 NAT rules") – dann geht
+# nur TCP boost, Ping/DNS/UDP der Clients nicht. Darum vorher warten.
+mkdir -p "$DROPIN_DIR" /usr/local/lib/mqvpn
+cat > /usr/local/lib/mqvpn/wait-default-route.sh <<'EOF'
+#!/bin/sh
+# Wartet bis zu 60 s auf die IPv4-Default-Route und – wenn Subnet6 gesetzt
+# ist – bis zu 30 s auf die IPv6-Default-Route. Bricht nie ab (exit 0).
+i=0
+while [ $i -lt 60 ] && ! ip -4 route show default | grep -q .; do sleep 1; i=$((i+1)); done
+if grep -q '^[[:space:]]*Subnet6' /etc/mqvpn/server.conf 2>/dev/null; then
+    i=0
+    while [ $i -lt 30 ] && ! ip -6 route show default | grep -q .; do sleep 1; i=$((i+1)); done
+fi
+exit 0
+EOF
+chmod 755 /usr/local/lib/mqvpn/wait-default-route.sh
+cat > "$DROPIN_DIR/wait-route.conf" <<'EOF'
+# Von mqvpn-lxc-install.sh: erst auf die Default-Route warten, dann NAT einrichten
+[Service]
+ExecStartPre=
+ExecStartPre=/usr/local/lib/mqvpn/wait-default-route.sh
+ExecStartPre=/usr/local/lib/mqvpn/mqvpn-server-nat.sh setup /etc/mqvpn/server.conf
+EOF
+systemctl daemon-reload
 
 # --- 5. Dienst starten (mit LXC-Fallback) -----------------------------------
 info "[5/5] Starte mqvpn-server..."
