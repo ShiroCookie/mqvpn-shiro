@@ -1,0 +1,264 @@
+//! Application state that outlives the window: settings, supervisor
+//! connection, interface rates, log. The window (gui.rs) mirrors it; the tray
+//! shows a summary. Closing the window to the tray keeps the tunnel running.
+
+use crate::client::SupervisorClient;
+use crate::config::{self, Settings};
+use crate::ifaces::{self, Iface};
+use crate::supervisor::{Event, State};
+use crate::tray::{TrayHandle, TrayInfo};
+use gpui_kit::*;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+
+const LOG_LINES: usize = 200;
+
+#[derive(Clone)]
+pub struct Rate {
+    pub at: Instant,
+    pub rx: u64,
+    pub tx: u64,
+    pub down_bps: u64,
+    pub up_bps: u64,
+}
+
+pub fn rate_text(bps: u64) -> String {
+    if bps >= 1_000_000 {
+        let v = bps as f64 / 1e6;
+        if v >= 100.0 { format!("{v:.0} Mbit/s") } else { format!("{v:.1} Mbit/s") }
+    } else {
+        format!("{:.0} kbit/s", bps as f64 / 1e3)
+    }
+}
+
+pub fn state_title(s: State) -> &'static str {
+    match s {
+        State::Connected => "Verbunden",
+        State::Connecting => "Verbinde…",
+        State::Reconnecting => "Verbinde neu…",
+        State::Waiting => "Warte auf Interface",
+        State::Error => "Fehler",
+        State::Stopped => "Getrennt",
+    }
+}
+
+pub struct AppState {
+    pub settings: Settings,
+    pub ifaces: Vec<Iface>,
+    pub rates: HashMap<String, Rate>,
+    pub state: State,
+    pub status_msg: String,
+    pub active_paths: Vec<String>,
+    pub log: VecDeque<String>,
+    pub note: Option<String>,
+    pub window: Option<AnyWindowHandle>,
+    pub tray: Option<TrayHandle>,
+    sup: Option<SupervisorClient>,
+    last_tray: Option<TrayInfo>,
+    _ticker: Task<()>,
+}
+
+impl AppState {
+    pub fn new(tray: Option<TrayHandle>, cx: &mut Context<Self>) -> Self {
+        let ticker = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| loop {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            if this.update(cx, |a, cx| a.tick(cx)).is_err() {
+                break;
+            }
+        });
+        let mut a = Self {
+            settings: config::load(),
+            ifaces: Vec::new(),
+            rates: HashMap::new(),
+            state: State::Stopped,
+            status_msg: String::new(),
+            active_paths: Vec::new(),
+            log: VecDeque::new(),
+            note: None,
+            window: None,
+            tray,
+            sup: None,
+            last_tray: None,
+            _ticker: ticker,
+        };
+        a.refresh_ifaces();
+        a
+    }
+
+    pub fn running(&self) -> bool {
+        !matches!(self.state, State::Stopped)
+    }
+
+    fn refresh_ifaces(&mut self) {
+        self.ifaces = ifaces::list();
+        let now = Instant::now();
+        let mut names: Vec<String> = self.ifaces.iter().map(|i| i.name.clone()).collect();
+        names.push(self.settings.tun_name.clone());
+        self.rates.retain(|n, _| names.contains(n));
+        for n in names {
+            let Some((rx, tx)) = ifaces::counters(&n) else {
+                self.rates.remove(&n);
+                continue;
+            };
+            let r = self.rates.entry(n).or_insert(Rate { at: now, rx, tx, down_bps: 0, up_bps: 0 });
+            let dt = now.duration_since(r.at).as_secs_f64();
+            if dt >= 0.5 {
+                r.down_bps = (rx.saturating_sub(r.rx) as f64 * 8.0 / dt) as u64;
+                r.up_bps = (tx.saturating_sub(r.tx) as f64 * 8.0 / dt) as u64;
+                r.at = now;
+                r.rx = rx;
+                r.tx = tx;
+            }
+        }
+    }
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.refresh_ifaces();
+        if let Some(sup) = self.sup.as_mut() {
+            for ev in sup.drain() {
+                match ev {
+                    Event::Status { state, paths, msg } => {
+                        self.state = state;
+                        self.active_paths = paths;
+                        self.status_msg = msg;
+                    }
+                    Event::Log { line } => {
+                        if self.log.len() >= LOG_LINES {
+                            self.log.pop_front();
+                        }
+                        self.log.push_back(line);
+                    }
+                }
+            }
+            if let Some(st) = sup.exited() {
+                self.sup = None;
+                self.state = State::Stopped;
+                self.active_paths.clear();
+                self.status_msg = if st.code() == Some(126) || st.code() == Some(127) {
+                    "Anmeldung als Administrator abgebrochen".into()
+                } else {
+                    format!("Hilfsprozess beendet ({st})")
+                };
+            }
+        }
+        self.update_tray();
+        cx.notify();
+    }
+
+    /// Tooltip/menu lines: tunnel rate and the share per interface.
+    pub fn tray_info(&self) -> TrayInfo {
+        let mut lines = Vec::new();
+        if self.state == State::Connected {
+            if let Some(r) = self.rates.get(&self.settings.tun_name) {
+                lines.push(format!("↓ {}  ↑ {}", rate_text(r.down_bps), rate_text(r.up_bps)));
+            }
+            let per: Vec<(String, u64)> = self
+                .active_paths
+                .iter()
+                .filter_map(|p| self.rates.get(p).map(|r| (p.clone(), r.down_bps + r.up_bps)))
+                .collect();
+            let total: u64 = per.iter().map(|(_, b)| b).sum();
+            if total > 50_000 {
+                lines.push(
+                    per.iter()
+                        .map(|(n, b)| format!("{n} {:.0} %", *b as f64 * 100.0 / total as f64))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+            } else if !self.active_paths.is_empty() {
+                lines.push(self.active_paths.join(", "));
+            }
+        } else if !self.status_msg.is_empty() && self.status_msg != state_title(self.state) {
+            lines.push(self.status_msg.clone());
+        }
+        TrayInfo { state: self.state, title: state_title(self.state).into(), lines }
+    }
+
+    fn update_tray(&mut self) {
+        let info = self.tray_info();
+        if self.last_tray.as_ref() == Some(&info) {
+            return;
+        }
+        if let Some(t) = &self.tray {
+            let i = info.clone();
+            t.update(move |tray| tray.info = i);
+        }
+        self.last_tray = Some(info);
+    }
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        let problems = self.settings.problems();
+        if !problems.is_empty() {
+            self.note = Some(problems.join(" · "));
+            cx.notify();
+            return;
+        }
+        self.note = None;
+        if self.sup.is_none() {
+            match SupervisorClient::spawn() {
+                Ok(s) => self.sup = Some(s),
+                Err(e) => {
+                    self.note = Some(e);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let Some(sup) = self.sup.as_mut() {
+            if let Err(e) = sup.apply(&self.settings) {
+                self.note = Some(format!("Hilfsprozess: {e}"));
+            }
+        }
+        self.state = State::Connecting;
+        self.status_msg = "Starte…".into();
+        self.update_tray();
+        cx.notify();
+    }
+
+    pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        if let Some(sup) = self.sup.as_mut() {
+            let _ = sup.stop();
+        }
+        cx.notify();
+    }
+
+    /// New settings from the window; saved, and applied live while running.
+    pub fn set_settings(&mut self, s: Settings, apply: bool, cx: &mut Context<Self>) {
+        self.settings = s;
+        if let Err(e) = config::save(&self.settings) {
+            self.note = Some(format!("Einstellungen nicht gespeichert: {e}"));
+        }
+        if apply && self.running() {
+            if let Some(sup) = self.sup.as_mut() {
+                let _ = sup.apply(&self.settings);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn export(&mut self, cx: &mut Context<Self>) {
+        let paths: Vec<String> = self
+            .ifaces
+            .iter()
+            .filter(|i| self.settings.wants(&i.name, i.physical))
+            .map(|i| i.name.clone())
+            .collect();
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
+        let file = home.join("mqvpn-client.conf");
+        self.note = Some(match config::write_private(&file, &self.settings.to_ini(&paths)) {
+            Ok(()) => format!(
+                "Gespeichert: {} – starten mit: sudo {} --config {}",
+                file.display(),
+                self.settings.mqvpn_path,
+                file.display()
+            ),
+            Err(e) => format!("{}: {e}", file.display()),
+        });
+        cx.notify();
+    }
+
+    /// Before quitting: stop mqvpn and the supervisor (routes/DNS restored).
+    pub fn shutdown(&mut self) {
+        self.sup = None; // Drop: stop + close stdin + wait
+    }
+}

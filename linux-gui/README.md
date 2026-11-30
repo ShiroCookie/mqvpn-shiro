@@ -29,6 +29,21 @@ Rust + GPUI (über [gpui-kit](https://crates.io/crates/gpui-kit) 0.11, das GPUI 
   mqvpns `0.0.0.0/1` + `128.0.0.0/1`. Alle 5 s wird nachgezogen (Netzwechsel),
   Hostnamen werden jede Minute neu aufgelöst, beim Trennen wird alles entfernt.
   Die mqvpn-Server-Adresse wird nie angefasst (die routet mqvpn selbst direkt).
+- **Darstellung**: System (folgt Hell/Dunkel des Desktops über xdg-desktop-portal,
+  auch beim Umschalten im laufenden Betrieb), Hell oder Dunkel.
+- **Tray-Icon** (StatusNotifierItem – KDE direkt, GNOME mit der Erweiterung
+  „AppIndicator and KStatusNotifierItem Support“): Farbe zeigt den Zustand
+  (grün verbunden, gelb verbindet/wartet, rot Fehler, grau getrennt), Tooltip mit
+  Tunnelrate und Anteil je Interface. Klick öffnet das Fenster, Menü: Verbinden/Trennen,
+  Fenster öffnen, Beenden. **Fenster schließen lässt mqvpn im Tray weiterlaufen**;
+  ganz beenden (und Tunnel trennen) über „Beenden“ im Tray-Menü. Ohne Tray beendet
+  das Schließen des Fensters das Programm wie bisher.
+  `mqvpn-gui --tray` startet nur das Icon – für den Autostart:
+  ```
+  mkdir -p ~/.config/autostart
+  sed 's|^Exec=.*|Exec=/usr/local/bin/mqvpn-gui --tray|' /usr/share/applications/mqvpn-gui.desktop \
+    > ~/.config/autostart/mqvpn-gui.desktop
+  ```
 - **Konfig als Datei speichern** → `~/mqvpn-client.conf` (0600) für
   `sudo mqvpn --config ~/mqvpn-client.conf` oder systemd. `mqvpn-gui --print-config`
   gibt dieselbe Konfig auf stdout aus.
@@ -73,6 +88,8 @@ Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo inst
 | Pfad a zurück | 83 Mbit/s, ohne Neustart |
 | Hilfsprozess per SIGKILL beendet | mqvpn beendet sich, TUN weg |
 | Ausnahme 45.10.0.10 | Route direkt über `ca`, Rest über `mqvpn0`; Default-Route auf `cb` umgestellt → Ausnahme folgt nach ≤5 s; Trennen → Route entfernt |
+| Tray (D-Bus + StatusNotifierWatcher) | `--tray` nur Icon; Klick → Fenster; Fenster zu → läuft weiter; Menü Verbinden → Icon rot bei Fehler; Beenden → alles beendet |
+| Ohne Tray | Fenster zu → Programm beendet |
 | Split-Tunnel 45.10.0.0/24 | nur dieses Netz im Tunnel (85 Mbit/s), anderes Netz nicht; Route gelöscht → nach ≤10 s wieder da; Server-Neustart → Route nach Neuaufbau wieder gesetzt |
 
 `cargo test --release` (Interface-Parser, INI, Neustart-Regeln, Protokoll).
