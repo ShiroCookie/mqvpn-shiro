@@ -15,8 +15,11 @@ enum class EndReason {
     INTERRUPTED,
 }
 
-/** Bytes carried by one interface over the whole session. */
-data class PathTotal(val iface: String, val bytesRx: Long, val bytesTx: Long)
+/**
+ * Bytes carried by one interface over the whole session, and how long it was
+ * up (ACTIVE or DEGRADED) while the session was connected.
+ */
+data class PathTotal(val iface: String, val bytesRx: Long, val bytesTx: Long, val activeMs: Long = 0)
 
 /**
  * One finished VPN session, as shown in the Statistics history.

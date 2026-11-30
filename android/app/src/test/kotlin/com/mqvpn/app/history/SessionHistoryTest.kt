@@ -36,7 +36,10 @@ class SessionHistoryTest {
         assertEquals(15_000_000, r.avgDlBps) // 3.75 MB * 8 / 2 s
         assertEquals(40, r.avgSrttMs)
         assertEquals(30, r.minSrttMs)
-        assertEquals(listOf(PathTotal("wlan0", 1_500_000, 100_000), PathTotal("rmnet_data1", 2_250_000, 150_000)), r.paths)
+        assertEquals(
+            listOf(PathTotal("wlan0", 1_500_000, 100_000, 2000), PathTotal("rmnet_data1", 2_250_000, 150_000, 2000)),
+            r.paths,
+        )
     }
 
     @Test
@@ -118,5 +121,55 @@ class SessionHistoryTest {
         store.clear()
         assertTrue(store.load().isEmpty())
         dir.deleteRecursively()
+    }
+    @Test
+    fun activeTimeCountsOnlyIntervalsAPathWasUp() {
+        val a = SessionAccumulator(0, "", "")
+        val wifiUp = PathInfo(1, 1, "wifi-1", 0, 0, 20)
+        val cellUp = PathInfo(2, 1, "cellular-2", 0, 0, 50)
+        val cellPending = cellUp.copy(status = 0)
+        a.onTick(0, VpnStats(), listOf(wifiUp, cellPending))
+        a.onTick(sec, VpnStats(), listOf(wifiUp, cellUp))     // cell was pending in [0,1s]
+        a.onTick(2 * sec, VpnStats(), listOf(wifiUp, cellUp)) // both up in [1s,2s]
+        val r = a.snapshot(0, EndReason.DISCONNECTED)
+        assertEquals(2000, r.activeMsOf(LinkKind.WIFI))
+        assertEquals(1000, r.activeMsOf(LinkKind.CELLULAR))
+    }
+
+    @Test
+    fun codecStillReadsPathsWithoutActiveTime() {
+        val r = SessionHistoryCodec.decode("v1\tstart=1\tend=2\treason=DISCONNECTED\tpaths=wlan0:6:7,rmnet0:8:9")
+        assertEquals(listOf(PathTotal("wlan0", 6, 7, 0), PathTotal("rmnet0", 8, 9, 0)), r!!.paths)
+        assertNull(SessionHistoryCodec.decode("v1\tstart=1\tend=2\treason=DISCONNECTED\tpaths=wlan0:6"))
+    }
+
+    @Test
+    fun linkSplitAndUsageSummary() {
+        assertEquals(LinkKind.WIFI, linkKindOf("wifi-3"))
+        assertEquals(LinkKind.CELLULAR, linkKindOf("cellular-1"))
+        assertEquals(LinkKind.CELLULAR, linkKindOf("rmnet_data0"))
+        assertEquals(LinkKind.OTHER, linkKindOf("bluetooth-1"))
+
+        val day = 86_400_000L
+        val old = SessionRecord(0, 1, EndReason.DISCONNECTED, connectedMs = 1000, bytesRx = 999,
+            paths = listOf(PathTotal("wifi-1", 999, 0)))
+        val s1 = SessionRecord(10 * day, 10 * day + 1, EndReason.DISCONNECTED, connectedMs = 8_000,
+            bytesRx = 80_000_000, bytesTx = 20_000_000, peakDlBps = 150_000_000,
+            paths = listOf(PathTotal("wifi-1", 60_000_000, 15_000_000), PathTotal("cellular-2", 20_000_000, 5_000_000)))
+        val s2 = SessionRecord(11 * day, 11 * day + 1, EndReason.ERROR, connectedMs = 2_000,
+            bytesRx = 20_000_000, peakDlBps = 90_000_000,
+            paths = listOf(PathTotal("wifi-3", 0, 0), PathTotal("cellular-4", 20_000_000, 0)))
+
+        assertEquals(0.75, s1.linkSplit().share(LinkKind.WIFI), 1e-9)
+        assertEquals(0.25, s1.downloadSplit().share(LinkKind.CELLULAR), 1e-9)
+        assertEquals(0.0, LinkSplit().share(LinkKind.WIFI), 0.0)
+
+        val u = UsageSummary.of(listOf(old, s1, s2), fromMs = 5 * day)
+        assertEquals(2, u.sessions)
+        assertEquals(100_000_000, u.bytesRx)
+        assertEquals(75_000_000, u.split.wifi)
+        assertEquals(45_000_000, u.split.cellular)
+        assertEquals(150_000_000, u.peakDlBps)
+        assertEquals(80_000_000, u.avgDlBps) // 100 MB * 8 / 10 s
     }
 }

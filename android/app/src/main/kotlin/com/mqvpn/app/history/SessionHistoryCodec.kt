@@ -7,8 +7,8 @@ package com.mqvpn.app.history
  * One [SessionRecord] per line: `v1` then tab-separated `key=value` fields.
  * Unknown keys are ignored and missing ones take the record's defaults, so
  * fields can be added later without a migration. Values escape `\`, tab and
- * newline. Paths: `iface:rx:tx` joined by `,` (interface names contain none
- * of `:` `,` tab).
+ * newline. Paths: `iface:rx:tx:activeMs` joined by `,` (interface names
+ * contain none of `:` `,` tab); the older `iface:rx:tx` still decodes.
  */
 object SessionHistoryCodec {
     private const val VERSION = "v1"
@@ -24,7 +24,7 @@ object SessionHistoryCodec {
         add("connected=${r.connectedMs}")
         add("rx=${r.bytesRx}")
         add("tx=${r.bytesTx}")
-        add("paths=" + r.paths.joinToString(",") { "${esc(it.iface)}:${it.bytesRx}:${it.bytesTx}" })
+        add("paths=" + r.paths.joinToString(",") { "${esc(it.iface)}:${it.bytesRx}:${it.bytesTx}:${it.activeMs}" })
         add("peakDl=${r.peakDlBps}")
         add("peakUl=${r.peakUlBps}")
         r.avgSrttMs?.let { add("srttAvg=$it") }
@@ -53,8 +53,9 @@ object SessionHistoryCodec {
                 bytesRx = f["rx"]?.toLong() ?: 0,
                 bytesTx = f["tx"]?.toLong() ?: 0,
                 paths = f["paths"].orEmpty().split(',').filter { it.isNotEmpty() }.map {
-                    val (iface, prx, ptx) = it.split(':')
-                    PathTotal(iface, prx.toLong(), ptx.toLong())
+                    val f4 = it.split(':')
+                    require(f4.size == 3 || f4.size == 4)
+                    PathTotal(f4[0], f4[1].toLong(), f4[2].toLong(), f4.getOrNull(3)?.toLong() ?: 0L)
                 },
                 peakDlBps = f["peakDl"]?.toLong() ?: 0,
                 peakUlBps = f["peakUl"]?.toLong() ?: 0,
