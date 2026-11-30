@@ -160,6 +160,8 @@ class SessionRecorder(
             )
             if (s.hybridEnabled) add("TCP boost")
             if (s.reorderEnabled) add("Reorder")
+            if (s.nativeTunPath) add("Native path")
+            if (s.ackOnFastestPath) add("ACK fastest")
         }.joinToString(" · ")
     }
 }

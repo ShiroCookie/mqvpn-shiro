@@ -25,10 +25,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mqvpn.app.history.EndReason
+import com.mqvpn.app.history.LinkKind
+import com.mqvpn.app.history.LinkSplit
+import com.mqvpn.app.history.activeMsOf
+import com.mqvpn.app.history.downloadSplit
+import com.mqvpn.app.history.linkSplit
 import com.mqvpn.app.history.SessionRecord
 import com.mqvpn.app.ui.fmtElapsed
 import com.mqvpn.app.ui.fmtMbps
-import com.mqvpn.app.ui.ifaceDisplayName
 import com.mqvpn.app.ui.theme.LocalMqColors
 import com.mqvpn.app.ui.theme.MqColors
 import java.text.DateFormat
@@ -93,16 +97,33 @@ private fun SessionRow(r: SessionRecord, open: Boolean, last: Boolean, c: MqColo
                 if (r.endReason != EndReason.DISCONNECTED) " · ${endLabel(r)}" else "",
             color = if (r.endReason == EndReason.ERROR) c.red else c.t2, fontSize = 12.sp,
         )
+        val split = r.linkSplit()
+        if (split.total > 0) LinkSplitBar(split, c, height = 5.dp)
     }
     if (open) {
         Column(Modifier.padding(start = 8.dp, bottom = 6.dp)) {
-            val totalRx = r.paths.sumOf { it.bytesRx }.coerceAtLeast(1)
-            r.paths.forEach { p ->
-                KvRow(
-                    "↓ via ${ifaceDisplayName(p.iface)}",
-                    "${fmtBytes(p.bytesRx)} · ${p.bytesRx * 100 / totalRx} %  (↑ ${fmtBytes(p.bytesTx)})",
-                    c, false,
-                )
+            val split = r.linkSplit()
+            if (split.total > 0) {
+                Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LinkSplitLegend(split, c)
+                }
+            }
+            val down = r.downloadSplit()
+            val up = r.linkSplit().let { all ->
+                LinkSplit(all.wifi - down.wifi, all.cellular - down.cellular, all.other - down.other)
+            }
+            LinkKind.entries.forEach { k ->
+                val d = down.bytesOf(k)
+                val u = up.bytesOf(k)
+                val active = r.activeMsOf(k)
+                if (d > 0 || u > 0 || active > 0) {
+                    KvRow(
+                        kindName(k),
+                        "↓ ${fmtBytes(d)} · ↑ ${fmtBytes(u)}" +
+                            if (active > 0) " · up ${fmtElapsed(active / 1000)}" else "",
+                        c, false,
+                    )
+                }
             }
             KvRow("Peak", "↓ ${fmtMbps(r.peakDlBps)} · ↑ ${fmtMbps(r.peakUlBps)} Mbps", c, false)
             KvRow("Average", "↓ ${fmtMbps(r.avgDlBps)} · ↑ ${fmtMbps(r.avgUlBps)} Mbps", c, false)

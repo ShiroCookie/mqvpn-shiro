@@ -44,6 +44,8 @@ class SessionAccumulator(
     private val lost = Counter()
     private val pathRx = linkedMapOf<String, Counter>()
     private val pathTx = linkedMapOf<String, Counter>()
+    private val pathActiveMs = linkedMapOf<String, Long>()
+    private var lastUpIfaces: Set<String> = emptySet()
 
     private var lastNanos: Long? = null
     private var connectedMs = 0L
@@ -75,10 +77,16 @@ class SessionAccumulator(
             srttCount++
             srttMin = minOf(srttMin ?: stats.srttMs, stats.srttMs)
         }
+        // credit the interval to the paths that were up at its start
+        val upNow = paths.filter { it.status == STATUS_ACTIVE || it.status == STATUS_DEGRADED }
+            .map { it.iface }.toSet()
+        val upBefore = lastUpIfaces
+        lastUpIfaces = upNow
         if (prevNanos == null) return
         val dt = nowNanos - prevNanos
         if (dt <= 0 || dt > MAX_TICK_GAP_NANOS) return
         connectedMs += dt / 1_000_000
+        upBefore.forEach { pathActiveMs[it] = (pathActiveMs[it] ?: 0L) + dt / 1_000_000 }
         peakDl = maxOf(peakDl, (dRx * 8.0 * NANOS_PER_SEC / dt).toLong())
         peakUl = maxOf(peakUl, (dTx * 8.0 * NANOS_PER_SEC / dt).toLong())
     }
@@ -87,11 +95,13 @@ class SessionAccumulator(
     fun onReconnect() {
         reconnects++
         lastNanos = null
+        lastUpIfaces = emptySet()
     }
 
     /** Ticks paused (handshake or outage); the next tick re-baselines its interval. */
     fun pause() {
         lastNanos = null
+        lastUpIfaces = emptySet()
     }
 
     fun snapshot(endMs: Long, reason: EndReason, errorText: String? = null): SessionRecord {
@@ -106,8 +116,9 @@ class SessionAccumulator(
             connectedMs = connectedMs,
             bytesRx = rx.total,
             bytesTx = tx.total,
-            paths = pathRx.keys.map { PathTotal(it, pathRx.getValue(it).total, pathTx.getValue(it).total) }
-                .filter { it.bytesRx > 0 || it.bytesTx > 0 },
+            paths = pathRx.keys.map {
+                PathTotal(it, pathRx.getValue(it).total, pathTx.getValue(it).total, pathActiveMs[it] ?: 0L)
+            }.filter { it.bytesRx > 0 || it.bytesTx > 0 || it.activeMs > 0 },
             peakDlBps = peakDl,
             peakUlBps = peakUl,
             avgSrttMs = if (srttCount > 0) (srttSum / srttCount).toInt() else null,
@@ -119,6 +130,8 @@ class SessionAccumulator(
 
     private companion object {
         const val NANOS_PER_SEC = 1_000_000_000.0
+        const val STATUS_ACTIVE = 1 // MQVPN_PATH_ACTIVE
+        const val STATUS_DEGRADED = 2 // MQVPN_PATH_DEGRADED
         const val MAX_TICK_GAP_NANOS = 5_000_000_000L
     }
 }

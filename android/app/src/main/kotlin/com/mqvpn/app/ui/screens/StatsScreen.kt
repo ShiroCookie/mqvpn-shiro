@@ -31,6 +31,7 @@ import com.mqvpn.app.ui.Direction
 import com.mqvpn.app.ui.MqvpnViewModel
 import com.mqvpn.app.ui.RateChartCard
 import com.mqvpn.app.ui.ReorderRateCard
+import com.mqvpn.app.history.liveLinkSplit
 import com.mqvpn.app.ui.SessionHistoryViewModel
 import com.mqvpn.app.ui.SettingsViewModel
 import com.mqvpn.app.ui.fmtElapsed
@@ -56,6 +57,7 @@ fun StatsScreen(
     val elapsed by vm.elapsedSec.collectAsStateWithLifecycle()
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
     val sessions by historyVm.history.collectAsStateWithLifecycle()
+    val livePaths by vm.paths.collectAsStateWithLifecycle()
     // Charts take the wall clock; a new sample (1 Hz) is what triggers recomposition.
     val nowMs = remember(history, reorder) { System.currentTimeMillis() }
 
@@ -72,6 +74,7 @@ fun StatsScreen(
             }
             RateChartCard("Download", history, Direction.DOWNLOAD, nowMs)
             RateChartCard("Upload", history, Direction.UPLOAD, nowMs)
+            LiveSplitCard(liveLinkSplit(livePaths))
             MqCard(padding = PaddingValuesRows) {
                 Column {
                     // elapsed is null while Reconnecting (it restarts on the new session)
@@ -108,6 +111,7 @@ fun StatsScreen(
                     modifier = Modifier.clickable(onClick = onGoHome).padding(8.dp))
             }
         }
+        UsageSummaryCard(sessions)
         SessionHistorySection(sessions, historyVm::clear)
     }
 }
