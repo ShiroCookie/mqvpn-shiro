@@ -53,11 +53,15 @@ typedef struct {
 
 /* Test hook (mqvpn_server.c). */
 MQVPN_INTERNAL const char *mqvpn_server_test_sched_refusal_reason(int xqc_rc);
+/* Test hook: s->pool.used[off] (0 for an out-of-range offset). */
+MQVPN_INTERNAL int mqvpn_server_test_pool_used(const mqvpn_server_t *s, uint32_t off);
 
 /* Whether request-level auth (Bearer PSK) must be checked before granting a
  * MASQUE request. Identical condition for CONNECT-IP and connect-tcp on
- * purpose: a server with no PSK/users configured is intentionally open on
- * BOTH protocols, not just one — do not let the two call sites diverge. */
+ * purpose: a server that never held a PSK or a user is intentionally open on
+ * BOTH protocols, not just one — do not let the two call sites diverge.
+ * Once the server has held a credential the answer stays yes, so removing
+ * the last user refuses every client rather than opening the server. */
 int svr_auth_required(const mqvpn_server_t *s);
 
 /* Credential check shared by every authenticated request type. Constant-

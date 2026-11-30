@@ -447,6 +447,12 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_reconnect_test.sh
 
+      - name: E2E connect link and server key pin test (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_connect_link_test.sh
+
       - name: E2E RTM_DELLINK test (netns)
         env:
           ASAN_OPTIONS: detect_leaks=1
@@ -1503,6 +1509,14 @@ jobs:
         env:
           LINT_MODE: fail
         run: bash scripts/lint/check_lifecycle_field_writes.sh
+
+  lint-helper-proc:
+    name: Lint - helper programs start through helper_proc.h
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run check_helper_proc.sh
+        run: bash scripts/lint/check_helper_proc.sh
 
   lint-dd-refs:
     name: Lint - design-decisions references
