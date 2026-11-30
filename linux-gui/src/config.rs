@@ -35,6 +35,8 @@ pub struct Settings {
     pub tun_name: String,
     /// Split tunnel: networks routed into the tunnel; empty = all traffic.
     pub split_routes: String,
+    /// Never through the tunnel: IPs, networks, host names (e.g. a WireGuard endpoint).
+    pub bypass: String,
 }
 
 impl Default for Settings {
@@ -55,6 +57,7 @@ impl Default for Settings {
             mqvpn_path: default_mqvpn_path(),
             tun_name: "mqvpn0".into(),
             split_routes: String::new(),
+            bypass: String::new(),
         }
     }
 }
@@ -114,7 +117,23 @@ impl Settings {
                 }
             }
         }
+        match crate::bypass::parse_list(&self.bypass) {
+            Err(e) => p.push(format!("Ausnahmen: {e}")),
+            Ok(list) => {
+                if let Some(ip) = self.server_ip() {
+                    if list.iter().any(|e| matches!(e, crate::bypass::Entry::Net(n) if n.contains(&ip))) {
+                        p.push("Ausnahmen: die Server-Adresse selbst gehört nicht in die Liste (mqvpn routet sie schon direkt)".into());
+                    }
+                }
+            }
+        }
         p
+    }
+
+    /// Server address when it is given as an IP literal.
+    pub fn server_ip(&self) -> Option<std::net::IpAddr> {
+        let host = self.server.trim().rsplit_once(':').map(|(h, _)| h.trim_matches(['[', ']']))?;
+        host.parse().ok()
     }
 
     /// Networks for the split tunnel; empty when the whole traffic goes through.

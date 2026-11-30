@@ -23,6 +23,12 @@ Rust + GPUI (über [gpui-kit](https://crates.io/crates/gpui-kit) 0.11, das GPUI 
   Die GUI warnt, wenn ein Netz mit dem lokalen Netz eines Interfaces kollidiert, und
   lehnt Netze ab, die die Server-Adresse enthalten. Gebündelt wird nur, was durch den
   Tunnel geht.
+- **Nie durch den Tunnel** (Ausnahmen): IPs, Netze oder Hostnamen, z. B. der Endpoint
+  eines anderen WireGuard-Tunnels. Der Hilfsprozess legt dafür `/32`-Routen über die
+  aktuelle echte Default-Route (niedrigste Metrik, nicht `mqvpn0`) – die schlagen
+  mqvpns `0.0.0.0/1` + `128.0.0.0/1`. Alle 5 s wird nachgezogen (Netzwechsel),
+  Hostnamen werden jede Minute neu aufgelöst, beim Trennen wird alles entfernt.
+  Die mqvpn-Server-Adresse wird nie angefasst (die routet mqvpn selbst direkt).
 - **Konfig als Datei speichern** → `~/mqvpn-client.conf` (0600) für
   `sudo mqvpn --config ~/mqvpn-client.conf` oder systemd. `mqvpn-gui --print-config`
   gibt dieselbe Konfig auf stdout aus.
@@ -66,6 +72,7 @@ Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo inst
 | Pfad a weg | kein Neustart, 10 Mbit/s über b |
 | Pfad a zurück | 83 Mbit/s, ohne Neustart |
 | Hilfsprozess per SIGKILL beendet | mqvpn beendet sich, TUN weg |
+| Ausnahme 45.10.0.10 | Route direkt über `ca`, Rest über `mqvpn0`; Default-Route auf `cb` umgestellt → Ausnahme folgt nach ≤5 s; Trennen → Route entfernt |
 | Split-Tunnel 45.10.0.0/24 | nur dieses Netz im Tunnel (85 Mbit/s), anderes Netz nicht; Route gelöscht → nach ≤10 s wieder da; Server-Neustart → Route nach Neuaufbau wieder gesetzt |
 
 `cargo test --release` (Interface-Parser, INI, Neustart-Regeln, Protokoll).

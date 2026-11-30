@@ -34,6 +34,7 @@ pub struct MainView {
     dns: Entity<InputState>,
     mqvpn_path: Entity<InputState>,
     split_routes: Entity<InputState>,
+    bypass: Entity<InputState>,
 
     ifaces: Vec<Iface>,
     rates: HashMap<String, Rate>,
@@ -69,6 +70,7 @@ impl MainView {
         let pin = input(&s.pin, "optional, aus mqvpn --show-link", false, window, cx);
         let dns = input(&s.dns, "1.1.1.1, 8.8.8.8", false, window, cx);
         let mqvpn_path = input(&s.mqvpn_path, "/usr/local/bin/mqvpn", false, window, cx);
+        let bypass = input(&s.bypass, "z. B. WireGuard-Endpoint: wg.example.de, 203.0.113.50", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 
         let ticker = cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| loop {
@@ -87,6 +89,7 @@ impl MainView {
             dns,
             mqvpn_path,
             split_routes,
+            bypass,
             ifaces: Vec::new(),
             rates: HashMap::new(),
             sup: None,
@@ -166,6 +169,7 @@ impl MainView {
         self.settings.dns = v(&self.dns).trim().to_string();
         self.settings.mqvpn_path = v(&self.mqvpn_path).trim().to_string();
         self.settings.split_routes = v(&self.split_routes).trim().to_string();
+        self.settings.bypass = v(&self.bypass).trim().to_string();
         if let Err(e) = config::save(&self.settings) {
             self.note = Some(format!("Einstellungen nicht gespeichert: {e}"));
         }
@@ -413,8 +417,30 @@ impl MainView {
         (msg, t.muted_foreground)
     }
 
+    fn bypass_hint(&self, cx: &App) -> (String, Hsla) {
+        let t = cx.theme();
+        let text = self.bypass.read(cx).value().to_string();
+        match crate::bypass::parse_list(&text) {
+            Err(e) => (e, t.danger),
+            Ok(l) if l.is_empty() => ("Keine Ausnahmen".into(), t.muted_foreground),
+            Ok(l) => {
+                let split = !self.split_routes.read(cx).value().trim().is_empty();
+                let mut m = format!(
+                    "{} Eintr{} läuft direkt über die aktuelle Leitung (Default-Route), nicht gebündelt. Hostnamen werden jede Minute neu aufgelöst.",
+                    l.len(),
+                    if l.len() == 1 { "ag" } else { "äge" }
+                );
+                if split {
+                    m += " Mit Split-Tunnel nur nötig, wenn sich die Einträge mit den Tunnel-Netzen überschneiden.";
+                }
+                (m, t.muted_foreground)
+            }
+        }
+    }
+
     fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (hint, hint_col) = self.split_hint(cx);
+        let (bhint, bhint_col) = self.bypass_hint(cx);
         let sched = |id: &'static str, label: &'static str, value: &'static str, cur: &str| {
             let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
             let b = if cur == value { b.primary() } else { b.outline() };
@@ -453,6 +479,8 @@ impl MainView {
             .child(h_flex().gap_3().child(Self::field("DNS", &self.dns, cx)).child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx)))
             .child(Self::field("Nur diese Netze durch den Tunnel (Split-Tunnel)", &self.split_routes, cx))
             .child(div().text_xs().text_color(hint_col).whitespace_normal().child(hint))
+            .child(Self::field("Nie durch den Tunnel (Ausnahmen)", &self.bypass, cx))
+            .child(div().text_xs().text_color(bhint_col).whitespace_normal().child(bhint))
     }
 
     fn render_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
