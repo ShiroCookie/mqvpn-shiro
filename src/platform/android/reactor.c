@@ -193,7 +193,8 @@ int
 mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
                            int timeout_ms)
 {
-    struct pollfd pfd[MQVPN_MAX_PATHS + 2];
+    struct pollfd pfd[MQVPN_MAX_PATHS + 2 + MQVPN_REACTOR_STREAM_CAP];
+    mqvpn_stream_pollfd_t sp[MQVPN_REACTOR_STREAM_CAP];
     int slot[MQVPN_MAX_PATHS];
     int n = 0;
     for (int i = 0; i < MQVPN_MAX_PATHS; i++) {
@@ -226,6 +227,16 @@ mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
             nfds++;
         }
     }
+
+    /* Socket stream lane (SOCKS proxy flows): the client says what it waits for. */
+    int stream_base = (int)nfds;
+    int ns = client ? mqvpn_client_stream_pollfds(client, sp, MQVPN_REACTOR_STREAM_CAP) : 0;
+    for (int k = 0; k < ns; k++) {
+        pfd[stream_base + k].fd = sp[k].fd;
+        pfd[stream_base + k].events = sp[k].events;
+        pfd[stream_base + k].revents = 0;
+    }
+    nfds += (nfds_t)ns;
 
     int rc = poll(pfd, nfds, timeout_ms);
     if (rc < 0) {
@@ -269,6 +280,10 @@ mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
         } else if (pfd[tun_slot].revents & POLLIN) {
             if (drain_tun(r, client) > 0) drains++;
         }
+    }
+    for (int k = 0; k < ns; k++) {
+        short rv = pfd[stream_base + k].revents;
+        if (rv && mqvpn_client_stream_on_ready(client, sp[k].fd, rv)) drains++;
     }
     if (pfd[n].revents & POLLIN) consume_wake(r);
     return drains;

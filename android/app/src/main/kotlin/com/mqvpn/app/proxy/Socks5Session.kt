@@ -35,7 +35,18 @@ class Socks5Session(
     private val shutdownClientOutput: () -> Unit = { output.close() },
     /** Called once the session is done (both directions closed). */
     private val onClose: () -> Unit = {},
+    /**
+     * Fast path (native stream lane): takes over the client socket for a
+     * CONNECT to the resolved address; true = handed off, the session must
+     * not touch or close the socket any more (the reply comes from there).
+     */
+    private val handOff: ((addr: InetAddress, port: Int) -> Boolean)? = null,
 ) {
+    /** True once [handOff] took the socket. */
+    @Volatile
+    var handedOff = false
+        private set
+
     private val inp = DataInputStream(input)
 
     fun run() {
@@ -83,6 +94,18 @@ class Socks5Session(
     }
 
     private fun doConnect(host: String, port: Int) {
+        if (handOff != null) {
+            val addr = try {
+                InetAddress.getByName(host) // system DNS = through the tunnel
+            } catch (e: Exception) {
+                reply(replyFor(e))
+                return
+            }
+            if (handOff.invoke(addr, port)) {
+                handedOff = true
+                return
+            }
+        }
         val remote = try {
             connect(host, port)
         } catch (e: Exception) {
@@ -91,25 +114,7 @@ class Socks5Session(
         }
         remote.use { r ->
             reply(REP_OK)
-            val rin = r.getInputStream()
-            val rout = r.getOutputStream()
-            // remote → client on a pool thread, client → remote here
-            val back = pool.submit {
-                try {
-                    copy(rin, output)
-                } catch (_: IOException) {
-                } finally {
-                    runCatching { shutdownClientOutput() }
-                    runCatching { r.shutdownInput() }
-                }
-            }
-            try {
-                copy(inp, rout)
-            } catch (_: IOException) {
-            } finally {
-                runCatching { r.shutdownOutput() }
-            }
-            runCatching { back.get() }
+            relay(inp, output, r, pool, shutdownClientOutput)
         }
     }
 
@@ -173,13 +178,39 @@ class Socks5Session(
             return byteArrayOf(t.toByte()) + b + byteArrayOf((port shr 8).toByte(), port.toByte())
         }
 
-        private fun replyFor(e: Exception): Int = when (e) {
+        fun replyFor(e: Exception): Int = when (e) {
             is java.net.ConnectException -> REP_REFUSED
             is java.net.NoRouteToHostException -> REP_HOST_UNREACHABLE
             is java.net.UnknownHostException -> REP_HOST_UNREACHABLE
             is java.net.SocketTimeoutException -> REP_HOST_UNREACHABLE
             else -> REP_GENERAL_FAILURE
         }
+
+        /** Both directions between an answered client and [r] until both ended. */
+        fun relay(inp: InputStream, output: OutputStream, r: Socket, pool: ExecutorService, shutdownClientOutput: () -> Unit) {
+            val rin = r.getInputStream()
+            val rout = r.getOutputStream()
+            // remote → client on a pool thread, client → remote here
+            val back = pool.submit {
+                try {
+                    copy(rin, output)
+                } catch (_: IOException) {
+                } finally {
+                    runCatching { shutdownClientOutput() }
+                    runCatching { r.shutdownInput() }
+                }
+            }
+            try {
+                copy(inp, rout)
+            } catch (_: IOException) {
+            } finally {
+                runCatching { r.shutdownOutput() }
+            }
+            runCatching { back.get() }
+        }
+
+        /** SOCKS5 reply with a 0.0.0.0:0 bound address. */
+        fun replyBytes(rep: Int): ByteArray = byteArrayOf(VER.toByte(), rep.toByte(), 0, ATYP_IPV4.toByte(), 0, 0, 0, 0, 0, 0)
 
         fun copy(from: InputStream, to: OutputStream) {
             val buf = ByteArray(64 * 1024)

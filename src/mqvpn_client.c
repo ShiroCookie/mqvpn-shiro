@@ -117,6 +117,18 @@ xqc_find_path_metrics(const xqc_conn_stats_t *stats, uint64_t path_id)
  * and test_path_state_machine can construct slots directly. */
 #include "path_entry_internal.h"
 
+/* Socket stream lane: relays an already-accepted byte-stream socket (e.g. a
+ * SOCKS5 client on the hotspot) straight into a per-flow mqvpn-tcp stream —
+ * no kernel TCP, no TUN, no lwIP on the way. POSIX only. */
+#if defined(MQVPN_HYBRID_TCP_LANE_ENABLED) && !defined(_WIN32)
+#  define MQVPN_SOCK_LANE 1
+#  include <errno.h>
+#  include <fcntl.h>
+#  include <poll.h>
+#  include <sys/socket.h>
+#  include <unistd.h>
+#endif
+
 /* Per-connection state (Level 2 — destroyed on reconnect) */
 struct cli_conn_s {
     mqvpn_client_t *client;
@@ -183,6 +195,9 @@ typedef enum {
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     CLI_STREAM_ROLE_CONNECT_TCP,
 #endif
+#ifdef MQVPN_SOCK_LANE
+    CLI_STREAM_ROLE_SOCK,
+#endif
 } cli_stream_role_t;
 
 /* Per-stream state (Level 2) */
@@ -193,7 +208,11 @@ struct cli_stream_s {
     uint8_t *capsule_buf;
     size_t capsule_len;
     size_t capsule_cap;
+    void *sock_flow; /* CLI_STREAM_ROLE_SOCK: the cli_sock_flow_t, NULL once detached */
 };
+#ifdef MQVPN_SOCK_LANE
+static void cli_sock_on_stream_gone(cli_stream_t *stream);
+#endif
 
 /* ─── Client handle (opaque mqvpn_client_t) ─── */
 
@@ -334,6 +353,10 @@ struct mqvpn_client_s {
 
     /* ICMP PTB rate limit */
     mqvpn_ptb_bucket_t ptb_bucket;
+
+    /* Socket stream lane flows (cli_sock_flow_t list; see MQVPN_SOCK_LANE). */
+    void *sock_flows;
+    int sock_flow_count;
 
     /* Debug: tick thread assertion */
 #ifndef NDEBUG
@@ -1956,6 +1979,9 @@ cb_request_closing_notify(xqc_h3_request_t *h3_request, xqc_int_t err, void *use
         mqvpn_tcp_lane_on_h3_closing(stream->conn->tcp_lane, stream);
     }
 #endif
+#ifdef MQVPN_SOCK_LANE
+    if (stream->role == CLI_STREAM_ROLE_SOCK) cli_sock_on_stream_gone(stream);
+#endif
 }
 
 /* CONNECT-IP tunnel stream reached its final close notify. Stream closed
@@ -2012,6 +2038,9 @@ cb_request_close(xqc_h3_request_t *h3_request, void *user_data)
         if (stream->conn && stream->role == CLI_STREAM_ROLE_CONNECT_TCP) {
             mqvpn_tcp_lane_on_h3_closing(stream->conn->tcp_lane, stream);
         }
+#endif
+#ifdef MQVPN_SOCK_LANE
+        if (stream->role == CLI_STREAM_ROLE_SOCK) cli_sock_on_stream_gone(stream);
 #endif
         free(stream->capsule_buf);
         free(stream);
@@ -2426,6 +2455,401 @@ cli_connect_tcp_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
 
+#ifdef MQVPN_SOCK_LANE
+/* ─── Socket stream lane ───
+ *
+ * mqvpn_client_stream_attach() hands the client an accepted, connected
+ * stream socket plus the destination it wants; the client opens the same
+ * `:protocol=mqvpn-tcp` CONNECT request the TCP lane uses and relays bytes
+ * between the socket and the H3 stream itself. The platform polls the
+ * sockets (mqvpn_client_stream_pollfds / _on_ready). Everything runs on the
+ * engine thread, like the rest of the client.
+ *
+ * Backpressure: one 64 KiB buffer per direction. Uplink reads the socket only
+ * while its buffer is empty and re-arms on the H3 write notify; downlink pulls
+ * the stream only while its buffer is empty, so xquic's stream flow control
+ * holds the rest until the socket has drained (POLLOUT). */
+
+#  define CLI_SOCK_BUF      65536
+#  define CLI_SOCK_MAX      512
+#  define CLI_SOCK_UP_LOOPS 16
+
+typedef struct cli_sock_flow {
+    struct cli_sock_flow *next;
+    mqvpn_client_t *c;
+    int fd;              /* -1 once closed */
+    cli_stream_t *stream;/* NULL once the H3 side is gone */
+    uint32_t flags;
+    int established;     /* 2xx received */
+    int fd_eof;          /* socket read hit EOF */
+    int up_fin_sent;
+    int h3_fin;          /* downlink FIN received */
+    int fd_wr_shut;
+    int dead;
+    size_t up_len, up_off;
+    size_t dn_len, dn_off;
+    uint8_t up[CLI_SOCK_BUF];
+    uint8_t dn[CLI_SOCK_BUF];
+} cli_sock_flow_t;
+
+static void
+cli_sock_kill(cli_sock_flow_t *f, int reset_stream)
+{
+    if (f->dead) return;
+    f->dead = 1;
+    if (f->fd >= 0) {
+        close(f->fd);
+        f->fd = -1;
+    }
+    cli_stream_t *st = f->stream;
+    f->stream = NULL;
+    if (st) {
+        st->sock_flow = NULL;
+        if (reset_stream && st->h3_request) xqc_h3_request_close(st->h3_request);
+    }
+}
+
+/* Best-effort SOCKS5 reply (10 bytes; fits any fresh socket buffer). */
+static void
+cli_sock_socks_reply_now(int fd, uint8_t rep)
+{
+    uint8_t r[10] = {5, rep, 0, 1, 0, 0, 0, 0, 0, 0};
+    ssize_t n = send(fd, r, sizeof(r), MSG_NOSIGNAL);
+    (void)n;
+}
+
+static void cli_sock_pump_down(cli_sock_flow_t *f);
+
+static void
+cli_sock_maybe_finish(cli_sock_flow_t *f)
+{
+    if (f->dead) return;
+    if (f->h3_fin && f->dn_off == f->dn_len && !f->fd_wr_shut && f->fd >= 0) {
+        shutdown(f->fd, SHUT_WR);
+        f->fd_wr_shut = 1;
+    }
+    if (f->h3_fin && f->up_fin_sent && f->fd_wr_shut) {
+        /* both directions done; xquic completes and frees the request */
+        cli_sock_kill(f, 0);
+    }
+}
+
+static void
+cli_sock_pump_up(cli_sock_flow_t *f)
+{
+    for (int loops = 0; !f->dead && f->established && loops < CLI_SOCK_UP_LOOPS; loops++) {
+        if (!f->stream) return;
+        if (f->up_off < f->up_len) {
+            ssize_t n = xqc_h3_request_send_body(f->stream->h3_request, f->up + f->up_off,
+                                                 f->up_len - f->up_off, 0);
+            if (f->dead) return;
+            if (n == -XQC_EAGAIN) return;
+            if (n < 0) {
+                cli_sock_kill(f, 1);
+                return;
+            }
+            f->up_off += (size_t)n;
+            if (f->up_off < f->up_len) return; /* flow-control blocked: wait for write notify */
+            f->up_off = f->up_len = 0;
+            continue;
+        }
+        if (!f->fd_eof) {
+            ssize_t n = recv(f->fd, f->up, sizeof(f->up), 0);
+            if (n > 0) {
+                f->up_len = (size_t)n;
+                f->up_off = 0;
+                continue;
+            }
+            if (n == 0) {
+                f->fd_eof = 1;
+            } else {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+                cli_sock_kill(f, 1);
+                return;
+            }
+        }
+        if (f->fd_eof && !f->up_fin_sent) {
+            ssize_t n = xqc_h3_request_send_body(f->stream->h3_request, NULL, 0, 1);
+            if (f->dead) return;
+            if (n == -XQC_EAGAIN) return;
+            if (n < 0) {
+                cli_sock_kill(f, 1);
+                return;
+            }
+            f->up_fin_sent = 1;
+            cli_sock_maybe_finish(f);
+        }
+        return;
+    }
+}
+
+static void
+cli_sock_pump_down(cli_sock_flow_t *f)
+{
+    for (;;) {
+        if (f->dead) return;
+        if (f->dn_off < f->dn_len) {
+            ssize_t n = send(f->fd, f->dn + f->dn_off, f->dn_len - f->dn_off, MSG_NOSIGNAL);
+            if (n < 0) {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) return; /* POLLOUT re-arms */
+                cli_sock_kill(f, 1);
+                return;
+            }
+            f->dn_off += (size_t)n;
+            if (f->dn_off < f->dn_len) return;
+            f->dn_off = f->dn_len = 0;
+        }
+        if (f->h3_fin || !f->stream || !f->established) break;
+        unsigned char fin = 0;
+        ssize_t n =
+            xqc_h3_request_recv_body(f->stream->h3_request, f->dn, sizeof(f->dn), &fin);
+        if (f->dead) return;
+        if (n == -XQC_EAGAIN) break;
+        if (n < 0) {
+            cli_sock_kill(f, 1);
+            return;
+        }
+        if (fin) f->h3_fin = 1;
+        if (n == 0) break;
+        f->dn_len = (size_t)n;
+        f->dn_off = 0;
+    }
+    cli_sock_maybe_finish(f);
+}
+
+static void
+cli_sock_on_headers(cli_stream_t *stream, xqc_h3_request_t *h3_request)
+{
+    cli_sock_flow_t *f = (cli_sock_flow_t *)stream->sock_flow;
+    uint8_t fin = 0;
+    xqc_http_headers_t *hdrs = xqc_h3_request_recv_headers(h3_request, &fin);
+    if (!hdrs || !f || f->established) return;
+    int status = cli_connect_tcp_parse_status(hdrs);
+    if (status >= 200 && status < 300) {
+        f->established = 1;
+        if (f->flags & MQVPN_STREAM_SOCKS5_REPLY) {
+            static const uint8_t ok[10] = {5, 0, 0, 1, 0, 0, 0, 0, 0, 0};
+            memcpy(f->dn, ok, sizeof(ok));
+            f->dn_off = 0;
+            f->dn_len = sizeof(ok);
+        }
+        cli_sock_pump_down(f);
+        cli_sock_pump_up(f);
+    } else {
+        LOG_D(f->c, "sock-lane: fd %d rejected by server (status %d)", f->fd, status);
+        if (f->flags & MQVPN_STREAM_SOCKS5_REPLY)
+            cli_sock_socks_reply_now(f->fd, status == 403 ? 2 /* not allowed */ : 5 /* refused */);
+        cli_sock_kill(f, 1);
+    }
+}
+
+/* Called from cb_request_close / closing notify: the H3 side is gone. */
+static void
+cli_sock_on_stream_gone(cli_stream_t *stream)
+{
+    cli_sock_flow_t *f = (cli_sock_flow_t *)stream->sock_flow;
+    stream->sock_flow = NULL;
+    if (!f) return;
+    f->stream = NULL;
+    if (!f->established && (f->flags & MQVPN_STREAM_SOCKS5_REPLY) && f->fd >= 0)
+        cli_sock_socks_reply_now(f->fd, 1);
+    cli_sock_kill(f, 0);
+}
+
+static void
+cli_sock_reap(mqvpn_client_t *c)
+{
+    cli_sock_flow_t **pp = (cli_sock_flow_t **)&c->sock_flows;
+    while (*pp) {
+        cli_sock_flow_t *f = *pp;
+        if (f->dead) {
+            *pp = f->next;
+            c->sock_flow_count--;
+            free(f);
+        } else {
+            pp = &f->next;
+        }
+    }
+}
+
+static void
+cli_sock_destroy_all(mqvpn_client_t *c)
+{
+    for (cli_sock_flow_t *f = c->sock_flows; f; f = f->next) cli_sock_kill(f, 0);
+    cli_sock_reap(c);
+}
+#endif /* MQVPN_SOCK_LANE */
+
+int
+mqvpn_client_stream_attach(mqvpn_client_t *client, int fd, const uint8_t *ip, int ip_len,
+                           uint16_t port, uint32_t flags)
+{
+#ifdef MQVPN_SOCK_LANE
+    mqvpn_client_t *c = client;
+    if (!c || fd < 0 || !ip || (ip_len != 4 && ip_len != 16) || port == 0)
+        return MQVPN_ERR_INVALID_ARG;
+    cli_conn_t *conn = c->conn;
+    if (!conn || !conn->h3_conn || !conn->tunnel_ok || !conn->tcp_lane)
+        return MQVPN_ERR_INVALID_STATE;
+    cli_sock_reap(c);
+    if (c->sock_flow_count >= CLI_SOCK_MAX) return MQVPN_ERR_AGAIN;
+
+    mqvpn_flow_key_t key;
+    memset(&key, 0, sizeof(key));
+    key.ip_version = ip_len == 4 ? 4 : 6;
+    key.proto = 6;
+    key.dst_port = port;
+    memcpy(key.dst_ip, ip, (size_t)ip_len);
+    char path[MQVPN_TCP_CONNECT_PATH_CAP];
+    if (mqvpn_tcp_lane_format_connect_path(path, sizeof(path), &key) < 0)
+        return MQVPN_ERR_INVALID_ARG;
+
+    int fl = fcntl(fd, F_GETFL);
+    if (fl < 0 || fcntl(fd, F_SETFL, fl | O_NONBLOCK) < 0) return MQVPN_ERR_INVALID_ARG;
+
+    cli_sock_flow_t *f = calloc(1, sizeof(*f));
+    cli_stream_t *stream = calloc(1, sizeof(*stream));
+    if (!f || !stream) {
+        free(f);
+        free(stream);
+        return MQVPN_ERR_NO_MEMORY;
+    }
+    stream->conn = conn;
+    stream->role = CLI_STREAM_ROLE_SOCK;
+    stream->sock_flow = f;
+    f->c = c;
+    f->fd = fd;
+    f->flags = flags;
+    f->stream = stream;
+
+    xqc_stream_settings_t ss = {
+        .recv_rate_bytes_per_sec = mqvpn_tcp_stream_recv_rate(c->config.recv_rate_limit),
+    };
+    xqc_h3_request_t *req = xqc_h3_request_create(
+        c->engine, &conn->cid, ss.recv_rate_bytes_per_sec ? &ss : NULL, stream);
+    if (!req) {
+        free(stream);
+        free(f);
+        return MQVPN_ERR_AGAIN;
+    }
+    stream->h3_request = req;
+
+    char authority[280];
+    snprintf(authority, sizeof(authority), "%s:%d", c->config.server_host,
+             c->config.server_port);
+    char auth_value[300];
+    xqc_http_header_t hdrs[6] = {
+        {.name = {.iov_base = ":method", .iov_len = 7},
+         .value = {.iov_base = "CONNECT", .iov_len = 7},
+         .flags = 0},
+        {.name = {.iov_base = ":protocol", .iov_len = 9},
+         .value = {.iov_base = "mqvpn-tcp", .iov_len = 9},
+         .flags = 0},
+        {.name = {.iov_base = ":scheme", .iov_len = 7},
+         .value = {.iov_base = "https", .iov_len = 5},
+         .flags = 0},
+        {.name = {.iov_base = ":authority", .iov_len = 10},
+         .value = {.iov_base = authority, .iov_len = strlen(authority)},
+         .flags = 0},
+        {.name = {.iov_base = ":path", .iov_len = 5},
+         .value = {.iov_base = path, .iov_len = strlen(path)},
+         .flags = 0},
+    };
+    int hdr_count = cli_append_auth_header(c, hdrs, 5, auth_value, sizeof(auth_value));
+    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 6};
+
+    f->next = c->sock_flows;
+    c->sock_flows = f;
+    c->sock_flow_count++;
+
+    ssize_t ret = xqc_h3_request_send_headers(req, &headers, 0);
+    if (ret < 0 && ret != -XQC_EAGAIN) {
+        LOG_E(c, "sock-lane: send headers failed (%zd)", ret);
+        /* the caller keeps the fd on error: detach it before the kill */
+        f->fd = -1;
+        cli_sock_kill(f, 1);
+        return MQVPN_ERR_ENGINE;
+    }
+    LOG_D(c, "sock-lane: fd %d -> %s (stream %" PRIu64 ")", fd, path, xqc_h3_stream_id(req));
+    return MQVPN_OK;
+#else
+    (void)client; (void)fd; (void)ip; (void)ip_len; (void)port; (void)flags;
+    return MQVPN_ERR_INVALID_STATE;
+#endif
+}
+
+int
+mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_pollfd_t *out, int cap)
+{
+#ifdef MQVPN_SOCK_LANE
+    if (!client || (!out && cap > 0)) return 0;
+    cli_sock_reap(client);
+    int n = 0;
+    for (cli_sock_flow_t *f = client->sock_flows; f && n < cap; f = f->next) {
+        if (f->dead || f->fd < 0) continue;
+        short ev = 0;
+        if (f->established && !f->fd_eof && f->up_len == 0) ev |= POLLIN;
+        if (f->dn_off < f->dn_len) ev |= POLLOUT;
+        out[n].fd = f->fd;
+        out[n].events = ev;
+        out[n].revents = 0;
+        n++;
+    }
+    return n;
+#else
+    (void)client; (void)out; (void)cap;
+    return 0;
+#endif
+}
+
+int
+mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents)
+{
+#ifdef MQVPN_SOCK_LANE
+    if (!client || fd < 0 || !revents) return 0;
+    for (cli_sock_flow_t *f = client->sock_flows; f; f = f->next) {
+        if (f->dead || f->fd != fd) continue;
+        if (revents & (POLLERR | POLLNVAL)) {
+            cli_sock_kill(f, 1);
+            return 1;
+        }
+        if (revents & POLLOUT) cli_sock_pump_down(f);
+        if (revents & (POLLIN | POLLHUP)) {
+            if (!f->established) { /* client hung up before the server answered */
+                cli_sock_kill(f, 1);
+                return 1;
+            }
+            cli_sock_pump_up(f);
+            /* both directions closed and nothing to read: drop it */
+            if ((revents & POLLHUP) && f->fd_eof && !f->dead && f->dn_off < f->dn_len)
+                cli_sock_kill(f, 1);
+        }
+        return 1;
+    }
+    return 0;
+#else
+    (void)client; (void)fd; (void)revents;
+    return 0;
+#endif
+}
+
+int
+mqvpn_client_stream_count(const mqvpn_client_t *client)
+{
+#ifdef MQVPN_SOCK_LANE
+    if (!client) return 0;
+    int n = 0;
+    for (const cli_sock_flow_t *f = client->sock_flows; f; f = f->next)
+        if (!f->dead) n++;
+    return n;
+#else
+    (void)client;
+    return 0;
+#endif
+}
+
 static int
 cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
                 void *user_data)
@@ -2459,6 +2883,14 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
             return cli_connect_tcp_on_body(stream, h3_request);
         return 0;
 #endif
+#ifdef MQVPN_SOCK_LANE
+    case CLI_STREAM_ROLE_SOCK:
+        if (flag & XQC_REQ_NOTIFY_READ_HEADER) cli_sock_on_headers(stream, h3_request);
+        if ((flag & (XQC_REQ_NOTIFY_READ_BODY | XQC_REQ_NOTIFY_READ_EMPTY_FIN)) &&
+            stream->sock_flow)
+            cli_sock_pump_down((cli_sock_flow_t *)stream->sock_flow);
+        return 0; /* never fail the whole connection for one flow */
+#endif
     }
     /* No default: -Wswitch-ready shape; unknown roles intentionally no-op. */
     return 0;
@@ -2479,6 +2911,11 @@ cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
         /* Uplink re-arm: flush the flow's H3 retry queue and resume the
          * withheld lwIP receive window (Task 10). */
         return mqvpn_tcp_lane_on_h3_writable(stream->conn->tcp_lane, stream);
+#endif
+#ifdef MQVPN_SOCK_LANE
+    case CLI_STREAM_ROLE_SOCK:
+        if (stream->sock_flow) cli_sock_pump_up((cli_sock_flow_t *)stream->sock_flow);
+        return 0;
 #endif
     }
     return 0;
@@ -3516,6 +3953,9 @@ mqvpn_client_destroy(mqvpn_client_t *client)
 
     client_destroy_engine(client);
     cli_conn_destroy(client);
+#ifdef MQVPN_SOCK_LANE
+    cli_sock_destroy_all(client);
+#endif
 
     /* Whole-object teardown finalises every ctx the platform still has
      * attached (no released-notification is expected after destroy). The

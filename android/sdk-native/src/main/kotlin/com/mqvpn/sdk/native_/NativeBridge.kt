@@ -150,6 +150,19 @@ object NativeBridge {
     external fun clientSetTunActive(client: Long, active: Boolean, tunFd: Int): Int
 
     /**
+     * Socket stream lane: relays an accepted SOCKS5 client socket [fd] (its
+     * CONNECT request already read) through a mqvpn-tcp stream to [ip]:[port],
+     * without the TUN. 0 = the library owns [fd] now; otherwise the caller
+     * keeps it. [flags] 1 = write the SOCKS5 reply. Engine thread only.
+     */
+    external fun clientStreamAttach(client: Long, fd: Int, ip: ByteArray, port: Int, flags: Int): Int
+
+    /** Live socket-lane flows of [client]. Engine thread only. */
+    external fun clientStreamCount(client: Long): Int
+
+    const val STREAM_SOCKS5_REPLY = 1
+
+    /**
      * mqvpn_client_set_server_addr(client, host, port).
      * Resolves host:port and sets peer address on the client.
      * Must be called before clientConnect().

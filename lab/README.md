@@ -57,3 +57,22 @@ ip netns exec lc /tmp/late_path_probe 10.9.9.9 4433 "$PSK" cb ca 1     # BOTH_AT
 Ergebnis 01.12.2026: neue Leitung nach 1 s ACTIVE – der Kern ist in Ordnung.
 Wichtig: `mqvpn_client_set_tun_active()` aufrufen, sonst bleibt der Client in
 TUNNEL_READY und befördert validierte Pfade nie (tick_path_recovery braucht ESTABLISHED).
+
+## socks_lane_probe – SOCKS5 über den Socket-Stream-Lane (Android „Stufe 2“)
+
+`socks_lane_probe.c` verbindet wie die App (Android-Reactor, TCP boost an) und
+startet einen kleinen SOCKS5-Server ohne Login auf 127.0.0.1. Jede CONNECT-Anfrage
+geht per `mqvpn_client_stream_attach()` direkt in einen mqvpn-tcp-Stream – ohne TUN,
+Kernel-TCP und lwIP. Bauen wie `late_path_probe` (Dateiname tauschen, zusätzlich
+`-include signal.h`), dann:
+
+```
+ip netns exec ls build/mqvpn --config /tmp/lat_s.conf &            # Server mit [Hybrid] Enabled
+(cd /tmp/www && ip netns exec li python3 -m http.server 8080 &)     # Ziel
+STATS=1 ip netns exec lc /tmp/socks_lane_probe 10.9.9.9 4433 "$PSK" 1080 ca cb
+ip netns exec lc curl --socks5 127.0.0.1:1080 http://45.10.0.10:8080/big -o /dev/null
+```
+
+Ergebnis 01.12.2026 (80 + 12 Mbit/s): Download 85,5, Upload 84,5, 8 parallel 85 Mbit/s;
+SHA-256 in beide Richtungen gleich; 200 kurze + 30 abgebrochene Verbindungen →
+danach `flows=0`; geschlossener Port → SOCKS-Antwort „refused“.

@@ -1144,6 +1144,34 @@ MQVPN_API int mqvpn_client_get_paths(const mqvpn_client_t *client, mqvpn_path_in
 MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
                                         mqvpn_interest_t *out);
 
+/* ─── Socket stream lane (hybrid TCP lane, POSIX) ───
+ *
+ * Relay an accepted, connected byte-stream socket (e.g. a SOCKS5 client)
+ * through a per-flow mqvpn-tcp stream to ip:port, without the TUN.
+ * Needs a live tunnel with the hybrid TCP lane; the server must accept
+ * mqvpn-tcp (TCP boost). Engine thread only, like every client call.
+ *
+ * attach: on MQVPN_OK the client owns fd (it closes it); on any error the
+ * caller keeps it. ip is 4 or 16 network-order bytes, port host order.
+ * MQVPN_STREAM_SOCKS5_REPLY: write the SOCKS5 success reply once the server
+ * accepted (or a failure reply when it refused) — the caller has already
+ * done the greeting and read the CONNECT request.
+ *
+ * pollfds: the platform polls these fds (events are POLLIN/POLLOUT bits) and
+ * reports every non-zero revents through on_ready, then ticks the client. */
+#define MQVPN_STREAM_SOCKS5_REPLY 0x1u
+typedef struct {
+    int fd;
+    short events;
+    short revents;
+} mqvpn_stream_pollfd_t;
+MQVPN_API int mqvpn_client_stream_attach(mqvpn_client_t *client, int fd, const uint8_t *ip,
+                                         int ip_len, uint16_t port, uint32_t flags);
+MQVPN_API int mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_pollfd_t *out,
+                                          int cap);
+MQVPN_API int mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents);
+MQVPN_API int mqvpn_client_stream_count(const mqvpn_client_t *client);
+
 /* Set resolved server address (must be called before connect) */
 MQVPN_API int mqvpn_client_set_server_addr(mqvpn_client_t *client,
                                            const struct sockaddr *addr,

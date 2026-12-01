@@ -1107,6 +1107,37 @@ JNI_FN(clientSetTunActive)(JNIEnv *env, jobject thiz, jlong client, jboolean act
 }
 
 /*
+ * clientStreamAttach(client, fd, ip, port, flags) → int
+ *
+ * Socket stream lane: relay an accepted, connected socket (a SOCKS5 client
+ * whose CONNECT request was already read) through a mqvpn-tcp stream to
+ * ip:port. On 0 (MQVPN_OK) the library owns fd; otherwise the caller keeps
+ * it. Engine thread only.
+ */
+JNIEXPORT jint JNICALL
+JNI_FN(clientStreamAttach)(JNIEnv *env, jobject thiz, jlong client, jint fd, jbyteArray ip,
+                           jint port, jint flags)
+{
+    (void)thiz;
+    mqvpn_client_t *c = (mqvpn_client_t *)(intptr_t)client;
+    if (!c || !ip) return MQVPN_ERR_INVALID_ARG;
+    jsize n = (*env)->GetArrayLength(env, ip);
+    if (n != 4 && n != 16) return MQVPN_ERR_INVALID_ARG;
+    uint8_t buf[16];
+    (*env)->GetByteArrayRegion(env, ip, 0, n, (jbyte *)buf);
+    return mqvpn_client_stream_attach(c, fd, buf, n, (uint16_t)port, (uint32_t)flags);
+}
+
+/* clientStreamCount(client) → int: live socket-lane flows. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientStreamCount)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_stream_count((mqvpn_client_t *)(intptr_t)client);
+}
+
+/*
  * clientSetServerAddr(client, host, port) → int
  *
  * Resolves host:port to a sockaddr and calls mqvpn_client_set_server_addr().
