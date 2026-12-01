@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#  define _GNU_SOURCE /* ppoll */
+#endif
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 mp0rta and mqvpn contributors
 
@@ -19,6 +22,7 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 #define REACTOR_DRAIN_BUDGET 64 /* the BULK_READ_COUNT every platform uses */
@@ -189,9 +193,11 @@ drain_tun(mqvpn_android_reactor_t *r, mqvpn_client_t *client)
     return fed;
 }
 
-int
-mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
-                           int timeout_ms)
+/* One poll round; ts == NULL waits forever. *woken = the wake fd fired
+ * (an API call was enqueued for the platform's loop). */
+static int
+reactor_wait_ts(mqvpn_android_reactor_t *r, mqvpn_client_t *client, const struct timespec *ts,
+                int *woken)
 {
     struct pollfd pfd[MQVPN_MAX_PATHS + 2 + MQVPN_REACTOR_STREAM_CAP];
     mqvpn_stream_pollfd_t sp[MQVPN_REACTOR_STREAM_CAP];
@@ -238,7 +244,7 @@ mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
     }
     nfds += (nfds_t)ns;
 
-    int rc = poll(pfd, nfds, timeout_ms);
+    int rc = ppoll(pfd, nfds, ts, NULL);
     if (rc < 0) {
         if (errno == EINTR) return 0;
         if (!r->poll_err_logged) {
@@ -285,8 +291,75 @@ mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
         short rv = pfd[stream_base + k].revents;
         if (rv && mqvpn_client_stream_on_ready(client, sp[k].fd, rv)) drains++;
     }
-    if (pfd[n].revents & POLLIN) consume_wake(r);
+    if (pfd[n].revents & POLLIN) {
+        consume_wake(r);
+        if (woken) *woken = 1;
+    }
     return drains;
+}
+
+int
+mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
+                           int timeout_ms)
+{
+    struct timespec ts = {.tv_sec = timeout_ms / 1000, .tv_nsec = (long)(timeout_ms % 1000) * 1000000L};
+    return reactor_wait_ts(r, client, timeout_ms < 0 ? NULL : &ts, NULL);
+}
+
+static uint64_t
+mono_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+static int
+has_bad_fd(const mqvpn_android_reactor_t *r)
+{
+    for (int i = 0; i < MQVPN_MAX_PATHS; i++)
+        if (r->e[i].state == MQVPN_REACTOR_ENTRY_INVALID) return 1;
+    return 0;
+}
+
+int
+mqvpn_android_reactor_run(mqvpn_android_reactor_t *r, mqvpn_client_t *client, int budget_ms)
+{
+    if (!r || !client) return -1;
+    const uint64_t end = mono_us() + (uint64_t)(budget_ms > 0 ? budget_ms : 1) * 1000u;
+    int cycles = 0, due_streak = 0;
+    for (;;) {
+        mqvpn_client_tick(client);
+        cycles++;
+        if (has_bad_fd(r)) return cycles;
+
+        mqvpn_interest_t it;
+        memset(&it, 0, sizeof(it));
+        it.struct_size = sizeof(it);
+        if (mqvpn_client_get_interest(client, &it) != MQVPN_OK) return -1;
+        int64_t wait_us;
+        if (it.is_idle) {
+            wait_us = (int64_t)it.next_timer_ms * 1000;
+            due_streak = 0;
+        } else if ((wait_us = mqvpn_client_next_timer_us(client)) > 0) {
+            due_streak = 0;
+        } else if (due_streak < MQVPN_REACTOR_DUE_STREAK) {
+            wait_us = 0; /* due now: run it at once */
+            due_streak++;
+        } else {
+            wait_us = MQVPN_REACTOR_DUE_BACKOFF_US; /* "due" forever must not spin a core */
+            due_streak = 0;
+        }
+
+        uint64_t now = mono_us();
+        if (now >= end) return cycles;
+        if ((uint64_t)wait_us > end - now) wait_us = (int64_t)(end - now);
+        struct timespec ts = {.tv_sec = (time_t)(wait_us / 1000000),
+                              .tv_nsec = (long)(wait_us % 1000000) * 1000L};
+        int woken = 0;
+        if (reactor_wait_ts(r, client, &ts, &woken) < 0) return -1;
+        if (woken) return cycles; /* the platform has work queued */
+    }
 }
 
 mqvpn_path_handle_t

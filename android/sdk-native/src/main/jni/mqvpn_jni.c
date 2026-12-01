@@ -1281,6 +1281,17 @@ JNI_FN(reactorTakeBadFd)(JNIEnv *env, jobject thiz, jlong reactor)
         (mqvpn_android_reactor_t *)(intptr_t)reactor);
 }
 
+/* reactorRun(reactor, client, budgetMs) → int: the engine loop in C until
+ * the wake fd fires, a path fd goes bad, or budgetMs passes. */
+JNIEXPORT jint JNICALL
+JNI_FN(reactorRun)(JNIEnv *env, jobject thiz, jlong reactor, jlong client, jint budgetMs)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_android_reactor_run((mqvpn_android_reactor_t *)(intptr_t)reactor,
+                                     (mqvpn_client_t *)(intptr_t)client, budgetMs);
+}
+
 /* reactorAddPath(reactor, client, fd, iface, flags) → long (path handle), -1 on
  * failure with the fd untouched (Kotlin closes it). The fd is BORROWED: the
  * bind ctx never closes it. */

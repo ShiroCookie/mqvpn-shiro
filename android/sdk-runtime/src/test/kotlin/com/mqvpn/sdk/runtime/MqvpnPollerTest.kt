@@ -92,6 +92,48 @@ class MqvpnPollerTest {
         p.stop()
     }
 
+    /** ParkWaiter whose run() parks like await() and counts; -1 = unsupported. */
+    private class RunWaiter(private val supported: Boolean) : Waiter by ParkWaiter() {
+        private val park = ParkWaiter()
+        val runs = AtomicInteger(0)
+        val awaits = AtomicInteger(0)
+        override fun run(client: Long, budgetMs: Int): Int {
+            if (!supported) return -1
+            runs.incrementAndGet()
+            park.await(client, budgetMs)
+            return 1
+        }
+        override fun await(client: Long, timeoutMs: Int): Int {
+            awaits.incrementAndGet()
+            return park.await(client, timeoutMs)
+        }
+        override fun wake() = park.wake()
+    }
+
+    @Test
+    fun `native run replaces the Kotlin wait and still wakes for calls`() = runBlocking {
+        val w = RunWaiter(supported = true)
+        val p = MqvpnPoller(w, interestFn = { intArrayOf(10_000, 0, 0) }, nativeRunMsFn = { 5_000 })
+        p.start()
+        Thread.sleep(100)
+        val t0 = System.nanoTime()
+        assertEquals("ok", withTimeout(5_000) { p.call { "ok" } })
+        assertTrue("woke late", (System.nanoTime() - t0) / 1_000_000 < 2_000)
+        assertTrue(w.runs.get() >= 1)
+        assertEquals(0, w.awaits.get())
+        p.stop()
+    }
+
+    @Test
+    fun `unsupported native run falls back to await`() {
+        val w = RunWaiter(supported = false)
+        val p = MqvpnPoller(w, interestFn = { intArrayOf(20, 0, 0) }, nativeRunMsFn = { 100 })
+        p.start()
+        Thread.sleep(150)
+        assertTrue(w.awaits.get() >= 1)
+        p.stop()
+    }
+
     @Test
     fun `idle extends sleep interval`() {
         val tickCount = AtomicInteger(0)

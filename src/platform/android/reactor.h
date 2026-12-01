@@ -72,6 +72,9 @@ int mqvpn_android_reactor_wake(mqvpn_android_reactor_t *r);
 #define MQVPN_REACTOR_TUN_BUDGET 128
 /* Socket stream lane fds polled per wait (SOCKS proxy flows). */
 #define MQVPN_REACTOR_STREAM_CAP 512
+/* run(): zero waits in a row before one MQVPN_REACTOR_DUE_BACKOFF_US wait. */
+#define MQVPN_REACTOR_DUE_STREAK     8
+#define MQVPN_REACTOR_DUE_BACKOFF_US 100
 int mqvpn_android_reactor_set_tun(mqvpn_android_reactor_t *r, int fd);
 
 /* Diagnostics for the native TUN uplink: wakeups that read, packets fed,
@@ -94,6 +97,15 @@ void mqvpn_android_reactor_tun_stats(const mqvpn_android_reactor_t *r, uint64_t 
  * while no entry is ATTACHED, otherwise -1 without polling. */
 int mqvpn_android_reactor_wait(mqvpn_android_reactor_t *r, mqvpn_client_t *client,
                                int timeout_ms);
+
+/* Native engine loop: tick -> interest -> wait, repeated in C until the wake
+ * fd fires (the platform queued an API call), a path fd went bad
+ * (take_bad_fd has work), or budget_ms elapsed. Waits use the interest's
+ * microsecond deadline (ppoll), so sub-millisecond xquic wakes (pacing, ACK
+ * delay) are not rounded up to 1 ms; a timer that stays "due" gets a 100 µs
+ * pause after MQVPN_REACTOR_DUE_STREAK zero waits. The caller ticks once more
+ * itself after it returns. Returns the loop rounds run, or -1 on error. */
+int mqvpn_android_reactor_run(mqvpn_android_reactor_t *r, mqvpn_client_t *client, int budget_ms);
 
 /* The next INVALID entry's handle, or -1. Consumes it: INVALID -> DETACHED,
  * so a handle is delivered once. The platform then runs remove_path ->

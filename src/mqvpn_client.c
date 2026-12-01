@@ -345,6 +345,7 @@ struct mqvpn_client_s {
 
     /* Timer: next wake (from xquic set_event_timer) */
     uint64_t next_wake_us;
+    uint64_t next_wake_at_us; /* absolute (client clock) deadline of next_wake_us */
 
     /* Handshake stall watchdog. Set when entering CONNECTING, cleared on every
      * exit transition. Used to abort a CONNECTING that is making no progress
@@ -1127,6 +1128,7 @@ cb_set_event_timer(xqc_usec_t wake_after, void *user_data)
 {
     mqvpn_client_t *c = (mqvpn_client_t *)user_data;
     c->next_wake_us = wake_after;
+    c->next_wake_at_us = client_now_us(c) + wake_after;
 }
 
 static void
@@ -5355,6 +5357,23 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
     out->tun_readable = (c->tun_active && !(c->conn && c->conn->backpressure)) ? 1 : 0;
     out->is_idle = (c->state != MQVPN_STATE_ESTABLISHED) ? 1 : 0;
     return MQVPN_OK;
+}
+
+int
+mqvpn_client_next_timer_us(const mqvpn_client_t *c)
+{
+    if (!c) return -1;
+    mqvpn_interest_t it;
+    memset(&it, 0, sizeof(it));
+    it.struct_size = sizeof(it);
+    mqvpn_client_get_interest(c, &it);
+    /* get_interest clamps every sub-millisecond wake to 1; only xquic's own
+     * wake can be finer than that */
+    if (it.next_timer_ms > 1) return it.next_timer_ms * 1000;
+    uint64_t now_us = client_now_us(c);
+    if (!c->next_wake_at_us) return 1000;
+    uint64_t left = c->next_wake_at_us > now_us ? c->next_wake_at_us - now_us : 0;
+    return left < 1000 ? (int)left : 1000;
 }
 
 /* ─── Server address setup (called by platform before connect) ─── */
