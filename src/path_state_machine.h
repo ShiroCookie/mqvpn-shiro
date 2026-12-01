@@ -74,6 +74,9 @@ typedef struct {
     uint64_t new_xqc_path_id;
     path_lifecycle_t validated_target;
     uint64_t now_us;
+    /* XQUIC_REMOVED only: != 0 = the client closed this ACTIVE path itself
+     * (path health park): DEGRADED for hold_us, retry budget untouched. */
+    uint64_t hold_us;
 } path_event_ctx_t;
 
 struct mqvpn_client_s; /* forward decl - full type lives in mqvpn_client.c */

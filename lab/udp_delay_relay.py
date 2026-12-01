@@ -7,7 +7,13 @@ upstream socket per client address, and sends replies back through the listen
 socket (conntrack rewrites the source back to SERVER:PORT). Each direction gets
 DELAY ms one-way plus uniform 0..JITTER ms, FIFO (no reordering), optional loss.
 
-usage: udp_delay_relay.py DELAY_MS JITTER_MS LOSS_PCT LPORT=HOST:PORT [...]
+usage: udp_delay_relay.py DELAY_MS JITTER_MS LOSS_PCT [UPJ=ms] [UPL=pct]
+                          [FLAKY=good_s,bad_s,bad_jitter_ms,bad_loss_pct] LPORT=HOST:PORT [...]
+
+FLAKY imitates hotel Wi-Fi under evening load: phases of good_s seconds as
+configured alternate with bad_s seconds where both directions get up to
+bad_jitter_ms extra delay (queueing; FIFO, so it shows as RTT spikes) and
+bad_loss_pct loss.
 """
 import collections
 import random
@@ -21,8 +27,13 @@ jitter = float(sys.argv[2]) / 1000
 loss = float(sys.argv[3]) / 100
 # optional asymmetric uplink: UPJ=<ms> UPL=<pct> (client->server direction)
 up_jitter, up_loss = jitter, loss
+flaky = None
 args = []
 for a in sys.argv[4:]:
+    if a.startswith("FLAKY="):
+        g, b, bj, bl = (float(x) for x in a[6:].split(","))
+        flaky = (g, b, bj / 1000, bl / 100)
+        continue
     if a.startswith("UPJ="):
         up_jitter = float(a[4:]) / 1000
     elif a.startswith("UPL="):
@@ -50,8 +61,20 @@ qd = {"up": collections.deque(), "down": collections.deque()}
 last_due = {"up": 0.0, "down": 0.0}
 
 
+T0 = time.monotonic()
+
+
+def bad_phase(now):
+    if not flaky:
+        return False
+    g, b, _, _ = flaky
+    return (now - T0) % (g + b) >= g
+
+
 def enqueue(direction, sock, data, addr):
     l, j = (up_loss, up_jitter) if direction == "up" else (loss, jitter)
+    if bad_phase(time.monotonic()):
+        j, l = j + flaky[2], max(l, flaky[3])
     if l and random.random() < l:
         return
     now = time.monotonic()

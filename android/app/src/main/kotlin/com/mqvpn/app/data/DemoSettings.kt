@@ -49,6 +49,8 @@ data class DemoSettings(
     val engineHighPriority: Boolean = false,
     /** Hotspot proxy: drop UDP 443 so QUIC falls back to TCP (MqvpnConfig.socksBlockQuic). */
     val socksBlockQuic: Boolean = false,
+    /** Park a connection that misbehaves (MqvpnConfig.pathHealth). */
+    val pathHealth: Boolean = true,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
     val serverPin: String = "",
     /** DNS servers for the tunnel, comma/space separated IP literals; "" = the SDK default. */
@@ -167,6 +169,7 @@ data class DemoSettings(
             nativeEngineLoop = nativeTunPath && nativeEngineLoop,
             engineHighPriority = engineHighPriority,
             socksBlockQuic = socksEnabled && socksBlockQuic,
+            pathHealth = pathHealth,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,
             ethernetPathEnabled = pathEthernet,

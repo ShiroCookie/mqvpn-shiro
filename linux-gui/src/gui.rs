@@ -924,6 +924,15 @@ impl MainView {
                 })),
                 cx,
             ))
+            .child(Self::toggle_row(
+                "Zickige Leitung parken",
+                "Wird eine Leitung deutlich langsamer als die anderen oder kommt nichts mehr an (z. B. Hotel-WLAN am Abend), nimmt mqvpn sie für 10–60 s raus und probiert sie dann wieder.",
+                Switch::new("health").checked(self.settings.path_health).on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.settings.path_health = *on;
+                    v.settings_changed(cx);
+                })),
+                cx,
+            ))
             .child(Self::field("DNS-Server", &self.dns, cx));
 
         let routing = Self::card(cx)

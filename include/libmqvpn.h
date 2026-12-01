@@ -777,6 +777,14 @@ MQVPN_API int mqvpn_config_set_pmtud(mqvpn_config_t *cfg, int enable);
  * path. Default 0 (ACK on the arrival path). */
 MQVPN_API int mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable);
 
+/* Client only. 1 = park a misbehaving path (path health): while another path
+ * is healthy, a path whose loss or RTT turns clearly worse for a few seconds
+ * (e.g. hotel Wi-Fi under evening load) is closed and retried after a hold
+ * time (10 s, doubling up to 60 s while it keeps failing), so it stops
+ * dragging the bonded connection down - in both directions, without server
+ * support. Never parks the last good path. Default 0. */
+MQVPN_API int mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable);
+
 /* ─── Flow-aware reorder shim config (§16.1) ───
  *
  * These mirror the reorder design spec's builder surface. Values are validated

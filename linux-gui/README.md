@@ -11,7 +11,7 @@ Drei Reiter:
   Anteil am Tunnelverkehr als Balken und ein Schalter zum Ein-/Ausschalten.
   Ohne Server/Schlüssel erscheint stattdessen eine Willkommenskarte.
 - **Statistik**: siehe unten.
-- **Einstellungen**: Server, Verbindung (Aufteilung, TCP boost, Reorder, DNS),
+- **Einstellungen**: Server, Verbindung (Aufteilung, TCP boost, Reorder, zickige Leitung parken, DNS),
   Routing (Split-Tunnel, Ausnahmen), Darstellung, Konfig-Export, Protokoll.
   Schalter wirken sofort, geänderte Textfelder per *Übernehmen*.
 - **Dynamisch**:

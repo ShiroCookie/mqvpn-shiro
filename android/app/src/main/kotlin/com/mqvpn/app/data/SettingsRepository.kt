@@ -51,6 +51,7 @@ class SettingsRepository @Inject constructor(
         val NATIVE_ENGINE_LOOP = booleanPreferencesKey("native_engine_loop")
         val ENGINE_HIGH_PRIORITY = booleanPreferencesKey("engine_high_priority")
         val SOCKS_BLOCK_QUIC = booleanPreferencesKey("socks_block_quic")
+        val PATH_HEALTH = booleanPreferencesKey("path_health")
         val PATH_WIFI = booleanPreferencesKey("path_wifi")
         val PATH_CELLULAR = booleanPreferencesKey("path_cellular")
         val PATH_ETHERNET = booleanPreferencesKey("path_ethernet")
@@ -119,6 +120,7 @@ class SettingsRepository @Inject constructor(
                 nativeEngineLoop = prefs[Keys.NATIVE_ENGINE_LOOP] ?: defaults.nativeEngineLoop,
                 engineHighPriority = prefs[Keys.ENGINE_HIGH_PRIORITY] ?: defaults.engineHighPriority,
                 socksBlockQuic = prefs[Keys.SOCKS_BLOCK_QUIC] ?: defaults.socksBlockQuic,
+                pathHealth = prefs[Keys.PATH_HEALTH] ?: defaults.pathHealth,
                 pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
                 pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
                 pathEthernet = prefs[Keys.PATH_ETHERNET] ?: defaults.pathEthernet,
@@ -165,6 +167,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.NATIVE_ENGINE_LOOP] = newSettings.nativeEngineLoop
             prefs[Keys.ENGINE_HIGH_PRIORITY] = newSettings.engineHighPriority
             prefs[Keys.SOCKS_BLOCK_QUIC] = newSettings.socksBlockQuic
+            prefs[Keys.PATH_HEALTH] = newSettings.pathHealth
             prefs[Keys.PATH_WIFI] = newSettings.pathWifi
             prefs[Keys.PATH_CELLULAR] = newSettings.pathCellular
             prefs[Keys.PATH_ETHERNET] = newSettings.pathEthernet

@@ -120,6 +120,13 @@ data class MqvpnConfig(
      */
     val nativeEngineLoop: Boolean = false,
     /**
+     * Park a connection that turns clearly worse than the others (RTT far
+     * above them, or nothing arriving while they carry traffic), e.g. hotel
+     * Wi-Fi under evening load: it is closed and retried after 10-60 s, in
+     * both directions, without server support. Never parks the last good one.
+     */
+    val pathHealth: Boolean = false,
+    /**
      * Experimental: run the engine thread at audio priority (-16) so it wakes
      * faster and stays on fast cores; may cost some battery.
      */

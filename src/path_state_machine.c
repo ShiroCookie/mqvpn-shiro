@@ -529,6 +529,16 @@ path_on_xquic_removed(mqvpn_client_t *c, path_entry_t *p, const path_event_ctx_t
                                        PATH_REASON_XQUIC_REMOVED, ctx->now_us);
         break;
     case PATH_LC_ACTIVE:
+        if (ctx->hold_us) {
+            /* path health parked it: a hold, not a failure (retries kept) */
+            p->xquic_path_live = 0;
+            p->xqc_path_id = 0;
+            p->path_stable_since_us = 0;
+            p->recreate_after_us = ctx->now_us + ctx->hold_us;
+            set_path_state_with_log(c, p, PATH_LC_DEGRADED, PATH_REASON_XQUIC_REMOVED);
+            break;
+        }
+        /* fall through */
     case PATH_LC_STANDBY:
         apply_failure_with_retry_check(c, p, PATH_LC_DEGRADED, PATH_REASON_XQUIC_REMOVED,
                                        ctx->now_us);

@@ -25,6 +25,8 @@ pub struct Settings {
     pub scheduler: String,
     pub tcp_boost: bool,
     pub reorder: bool,
+    /// Zickige Leitung automatisch parken ([Multipath] PathHealth).
+    pub path_health: bool,
     /// Interfaces the user ticked.
     pub selected: Vec<String>,
     /// Also use physical interfaces that are not ticked (and not unticked explicitly).
@@ -53,6 +55,7 @@ impl Default for Settings {
             scheduler: "wlb".into(),
             tcp_boost: true,
             reorder: true,
+            path_health: true,
             selected: Vec::new(),
             auto_new: true,
             excluded: Vec::new(),
@@ -194,6 +197,7 @@ impl Settings {
         for p in paths {
             s += &format!("Path = {}\n", clean(p));
         }
+        s += &format!("PathHealth = {}\n", self.path_health);
         s += &format!("\n[Hybrid]\nEnabled = {}\n", self.tcp_boost);
         s += &format!("\n[Reorder]\nEnabled = {}\n", self.reorder);
         s

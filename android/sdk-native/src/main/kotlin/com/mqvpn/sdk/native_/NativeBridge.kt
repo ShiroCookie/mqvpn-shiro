@@ -103,6 +103,9 @@ object NativeBridge {
     /** mqvpn_config_set_ack_any_path: ACK-only packets on the lowest-RTT path (client). */
     external fun configSetAckAnyPath(cfg: Long, enable: Boolean): Int
 
+    /** mqvpn_config_set_path_health: park a connection that turns bad while another is fine. */
+    external fun configSetPathHealth(cfg: Long, enable: Boolean): Int
+
     /** mqvpn_config_set_reorder_enabled(cfg, mode: 0=OFF, 1=ON) */
     external fun configSetReorderEnabled(cfg: Long, mode: Int): Int
 
