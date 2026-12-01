@@ -5133,7 +5133,13 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
         if (!others || now < h->active_since_us + (h->strikes ? HEALTH_REJOIN_GRACE_US : HEALTH_GRACE_US))
             continue;
 
-        int rtt_bad = srtt_ms > best_other * HEALTH_RTT_FACTOR &&
+        /* A slow RTT alone is no reason to park the path that carries the
+         * traffic: a fat but jittery cellular path next to thin low-latency
+         * Wi-Fi would be parked and the rate would collapse to the Wi-Fi's.
+         * Under load, only a path that delivers less than half of the best
+         * other one can be RTT-bad; idle, the RTT rule applies as is. */
+        int carrier = other_recv >= HEALTH_LOSS_MIN_BYTES && drecv * 2 >= other_recv;
+        int rtt_bad = !carrier && srtt_ms > best_other * HEALTH_RTT_FACTOR &&
                       srtt_ms > best_other + HEALTH_RTT_MARGIN_MS &&
                       srtt_ms > min_ms + HEALTH_RTT_INFLATION_MS;
         int loss_bad = loss_pct >= HEALTH_LOSS_PCT;
