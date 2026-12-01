@@ -853,6 +853,15 @@ JNI_FN(configSetAckAnyPath)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enabl
     return mqvpn_config_set_ack_any_path((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
 }
 
+/* configSetPathHealth(cfg, enable) → int */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetPathHealth)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_path_health((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
+}
+
 /* configSetReorderEnabled(cfg, mode) → int */
 JNIEXPORT jint JNICALL
 JNI_FN(configSetReorderEnabled)(JNIEnv *env, jobject thiz, jlong cfg, jint mode)

@@ -102,6 +102,7 @@ typedef struct mqvpn_file_config_s {
     int path_mtu; /* [Interface] PathMTU — 0=default packet size */
     int pmtud;    /* [Interface] PMTUD — discover the path MTU, PathMTU is the cap */
     int ack_any_path; /* [Multipath] AckAnyPath — client: ACKs on the lowest-RTT path */
+    int path_health;  /* [Multipath] PathHealth — client: park paths that turn bad */
 
     /* [Reorder] / repeated [ReorderRule] — flow-aware reorder shim (§16.1).
      * Seeded with mqvpn_reorder_config_default() in mqvpn_config_defaults(). */

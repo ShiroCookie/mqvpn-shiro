@@ -216,6 +216,21 @@ static void cli_sock_on_stream_gone(cli_stream_t *stream);
 
 /* ─── Client handle (opaque mqvpn_client_t) ─── */
 
+/* Path health (config.path_health): per-slot sampling state. */
+typedef struct {
+    uint64_t xqc_path_id;   /* sample baseline belongs to this xquic path */
+    int have_base;
+    uint64_t last_send_bytes, last_recv_bytes;
+    uint32_t last_lost;
+    uint64_t active_since_us; /* first sample of this xquic path */
+    int bad_streak;           /* consecutive bad samples */
+    int strikes;              /* parks in a row without a healthy minute */
+    uint64_t good_since_us;   /* healthy (not bad) since */
+    int parked;               /* closed by us, waiting for the hold time */
+    uint64_t park_hold_us;    /* set before our close; read by cb_path_removed */
+    uint64_t base_min_ms;     /* lowest RTT this slot ever showed (survives parks) */
+} path_health_t;
+
 struct mqvpn_client_s {
     /* Config (deep copy, Level 1) */
     mqvpn_config_t config;
@@ -302,6 +317,8 @@ struct mqvpn_client_s {
 
     /* Multipath (Level 1) */
     path_entry_t paths[MQVPN_MAX_PATHS];
+    path_health_t health[MQVPN_MAX_PATHS]; /* per slot, see tick_path_health */
+    uint64_t health_next_us;
     int n_paths;
     int64_t next_path_handle;
     int multipath_ready; /* 1 after cb_ready_to_create_path */
@@ -3497,6 +3514,11 @@ cb_path_removed(const xqc_cid_t *cid, uint64_t path_id, void *conn_user_data)
           p->name, path_lifecycle_name(p->state));
 
     path_event_ctx_t ctx = {.now_us = client_now_us(c)};
+    int slot = (int)(p - c->paths);
+    if (slot >= 0 && slot < MQVPN_MAX_PATHS && c->health[slot].park_hold_us) {
+        ctx.hold_us = c->health[slot].park_hold_us;
+        c->health[slot].park_hold_us = 0;
+    }
     path_on_event(c, p, PATH_EVENT_XQUIC_REMOVED, &ctx);
 }
 
@@ -5001,6 +5023,161 @@ tick_check_all_validations(mqvpn_client_t *c, uint64_t now)
  * path_fsm_tick_confirm_stable() (§7.1 file-scope allow for path_stable_since_us
  * and recreate_retries direct writes). */
 
+/* ─── Path health (config.path_health) ───
+ *
+ * Once a second, per ACTIVE path: RTT (xquic srtt) against the best other
+ * live path and against the path's own minimum, and uplink loss (lost
+ * packets / bytes sent). A path that stays clearly worse for
+ * HEALTH_BAD_SAMPLES samples while another path is fine is closed ("parked")
+ * and comes back through the normal retry timer after a hold of 10 s,
+ * doubling up to 60 s while it keeps failing; a healthy minute resets that.
+ * Closing (instead of xquic STANDBY, which the WLB schedulers ignore) takes
+ * the path out of both directions without server support. */
+#define HEALTH_SAMPLE_US        1000000ULL
+#define HEALTH_GRACE_US         5000000ULL
+#define HEALTH_REJOIN_GRACE_US  2000000ULL /* after a park: judge it again sooner */
+#define HEALTH_BAD_SAMPLES      3
+#define HEALTH_RTT_FACTOR       2      /* srtt > factor x best other ... */
+#define HEALTH_RTT_MARGIN_MS    80     /* ... and > best other + margin ... */
+#define HEALTH_RTT_INFLATION_MS 60     /* ... and > own min RTT + inflation */
+#define HEALTH_LOSS_PCT         5
+#define HEALTH_LOSS_MIN_BYTES   (64 * 1024)
+#define HEALTH_HOLD_US          10000000ULL
+#define HEALTH_HOLD_MAX_US      60000000ULL
+#define HEALTH_FORGIVE_US       60000000ULL
+
+static void
+tick_path_health(mqvpn_client_t *c, uint64_t now)
+{
+    if (!c->config.path_health || !c->conn || c->n_paths < 2) return;
+    if (now < c->health_next_us) return;
+    c->health_next_us = now + HEALTH_SAMPLE_US;
+
+    xqc_conn_stats_t st = xqc_conn_get_stats(c->engine, &c->conn->cid);
+    struct {
+        const xqc_path_metrics_t *pm;
+        int live;
+        int bad;
+        int loss_pct;
+        uint64_t drecv;
+        uint32_t dlost;
+        uint64_t dsend;
+    } v[MQVPN_MAX_PATHS];
+    memset(v, 0, sizeof(v));
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        path_entry_t *p = &c->paths[i];
+        path_health_t *h = &c->health[i];
+        if (p->state != PATH_LC_ACTIVE || !p->xquic_path_live) {
+            if (p->state != PATH_LC_DEGRADED) h->parked = 0;
+            h->have_base = 0;
+            continue;
+        }
+        const xqc_path_metrics_t *pm = xqc_find_path_metrics(&st, p->xqc_path_id);
+        if (!pm || pm->path_state != MQVPN_XQC_PATH_STATE_ACTIVE) continue;
+        v[i].pm = pm;
+        v[i].live = 1;
+        if (!h->have_base || h->xqc_path_id != p->xqc_path_id) {
+            if (h->parked) LOG_I(c, "path health: %s is back, watching it", p->name);
+            h->xqc_path_id = p->xqc_path_id;
+            h->have_base = 1;
+            h->parked = 0;
+            h->bad_streak = 0;
+            h->active_since_us = now;
+            h->good_since_us = now;
+            h->last_send_bytes = pm->path_send_bytes;
+            h->last_recv_bytes = pm->path_recv_bytes;
+            h->last_lost = pm->path_lost_count;
+            v[i].live = 2; /* fresh: not judged this round */
+        }
+    }
+
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        if (v[i].live != 1) continue;
+        path_health_t *h = &c->health[i];
+        const xqc_path_metrics_t *pm = v[i].pm;
+        v[i].dsend = pm->path_send_bytes - h->last_send_bytes;
+        v[i].dlost = pm->path_lost_count - h->last_lost;
+        v[i].drecv = pm->path_recv_bytes - h->last_recv_bytes;
+        h->last_send_bytes = pm->path_send_bytes;
+        h->last_recv_bytes = pm->path_recv_bytes;
+        h->last_lost = pm->path_lost_count;
+    }
+
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        if (v[i].live != 1) continue;
+        path_entry_t *p = &c->paths[i];
+        path_health_t *h = &c->health[i];
+        const xqc_path_metrics_t *pm = v[i].pm;
+        uint64_t dsend = v[i].dsend, drecv = v[i].drecv;
+        uint32_t dlost = v[i].dlost;
+        int loss_pct = dsend >= HEALTH_LOSS_MIN_BYTES ? (int)((uint64_t)dlost * 1200 * 100 / dsend) : 0;
+        v[i].loss_pct = loss_pct;
+
+        uint64_t srtt_ms = pm->path_srtt / 1000, min_ms = pm->path_min_rtt / 1000;
+        if (min_ms && (!h->base_min_ms || min_ms < h->base_min_ms)) h->base_min_ms = min_ms;
+        if (h->base_min_ms) min_ms = h->base_min_ms;
+        uint64_t best_other = UINT64_MAX, other_recv = 0;
+        int others = 0;
+        for (int j = 0; j < c->n_paths && j < MQVPN_MAX_PATHS; j++) {
+            if (j == i || !v[j].live || !v[j].pm) continue;
+            others++;
+            if (v[j].drecv > other_recv) other_recv = v[j].drecv;
+            uint64_t o = v[j].pm->path_srtt / 1000;
+            if (o < best_other) best_other = o;
+        }
+        if (getenv("MQVPN_HEALTH_DEBUG"))
+            LOG_I(c, "path health: %s srtt=%" PRIu64 " min=%" PRIu64 " best_other=%" PRIu64
+                     " loss=%d%% sent=%" PRIu64 "KB recv=%" PRIu64 "KB inflight=%" PRIu64 " lost=%u",
+                  p->name, srtt_ms, min_ms, best_other == UINT64_MAX ? 0 : best_other, loss_pct,
+                  dsend / 1024, drecv / 1024, pm->path_bytes_in_flight, dlost);
+        if (!others || now < h->active_since_us + (h->strikes ? HEALTH_REJOIN_GRACE_US : HEALTH_GRACE_US))
+            continue;
+
+        int rtt_bad = srtt_ms > best_other * HEALTH_RTT_FACTOR &&
+                      srtt_ms > best_other + HEALTH_RTT_MARGIN_MS &&
+                      srtt_ms > min_ms + HEALTH_RTT_INFLATION_MS;
+        int loss_bad = loss_pct >= HEALTH_LOSS_PCT;
+        /* stalled: nothing arrives here while the others carry traffic and
+         * we wait for ACKs on it (srtt freezes on a dead path, so the RTT
+         * rule alone would never see it) */
+        int stall_bad = drecv == 0 && other_recv >= HEALTH_LOSS_MIN_BYTES && pm->path_bytes_in_flight > 0;
+        if (rtt_bad || loss_bad || stall_bad) {
+            h->bad_streak++;
+            h->good_since_us = now;
+        } else {
+            h->bad_streak = 0;
+            if (h->strikes && now - h->good_since_us >= HEALTH_FORGIVE_US) h->strikes = 0;
+        }
+        v[i].bad = h->bad_streak >= HEALTH_BAD_SAMPLES;
+    }
+
+    /* Park at most one path per round, and only while another stays good. */
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        if (!v[i].bad) continue;
+        int good_others = 0;
+        for (int j = 0; j < c->n_paths && j < MQVPN_MAX_PATHS; j++)
+            if (j != i && v[j].live && !v[j].bad) good_others++;
+        if (!good_others) break;
+        path_entry_t *p = &c->paths[i];
+        path_health_t *h = &c->health[i];
+        uint64_t hold = HEALTH_HOLD_US << (h->strikes < 3 ? h->strikes : 3);
+        if (hold > HEALTH_HOLD_MAX_US) hold = HEALTH_HOLD_MAX_US;
+        h->park_hold_us = hold;
+        if (xqc_conn_close_path(c->engine, &c->conn->cid, p->xqc_path_id) != XQC_OK) {
+            h->park_hold_us = 0;
+            break;
+        }
+        h->strikes++;
+        h->parked = 1;
+        h->have_base = 0;
+        LOG_I(c, "path health: parking %s for %llu s (srtt %" PRIu64 " ms, loss %d%%%s)", p->name,
+              (unsigned long long)(hold / 1000000), v[i].pm->path_srtt / 1000, v[i].loss_pct,
+              v[i].drecv == 0 ? ", stalled" : "");
+        break;
+    }
+    free(st.paths_info);
+}
+
 static void
 tick_path_recovery(mqvpn_client_t *c)
 {
@@ -5008,6 +5185,7 @@ tick_path_recovery(mqvpn_client_t *c)
 
     uint64_t now = client_now_us(c);
     tick_check_all_validations(c, now);
+    tick_path_health(c, now);
     for (int i = 0; i < c->n_paths; i++) {
         path_entry_t *p = &c->paths[i];
         client_path_residence_check(c, p, now);

@@ -42,7 +42,7 @@ ip -n lrb route add 10.9.9.9/32 via 172.16.20.2
 shape() { ip netns exec $1 tc qdisc add dev $2 root tbf rate $3 burst 64kb latency 60ms; }
 shape lra ra1 $RATE_A; shape lra ra2 $RATE_A
 shape lrb rb1 $RATE_B; shape lrb rb2 $RATE_B
-ip netns exec lra python3 -I "$D/udp_delay_relay.py" $DELAY_A $JITTER_A $LOSS_A 5000=10.9.9.9:4433 5001=10.9.9.9:51820 > /tmp/relay_a.log 2>&1 &
+ip netns exec lra python3 -I "$D/udp_delay_relay.py" $DELAY_A $JITTER_A $LOSS_A ${EXTRA_A:-} 5000=10.9.9.9:4433 5001=10.9.9.9:51820 > /tmp/relay_a.log 2>&1 &
 ip netns exec lrb python3 -I "$D/udp_delay_relay.py" $DELAY_B $JITTER_B $LOSS_B ${UP_B:-} 5000=10.9.9.9:4433 5001=10.9.9.9:51820 > /tmp/relay_b.log 2>&1 &
 # server NAT toward "internet" (raw lane + wireguard)
 ip netns exec ls iptables -t nat -A POSTROUTING -s 10.0.0.0/24 -o si -j MASQUERADE

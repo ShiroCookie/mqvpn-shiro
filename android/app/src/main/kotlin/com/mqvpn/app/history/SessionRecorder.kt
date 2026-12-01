@@ -164,6 +164,7 @@ class SessionRecorder(
             if (s.ackOnFastestPath) add("ACK fastest")
             if (s.nativeTunPath && s.nativeEngineLoop) add("Native loop")
             if (s.engineHighPriority) add("High priority")
+            if (!s.pathHealth) add("No path health")
         }.joinToString(" · ")
     }
 }

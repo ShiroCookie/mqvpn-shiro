@@ -90,3 +90,26 @@ Ergebnis 01.12.2026, ein Pfad (80 Mbit/s, ~26 ms): Ping leer 28,2–28,6 ms
 (mdev 0,9–1,9), unter Last ~54–56 ms, Download 70,4–70,7 Mbit/s, CPU 21–25 % –
 **kein messbarer Unterschied**; der UDP-Relay des Labors schwankt selbst um ~1 ms.
 Die Probe misst nur die Timer-Genauigkeit, nicht JNI/ART-Kosten des echten Kotlin-Loops.
+
+## flaky_test.sh – Hotel-WLAN unter Abendlast, Path Health
+
+`udp_delay_relay.py` kann jetzt `FLAKY=gut_s,schlecht_s,jitter_ms,verlust_pct`: Phasen
+mit Zusatzverzögerung (Warteschlange, FIFO → RTT-Spitzen) und Verlust. `setup.sh` reicht
+das per `EXTRA_A` an Pfad A durch. `flaky_test.sh` startet Labor + Server, misst mit dem
+Linux-Client (TCP boost) Download (iperf3 -R, 4 Streams) und Ping durch den Tunnel;
+`RUNS="5g wlan bond"`, `CLIENT_EXTRA="PathHealth = true"`, `MQVPN_HEALTH_DEBUG=1` loggt
+die Messwerte pro Sekunde.
+
+Ergebnis 01.12.2026 (A = WLAN 40 Mbit 8 ms, B = 5G 50 Mbit 18 ms), Download Ø / schlechteste Sekunde, Ping-Verlust:
+
+| Szenario | ohne PathHealth | mit PathHealth |
+|---|---|---|
+| leicht zickig (4 s gut / 4 s +120 ms, 4 %) | 64,3 / 36, 1 % | 64,6 / 36, 1,5 % (parkt nicht) |
+| abends schlecht (10 s gut / 20 s +300 ms, 10 %) | 57,7 / 14, 3,6 % | 49,3 / 20, 0,4 % (stabil ~46) |
+| WLAN bricht weg (nach 8 s 100 % Verlust) | 48,2 / 42, **62,5 %** | 49,0 / 42, **8 %** |
+| Referenz nur 5G | 43,9 / 35, 0,4 % | |
+
+Ohne PathHealth entfernt xquic den toten Pfad in 40 s nicht; Datagramme (Ping, DNS,
+Spiele, Anrufe), die auf ihm festhängen, gehen verloren. Offen (schon vorher so): nachdem
+ein Pfad wegfällt, liegt der Ping unter Volllast bei ~290 ms statt ~92 ms wie bei einer
+reinen 5G-Verbindung – Ursache noch nicht gefunden.

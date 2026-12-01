@@ -239,6 +239,11 @@ fun SettingsScreen(
                         "Carry TCP over its own lane — " + s.hybridTcpModeEnum().name.lowercase().replaceFirstChar(Char::uppercase),
                         s.hybridEnabled, editable, last = false, onOpen = { onNavigate("hybridDetail") },
                     ) { v -> settingsVm.update { it.copy(hybridEnabled = v) } }
+                    ToggleRow(
+                        "Park a misbehaving connection",
+                        "If one connection turns much slower than the others or stops delivering (e.g. hotel Wi-Fi in the evening), take it out for 10–60 s, then try it again",
+                        s.pathHealth, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(pathHealth = v) } }
                     ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
                         // Same rule as Paths: never leave zero enabled connections.
                         if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {
