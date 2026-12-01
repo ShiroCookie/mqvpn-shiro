@@ -105,6 +105,33 @@ class Socks5Test {
     }
 
     @Test
+    fun `connect is handed to the fast lane with the resolved target`() {
+        val ss = ServerSocket(0, 50, lo)
+        val got = java.util.concurrent.LinkedBlockingQueue<Pair<InetAddress, Int>>()
+        var session: Socks5Session? = null
+        pool.submit {
+            val s = ss.accept()
+            session = Socks5Session(
+                s.getInputStream(), s.getOutputStream(), "tab", "secret",
+                connect = { _, _ -> error("must not connect here") },
+                udpAssociate = null, clientIp = s.inetAddress, pool = pool,
+                handOff = { a, p -> got.put(a to p); true },
+            ).also { it.run() }
+            // the lane owns the socket now: the session left it open
+            s.getOutputStream().write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+        }
+        Socket(lo, ss.localPort).use { c ->
+            c.soTimeout = 5000
+            assertEquals(0, greet(c, "tab", "secret"))
+            val rep = request(c, 1, lo, 4242)
+            assertEquals(0, rep[1].toInt())
+            assertEquals(lo to 4242, got.poll(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(session!!.handedOff)
+        }
+        ss.close()
+    }
+
+    @Test
     fun `wrong password is refused`() {
         val px = proxy()
         Socket(lo, px.localPort).use { c ->

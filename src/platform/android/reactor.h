@@ -70,6 +70,8 @@ int mqvpn_android_reactor_wake(mqvpn_android_reactor_t *r);
  * instead of stalling the engine thread. fd < 0 stops it; call that before
  * closing the fd. Engine thread only. Returns 0, -1 if O_NONBLOCK failed. */
 #define MQVPN_REACTOR_TUN_BUDGET 128
+/* Socket stream lane fds polled per wait (SOCKS proxy flows). */
+#define MQVPN_REACTOR_STREAM_CAP 512
 int mqvpn_android_reactor_set_tun(mqvpn_android_reactor_t *r, int fd);
 
 /* Diagnostics for the native TUN uplink: wakeups that read, packets fed,

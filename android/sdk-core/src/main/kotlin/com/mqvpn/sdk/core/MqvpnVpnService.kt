@@ -11,6 +11,7 @@ import com.mqvpn.sdk.core.model.MqvpnConfig
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.TunnelInfo
 import com.mqvpn.sdk.runtime.MqvpnPoller
+import com.mqvpn.sdk.native_.NativeBridge
 import com.mqvpn.sdk.runtime.NativeReactorWaiter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -111,6 +112,25 @@ abstract class MqvpnVpnService : VpnService() {
             val s = Session(this, executor, scope, config)
             session = s
             if (!s.open(waiter.reactorHandle)) session = null
+        }
+    }
+
+    /**
+     * Relays an accepted proxy client socket straight through the tunnel's
+     * TCP stream lane (no TUN, no kernel TCP): the native side opens a
+     * mqvpn-tcp stream to [ip]:[port] and, with [socksReply], answers the
+     * SOCKS5 CONNECT once the server accepted. [fd] is a detached descriptor;
+     * on success the library owns and closes it. When the lane is not
+     * available (no tunnel, TCP boost off) [onRejected] gets [fd] back on the
+     * engine thread — hand it to a blocking fallback elsewhere, never relay
+     * on that thread.
+     */
+    fun attachProxyStream(fd: Int, ip: ByteArray, port: Int, socksReply: Boolean, onRejected: (Int) -> Unit) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            val rc = if (c == 0L) -1 else NativeBridge.clientStreamAttach(
+                c, fd, ip, port, if (socksReply) NativeBridge.STREAM_SOCKS5_REPLY else 0)
+            if (rc != 0) onRejected(fd)
         }
     }
 

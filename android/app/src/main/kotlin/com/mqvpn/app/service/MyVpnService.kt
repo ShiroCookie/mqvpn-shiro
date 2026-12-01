@@ -199,10 +199,16 @@ class MyVpnService : MqvpnVpnService() {
         val cfg = lastConfig ?: return
         synchronized(liveLock) {
             if (socks != null || cfg.socksPort <= 0) return
-            socks = SocksServer(this, cfg.socksPort, cfg.socksUser, cfg.socksPass).also { it.start() }
+            // TCP boost on: CONNECTs go straight into the C core's stream lane
+            val lane = cfg.hybridEnabled && cfg.hybridTcpMode != MqvpnConfig.HybridTcpMode.RAW
+            socks = SocksServer(this, cfg.socksPort, cfg.socksUser, cfg.socksPass,
+                fastLane = if (lane) ::attachSocksClient else null).also { it.start() }
+            Log.i(TAG, "SOCKS5 proxy on port ${cfg.socksPort} (tethering interfaces only, native lane=$lane)")
         }
-        Log.i(TAG, "SOCKS5 proxy on port ${cfg.socksPort} (tethering interfaces only)")
     }
+
+    private fun attachSocksClient(fd: Int, ip: ByteArray, port: Int, onRejected: (Int) -> Unit) =
+        attachProxyStream(fd, ip, port, socksReply = true, onRejected = onRejected)
 
     private fun stopSocks() {
         val s = synchronized(liveLock) { socks.also { socks = null } } ?: return
@@ -227,7 +233,8 @@ class MyVpnService : MqvpnVpnService() {
                     if (power?.isInteractive != false) {
                         val text = notificationText(rates, meter.totals)
                         val proxy = socks?.addresses?.takeIf { it.isNotEmpty() }
-                            ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") }
+                            ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") +
+                                (socks?.laneConnections?.takeIf { n -> n > 0 }?.let { n -> " · $n via C lane" } ?: "") }
                             ?: ""
                         synchronized(liveLock) {
                             if (liveOn) updateNotification(connectedTitle, text.short, text.expanded + proxy, connectedAtMs)

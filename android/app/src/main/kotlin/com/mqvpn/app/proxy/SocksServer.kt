@@ -39,6 +39,13 @@ class SocksServer(
     private val port: Int,
     private val user: String,
     private val pass: String,
+    /**
+     * Native stream lane (mqvpn C core): takes a detached client fd plus the
+     * resolved destination and relays it without the TUN; gives the fd back
+     * through the callback when it cannot. Null = every CONNECT is relayed
+     * here (outbound socket through the VPN).
+     */
+    private val fastLane: ((fd: Int, ip: ByteArray, port: Int, onRejected: (Int) -> Unit) -> Unit)? = null,
 ) {
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "socks").apply { isDaemon = true } }
     private val scanner: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -46,10 +53,13 @@ class SocksServer(
     }
     private val listeners = ConcurrentHashMap<String, Listener>()
     private val sessions = AtomicInteger()
+    private val laneTotal = AtomicInteger()
 
     /** "a.b.c.d:port" of every address currently listened on. */
     val addresses: List<String> get() = listeners.keys.sorted().map { "$it:$port" }
     val activeSessions: Int get() = sessions.get()
+    /** CONNECTs handed to the native stream lane since start. */
+    val laneConnections: Int get() = laneTotal.get()
 
     fun start() {
         scanner.scheduleWithFixedDelay({ runCatching { rescan() } }, 0, 4, TimeUnit.SECONDS)
@@ -155,6 +165,15 @@ class SocksServer(
                     clientIp = clientIp,
                     pool = pool,
                     shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
+                    handOff = fastLane?.let { lane ->
+                        { a: InetAddress, p: Int ->
+                            // the native side gets its own descriptor; ours is closed below as usual
+                            val dupFd = ParcelFileDescriptor.dup(cfd).detachFd()
+                            laneTotal.incrementAndGet()
+                            lane(dupFd, a.address, p) { back -> pool.submit { fallback(back, a, p) } }
+                            true
+                        }
+                    },
                 ).run()
             } catch (e: Exception) {
                 Log.d(TAG, "session: ${e.message}")
@@ -168,6 +187,32 @@ class SocksServer(
             if (!closed.compareAndSet(false, true)) return
             runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) } // wakes accept()
             runCatching { Os.close(fd) }
+        }
+    }
+
+    /** The native lane refused (no tunnel / TCP boost off): relay here instead. */
+    private fun fallback(fd: Int, addr: InetAddress, port: Int) {
+        val pfd = ParcelFileDescriptor.adoptFd(fd)
+        sessions.incrementAndGet()
+        try {
+            val cfd = pfd.fileDescriptor
+            val inp = FileInputStream(cfd)
+            val out = FileOutputStream(cfd)
+            val remote = try {
+                connectOut(addr.hostAddress!!, port)
+            } catch (e: Exception) {
+                out.write(Socks5Session.replyBytes(Socks5Session.replyFor(e)))
+                return
+            }
+            remote.use { r ->
+                out.write(Socks5Session.replyBytes(Socks5Session.REP_OK))
+                Socks5Session.relay(inp, out, r, pool) { Os.shutdown(cfd, OsConstants.SHUT_WR) }
+            }
+        } catch (e: Exception) {
+            Log.d(TAG, "fallback: ${e.message}")
+        } finally {
+            sessions.decrementAndGet()
+            runCatching { pfd.close() }
         }
     }
 
