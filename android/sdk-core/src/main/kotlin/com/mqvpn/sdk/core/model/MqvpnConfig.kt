@@ -123,6 +123,13 @@ data class MqvpnConfig(
      * phone such as a proxy. The tunnel's own subnet always stays in the VPN.
      */
     val excludedRoutes: List<String> = emptyList(),
+    /**
+     * App feature carried to the VPN service: a SOCKS5 proxy for tethered
+     * devices on this port (0 = off), with username/password.
+     */
+    val socksPort: Int = 0,
+    val socksUser: String = "",
+    val socksPass: String = "",
 ) : Parcelable {
 
     @Serializable

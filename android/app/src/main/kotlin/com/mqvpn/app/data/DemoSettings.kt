@@ -51,6 +51,11 @@ data class DemoSettings(
     val pathMtu: Int = 0,
     /** Networks that bypass the VPN (comma separated CIDRs), e.g. the hotspot subnet. */
     val excludedRoutes: String = "",
+    /** SOCKS5 proxy for hotspot / USB tethered devices while the tunnel is up. */
+    val socksEnabled: Boolean = false,
+    val socksPort: Int = 1080,
+    val socksUser: String = "",
+    val socksPass: String = "",
 ) {
     enum class SchedulerChoice { DEFAULT, MIN_RTT, WLB, FAILOVER }
 
@@ -110,6 +115,9 @@ data class DemoSettings(
         isIpLiteral(ip) && p != null && p in 1..max
     }
 
+    fun socksValid(): Boolean =
+        !socksEnabled || (socksPort in 1024..65535 && socksUser.isNotBlank() && socksPass.length >= 4)
+
     fun pathMtuValid(): Boolean = pathMtu == 0 || pathMtu in 1280..9000
 
     fun distinctValidPortCount(): Int = parsedReorderPorts().distinct().size
@@ -145,6 +153,9 @@ data class DemoSettings(
             dnsServers = parsedDnsServers().ifEmpty { MqvpnConfig.DEFAULT_DNS },
             pathMtu = pathMtu,
             excludedRoutes = parsedExcludedRoutes(),
+            socksPort = if (socksEnabled) socksPort else 0,
+            socksUser = socksUser.trim(),
+            socksPass = socksPass,
             nativeTunPath = nativeTunPath,
             ackOnFastestPath = ackOnFastestPath,
             wifiPathEnabled = pathWifi,
@@ -176,7 +187,7 @@ data class DemoSettings(
     fun pathPolicyValid(): Boolean = pathWifi || pathCellular || pathEthernet || bluetoothPathEnabled
 
     fun isValid(): Boolean = hostValid() && portValid() && reorderPortsValid() &&
-        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid() && excludedRoutesValid()
+        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid() && excludedRoutesValid() && socksValid()
 
     companion object {
         /** Typical hotspot/tethering ranges (Android picks a random /24 in them); 192.168/16 stays in the VPN for home LANs. */

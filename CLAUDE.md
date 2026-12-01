@@ -12,7 +12,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 
 | Ort | Inhalt |
 |---|---|
-| Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, DNS-Feld + MTU-Wahl, Netze am VPN vorbei (Hotspot für 5G Proxy Pro), nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
+| Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, DNS-Feld + MTU-Wahl, Netze am VPN vorbei, eingebauter SOCKS5-Proxy für Hotspot-Geräte (`app/proxy/`), nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
@@ -62,6 +62,8 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | Android: Start nur Mobilfunk, Hotel-WLAN später → WLAN bleibt „Pending“ | Server-Adresse wird einmal beim Start aufgelöst und gilt für alle Pfade; Mobilfunk lieferte IPv6 (DNS64/AAAA), Hotel-WLAN nur IPv4. Fix exp8: IPv4 bevorzugen (JNI `clientSetServerAddr` + `PathBinder.preferIpv4`). Kern selbst geprüft mit `lab/late_path_probe.c` |
 | `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
 
+SOCKS5 (exp9): `SocksServer` lauscht nur auf Tethering-Adressen (Interfaces, die kein eigenes Netz sind; Android 15: LOCAL_NETWORK-Netz zählt als Tethering), Listener + angenommene Sockets per `VpnService.protect()` am VPN vorbei, ausgehende Sockets normal → Tunnel/TCP boost. UDP ASSOCIATE über `UdpRelay`. Stufe 2 (SOCKS direkt in den Hybrid-Lane im C-Kern) nur, falls messbar nötig.
+
 Offene Ideen: ganze Engine-Schleife (`MqvpnPoller`) nach C; nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 (Akku, Netzwechsel, Standby).
@@ -79,7 +81,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp8`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp9`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 - Linux-GUI: `cd linux-gui && cargo build --release` (erster Build ~15 min mit 2 Kernen; Systempakete siehe README). GUI-Test in der Sandbox: `Xvfb :99` + `mesa-vulkan-drivers`, Screenshot per `xwd | convert`, Klicks per `xdotool`; GUI im netns `lc` des Labors starten.
   Tray-Test ohne Desktop: `dbus-daemon --session --fork --print-address`, eigener StatusNotifierWatcher + Abfragen per `dbus-next` (Python). GPUI beendet auf Linux sonst beim letzten Fenster → `QuitMode::Explicit` ist gesetzt.
