@@ -38,3 +38,22 @@ der sporadische 404/429 der Sandbox-Egress-IP mit Wiederholungen abfängt.
 python3 -I lab/buildtools/maven_retry_mirror.py &      # 127.0.0.1:8081
 ./gradlew -I lab/buildtools/mirror.init.gradle --refresh-dependencies …
 ```
+
+## late_path_probe – Android-Ablauf „Netz kommt später dazu“
+
+`late_path_probe.c` fährt die Android-Ablaufsteuerung (reactor.c) wie die App:
+eine Leitung beim Verbinden, nach dem Aufbau eine **neue** Leitung anmelden,
+Pfadzustände ausgeben. Bauen (nach `./build.sh`):
+
+```
+I="-I third_party/yyjson -I src -I include -I src/platform/android -I third_party/lwip/src/include -I src/hybrid/lwip_port"
+gcc -O2 -std=gnu11 -Dyyjson_api="" $I lab/late_path_probe.c src/platform/android/reactor.c -o /tmp/late_path_probe \
+  build/libmqvpn.a third_party/xquic/build/libxquic-static.a \
+  third_party/xquic/third_party/boringssl/build/libssl.a third_party/xquic/third_party/boringssl/build/libcrypto.a \
+  build/liblwip_core.a -lpthread -ldl -lm -lstdc++
+ip netns exec lc /tmp/late_path_probe 10.9.9.9 4433 "$PSK" cb ca 1     # BOTH_AT_START=1 / LOCALIP=1 / DBG=1
+```
+
+Ergebnis 01.12.2026: neue Leitung nach 1 s ACTIVE – der Kern ist in Ordnung.
+Wichtig: `mqvpn_client_set_tun_active()` aufrufen, sonst bleibt der Client in
+TUNNEL_READY und befördert validierte Pfade nie (tick_path_recovery braucht ESTABLISHED).
