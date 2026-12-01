@@ -318,6 +318,9 @@ struct mqvpn_client_s {
     /* Multipath (Level 1) */
     path_entry_t paths[MQVPN_MAX_PATHS];
     path_health_t health[MQVPN_MAX_PATHS]; /* per slot, see tick_path_health */
+    uint32_t backlog_cap;     /* adaptive stream backlog (mqvpn_backlog_tune) */
+    uint64_t backlog_next_us;
+    void *backlog_conn;       /* the cli_conn_t backlog_cap belongs to */
     uint64_t health_next_us;
     int n_paths;
     int64_t next_path_handle;
@@ -5184,6 +5187,26 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
     free(st.paths_info);
 }
 
+/* Adaptive stream backlog (config.adaptive_backlog), see mqvpn_backlog_tune. */
+static void
+tick_backlog(mqvpn_client_t *c)
+{
+    if (!c->config.adaptive_backlog || !c->conn || !c->engine || c->state != MQVPN_STATE_ESTABLISHED ||
+        !c->conn->h3_conn || !c->conn->tunnel_ok || !c->multipath_ready)
+        return;
+    uint64_t now = client_now_us(c);
+    if (c->backlog_conn != (void *)c->conn) { /* new connection: start over */
+        c->backlog_conn = c->conn;
+        c->backlog_cap = 0;
+    }
+    if (now < c->backlog_next_us) return;
+    c->backlog_next_us = now + MQVPN_BACKLOG_PERIOD_US;
+    uint32_t cap = mqvpn_backlog_tune(c->engine, &c->conn->cid, c->backlog_cap);
+    if (cap != c->backlog_cap && getenv("MQVPN_BACKLOG_DEBUG"))
+        LOG_I(c, "stream backlog cap %u -> %u packets", c->backlog_cap, cap);
+    c->backlog_cap = cap;
+}
+
 static void
 tick_path_recovery(mqvpn_client_t *c)
 {
@@ -5320,6 +5343,7 @@ mqvpn_client_tick(mqvpn_client_t *c)
     tick_handshake_watchdog(c);
     if (c->engine) xqc_engine_main_logic(c->engine);
     tick_path_recovery(c);
+    tick_backlog(c);
     tick_reconnect(c);
 
     tick_redundant_refresh(c);

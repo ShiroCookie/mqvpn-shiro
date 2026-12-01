@@ -117,6 +117,7 @@ mqvpn_config_new(void)
     cfg->listen_port = 443;
     cfg->init_max_path_id = 0;         /* 0 = use xquic default (8) */
     cfg->bbr2_fast_convergence = 1;    /* xquic BBRv2 fast convergence, as always */
+    cfg->adaptive_backlog = 1;         /* stream backlog cap follows the path rate */
     cfg->bbr2_rttvar_compensation = 1; /* xquic BBRv2 rttvar compensation, as always */
     cfg->udp_gso = 1;                  /* TX GSO/batch enabled by default */
 
@@ -444,6 +445,12 @@ mqvpn_config_load_json(mqvpn_config_t *cfg, const char *json_text)
         mqvpn_config_set_ack_any_path(cfg, yyjson_get_bool(v));
     }
 
+    v = yyjson_obj_get(root, "adaptive_backlog");
+    if (v) {
+        if (!yyjson_is_bool(v)) goto out;
+        mqvpn_config_set_adaptive_backlog(cfg, yyjson_get_bool(v));
+    }
+
     v = yyjson_obj_get(root, "path_health");
     if (v) {
         if (!yyjson_is_bool(v)) goto out;
@@ -700,6 +707,14 @@ mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable)
 {
     if (!cfg) return MQVPN_ERR_INVALID_ARG;
     cfg->ack_any_path = enable ? 1 : 0;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_config_set_adaptive_backlog(mqvpn_config_t *cfg, int enable)
+{
+    if (!cfg) return MQVPN_ERR_INVALID_ARG;
+    cfg->adaptive_backlog = enable ? 1 : 0;
     return MQVPN_OK;
 }
 

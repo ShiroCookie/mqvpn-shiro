@@ -42,6 +42,7 @@ typedef struct mqvpn_client_cfg_s {
     int pmtud;                         /* 1=discover the path MTU, path_mtu is the cap */
     int ack_any_path;                  /* 1=ACK-only packets on the lowest-RTT path */
     int path_health;                   /* 1=park paths that turn bad */
+    int adaptive_backlog;              /* 1=stream backlog follows the path rate */
     int cc;                            /* mqvpn_cc_t: congestion control algorithm */
     int reinjection;                   /* mqvpn_reinjection_t; 0=off (default) */
     int reinj_srtt_factor_pct;         /* deadline mode; percent, e.g. 110 = 1.10x srtt */

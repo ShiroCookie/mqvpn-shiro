@@ -52,6 +52,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mqvpn.app.data.ServerAddressField
 import com.mqvpn.app.data.SplitChoice
 import com.mqvpn.app.data.applySplitChoice
+import com.mqvpn.app.data.isRecommended
+import com.mqvpn.app.data.recommended
 import com.mqvpn.app.data.splitChoice
 import com.mqvpn.app.ui.LogEvent
 import com.mqvpn.app.ui.MqvpnViewModel
@@ -114,6 +116,27 @@ fun SettingsScreen(
         Text("Settings", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         if (!editable) Text("Disconnect to change settings.", color = c.t2, fontSize = 12.5.sp, lineHeight = 19.sp)
         saveError?.let { Text(it, color = c.red, fontSize = 12.sp) }
+
+        // One tap to the lab-measured best setup (DemoSettings.recommended).
+        val rec = s.isRecommended()
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(if (rec) c.card else c.accent.copy(alpha = 0.12f))
+                .clickable(enabled = editable && !rec) { settingsVm.update { it.recommended() } }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    if (rec) "✓ Recommended settings in use" else "Use recommended settings",
+                    color = if (rec) c.t2 else c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "Low latency split, TCP boost, packet order, native packet path, park misbehaving connections. " +
+                        "Server, key, DNS and connections stay as they are.",
+                    color = c.t2, fontSize = 11.5.sp, lineHeight = 16.sp,
+                )
+            }
+        }
 
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
             SectionLabel("Server")

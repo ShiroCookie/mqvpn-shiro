@@ -283,3 +283,26 @@ fun DemoSettings.withLink(link: MqvpnLink): DemoSettings =
         serverAddress = link.host, serverPort = link.port, authKey = link.authKey,
         serverPin = link.pin, insecure = false, tlsServerName = "",
     )
+
+/**
+ * "Recommended" (lab-measured, see lab/README: callsim + flaky_test):
+ * Low latency split with the server asked to do the same (calls: ~10 ms
+ * instead of 15-20 ms and a sixth of the jitter of Throughput, same bulk
+ * rate, better on flaky Wi-Fi), TCP boost, reorder, native packet path,
+ * path health; the unproven experiments off. Server, keys, kill switch,
+ * DNS, routes, proxy credentials and the chosen connections stay as they are.
+ */
+fun DemoSettings.recommended(): DemoSettings = applySplitChoice(SplitChoice.LOW_LATENCY).copy(
+    hybridEnabled = true,
+    hybridTcpMode = MqvpnConfig.HybridTcpMode.AUTO.name,
+    reorderEnabled = true,
+    nativeTunPath = true,
+    nativeEngineLoop = false,
+    engineHighPriority = false,
+    ackOnFastestPath = false,
+    pathHealth = true,
+    pathMtu = 0,
+    socksBlockQuic = if (socksEnabled) true else socksBlockQuic,
+)
+
+fun DemoSettings.isRecommended(): Boolean = recommended() == this

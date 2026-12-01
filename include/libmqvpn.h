@@ -785,6 +785,13 @@ MQVPN_API int mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable);
  * support. Never parks the last good path. Default 0. */
 MQVPN_API int mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable);
 
+/* Client and server. 1 (default) = keep the framed-but-unsent stream backlog
+ * (TCP boost data waiting for the pacer) at about 30 ms of the connection's
+ * current send rate instead of a fixed 1024 packets, re-tuned every 200 ms
+ * (128..1024 packets). Small packets (calls, games, DNS) then no longer wait
+ * ~150-250 ms behind a parallel download at phone speeds. 0 = fixed cap. */
+MQVPN_API int mqvpn_config_set_adaptive_backlog(mqvpn_config_t *cfg, int enable);
+
 /* ─── Flow-aware reorder shim config (§16.1) ───
  *
  * These mirror the reorder design spec's builder surface. Values are validated

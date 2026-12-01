@@ -18,7 +18,10 @@ pkill -x mqvpn 2>/dev/null; sleep 1
 bash "$D/setup.sh" >/tmp/flaky_setup.log 2>&1 || { cat /tmp/flaky_setup.log; exit 1; }
 cat /tmp/flaky_setup.log | tail -1
 sed -i "s|^Key = .*=\$|Key = $PSK|" /tmp/lat_s.conf 2>/dev/null
-ip netns exec ls $M --config /tmp/lat_s.conf >/tmp/flaky_server.log 2>&1 &
+sed -i '/^AdaptiveBacklog/d' /tmp/lat_s.conf
+sed -i "s/^\[Multipath\]\$/[Multipath]\nAdaptiveBacklog = ${SRV_BACKLOG:-true}/" /tmp/lat_s.conf
+grep -q AllowClientScheduler /tmp/lat_s.conf || sed -i 's/^\[Multipath\]$/[Multipath]\nAllowClientScheduler = true/' /tmp/lat_s.conf
+ip netns exec ls env MQVPN_BACKLOG_DEBUG=${BACKLOG_DEBUG:-} $M --config /tmp/lat_s.conf >/tmp/flaky_server.log 2>&1 &
 sleep 1
 
 run() { # label, paths...
@@ -38,6 +41,20 @@ run() { # label, paths...
     for i in $(seq 1 30); do ip -n lc link show mqvpn0 >/dev/null 2>&1 && break; sleep 0.5; done
     sleep 3
     ip -n lc route replace 45.10.0.0/24 dev mqvpn0
+    if [ "${MEASURE:-download}" = call ]; then
+        # Videocall: 1,5 Mbit/s in beide Richtungen; LOAD=1 = Download nebenher
+        ip netns exec li python3 -I "$D/callsim.py" reflect 5004 $((T + 3)) /tmp/call_refl.json &
+        local rp=$!
+        sleep 0.5
+        [ -n "${LOAD:-}" ] && ip netns exec lc iperf3 -c 45.10.0.10 -R -P 4 -t $((T + 2)) >/dev/null 2>&1 &
+        ip netns exec lc python3 -I "$D/callsim.py" call 45.10.0.10 5004 ${CALL_KBPS:-1500} $T /tmp/call_caller.json
+        wait $rp
+        printf '%-10s Videocall%s\n' "$label" "${LOAD:+ + Download}"
+        python3 -I "$D/callsum.py" /tmp/call_refl.json /tmp/call_caller.json
+        grep -E "parking" /tmp/flaky_client_$label.log | head -3 | sed 's/^/           /'
+        pkill -f "[m]qvpn --config $cfg"; pkill -x iperf3; ip netns exec li iperf3 -s -D >/dev/null 2>&1; sleep 2
+        return
+    fi
     ip netns exec lc ping -c $((T * 5)) -i 0.2 -D 45.10.0.10 >/tmp/flaky_ping_$label.txt 2>&1 &
     local pp=$!
     local dl

@@ -368,7 +368,7 @@ main(int argc, char *argv[])
         case 'x': control_addr = optarg; break;
         case 'T': status_mode = 1; break;
         case 'L': log_level_str = optarg; break;
-        case 'V': printf("mqvpn %s\n", mqvpn_version_string()); return 0;
+        case 'V': printf("mqvpn %s+private\n", mqvpn_version_string()); return 0; /* private fork build */
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 1;
         }
@@ -735,6 +735,7 @@ main(int argc, char *argv[])
             .manage_routes = manage_routes >= 0 ? manage_routes : file_cfg.manage_routes,
             .init_max_path_id = eff_init_max_path_id,
             .bbr2_fast_convergence = file_cfg.bbr2_fast_convergence,
+            .adaptive_backlog = file_cfg.adaptive_backlog,
             .bbr2_rttvar_compensation = file_cfg.bbr2_rttvar_compensation,
             .tun_mtu = eff_tun_mtu,
             .path_mtu = eff_path_mtu,
@@ -831,6 +832,7 @@ main(int argc, char *argv[])
             .control_port = eff_control_port,
             .init_max_path_id = eff_init_max_path_id,
             .bbr2_fast_convergence = file_cfg.bbr2_fast_convergence,
+            .adaptive_backlog = file_cfg.adaptive_backlog,
             .bbr2_rttvar_compensation = file_cfg.bbr2_rttvar_compensation,
             .tun_mtu = eff_tun_mtu,
             .path_mtu = eff_path_mtu,
