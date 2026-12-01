@@ -4,6 +4,7 @@
 package com.mqvpn.app.ui.screens
 
 import com.mqvpn.app.data.DemoSettings
+import androidx.compose.runtime.remember
 import com.mqvpn.sdk.core.model.MqvpnConfig
 
 import androidx.compose.foundation.background
@@ -291,6 +292,48 @@ fun SettingsScreen(
                             SplitRadio(s.pathMtu == mtu, editable, label, dim, c) {
                                 settingsVm.update { it.copy(pathMtu = mtu) }
                             }
+                        }
+                    }
+                    Hairline()
+                    ToggleRow(
+                        "SOCKS5 proxy for hotspot devices",
+                        "Tablet & co. on this phone's hotspot / USB tethering use the tunnel through this proxy. Listens only there, never on the Wi-Fi this phone joined.",
+                        s.socksEnabled, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(socksEnabled = v) } }
+                    if (s.socksEnabled) {
+                        Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            var portText by remember(s.socksPort) { mutableStateOf(s.socksPort.toString()) }
+                            OutlinedTextField(
+                                value = portText,
+                                onValueChange = { t ->
+                                    portText = t.filter { it.isDigit() }.take(5)
+                                    portText.toIntOrNull()?.let { p -> settingsVm.update { it.copy(socksPort = p) } }
+                                },
+                                label = { Text("Port") },
+                                isError = s.socksPort !in 1024..65535,
+                                singleLine = true, enabled = editable,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = s.socksUser,
+                                onValueChange = { t -> settingsVm.update { it.copy(socksUser = t) } },
+                                label = { Text("Username") },
+                                isError = s.socksUser.isBlank(),
+                                singleLine = true, enabled = editable,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = s.socksPass,
+                                onValueChange = { t -> settingsVm.update { it.copy(socksPass = t) } },
+                                label = { Text("Password") },
+                                isError = s.socksPass.length < 4,
+                                supportingText = { Text("Required (at least 4 characters). The address appears in the notification once the hotspot is on.") },
+                                singleLine = true, enabled = editable,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                     Hairline()

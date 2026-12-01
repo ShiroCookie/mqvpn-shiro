@@ -19,6 +19,7 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import com.mqvpn.app.R
+import com.mqvpn.app.proxy.SocksServer
 import com.mqvpn.sdk.core.MqvpnManager
 import com.mqvpn.sdk.core.MqvpnVpnService
 import com.mqvpn.sdk.core.model.MqvpnConfig
@@ -43,6 +44,8 @@ class MyVpnService : MqvpnVpnService() {
     private var liveOn = false
     private var liveJob: Job? = null
     private var connectedTitle = ""
+    @Volatile private var lastConfig: MqvpnConfig? = null
+    private var socks: SocksServer? = null
     private var connectedAtMs = 0L
 
     override fun onCreate() {
@@ -51,6 +54,7 @@ class MyVpnService : MqvpnVpnService() {
     }
 
     override fun onDestroy() {
+        stopSocks()
         stopLiveStats()
         uiScope.cancel()
         super.onDestroy()
@@ -86,6 +90,7 @@ class MyVpnService : MqvpnVpnService() {
     }
 
     override fun onCreateTun(info: TunnelInfo, config: MqvpnConfig): ParcelFileDescriptor {
+        lastConfig = config
         val builder = Builder()
             .setSession("mqvpn")
             .addAddress(info.assignedIp, info.prefix)
@@ -137,6 +142,7 @@ class MyVpnService : MqvpnVpnService() {
                 connectedTitle = "Connected: ${newState.tunnelInfo.assignedIp}"
                 connectedAtMs = newState.tunnelInfo.connectedAtMs.takeIf { it > 0 } ?: System.currentTimeMillis()
                 updateNotification(connectedTitle, "↓ – · ↑ –", null, connectedAtMs)
+                startSocks()
                 startLiveStats()
             }
             is MqvpnState.Reconnecting -> {
@@ -151,6 +157,7 @@ class MyVpnService : MqvpnVpnService() {
             // stopForeground (observed on Android 16).
             is MqvpnState.Disconnected,
             is MqvpnState.Error -> {
+                stopSocks()
                 stopLiveStats()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 getSystemService<NotificationManager>()?.cancel(NOTIFICATION_ID)
@@ -185,6 +192,24 @@ class MyVpnService : MqvpnVpnService() {
         getSystemService<NotificationManager>()?.createNotificationChannel(channel)
     }
 
+    // --- SOCKS5 proxy for tethered devices ---
+
+    /** Any thread; idempotent. Runs while connected (also across reconnects). */
+    private fun startSocks() {
+        val cfg = lastConfig ?: return
+        synchronized(liveLock) {
+            if (socks != null || cfg.socksPort <= 0) return
+            socks = SocksServer(this, cfg.socksPort, cfg.socksUser, cfg.socksPass).also { it.start() }
+        }
+        Log.i(TAG, "SOCKS5 proxy on port ${cfg.socksPort} (tethering interfaces only)")
+    }
+
+    private fun stopSocks() {
+        val s = synchronized(liveLock) { socks.also { socks = null } } ?: return
+        s.stop()
+        Log.i(TAG, "SOCKS5 proxy stopped")
+    }
+
     // --- Live stats in the notification ---
 
     /** Any thread. Samples every [LIVE_INTERVAL_MS]; posts only while the screen is on. */
@@ -201,8 +226,11 @@ class MyVpnService : MqvpnVpnService() {
                     val rates = meter.sample(SystemClock.elapsedRealtimeNanos(), paths)
                     if (power?.isInteractive != false) {
                         val text = notificationText(rates, meter.totals)
+                        val proxy = socks?.addresses?.takeIf { it.isNotEmpty() }
+                            ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") }
+                            ?: ""
                         synchronized(liveLock) {
-                            if (liveOn) updateNotification(connectedTitle, text.short, text.expanded, connectedAtMs)
+                            if (liveOn) updateNotification(connectedTitle, text.short, text.expanded + proxy, connectedAtMs)
                         }
                     }
                     delay(LIVE_INTERVAL_MS)

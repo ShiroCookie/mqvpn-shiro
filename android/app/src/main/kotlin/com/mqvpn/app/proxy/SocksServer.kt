@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 mp0rta and mqvpn contributors
+
+package com.mqvpn.app.proxy
+
+import android.net.ConnectivityManager
+import android.net.VpnService
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import android.util.Log
+import java.io.FileDescriptor
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * SOCKS5 proxy for devices on this phone's hotspot / USB / Bluetooth
+ * tethering, running inside the VPN app while the tunnel is up.
+ *
+ * - Listens only on tethering addresses (re-scanned every few seconds), never
+ *   on a network the phone itself uses (Wi-Fi it joined, cellular, the VPN).
+ * - The listening and accepted sockets are [VpnService.protect]ed, so the
+ *   replies to the tethered device bypass the VPN; the outbound connections
+ *   are ordinary sockets and therefore go through the tunnel (TCP boost).
+ */
+class SocksServer(
+    private val vpn: VpnService,
+    private val port: Int,
+    private val user: String,
+    private val pass: String,
+) {
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "socks").apply { isDaemon = true } }
+    private val scanner: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "socks-scan").apply { isDaemon = true }
+    }
+    private val listeners = ConcurrentHashMap<String, Listener>()
+    private val sessions = AtomicInteger()
+
+    /** "a.b.c.d:port" of every address currently listened on. */
+    val addresses: List<String> get() = listeners.keys.sorted().map { "$it:$port" }
+    val activeSessions: Int get() = sessions.get()
+
+    fun start() {
+        scanner.scheduleWithFixedDelay({ runCatching { rescan() } }, 0, 4, TimeUnit.SECONDS)
+    }
+
+    fun stop() {
+        scanner.shutdownNow()
+        listeners.values.forEach { it.close() }
+        listeners.clear()
+        pool.shutdownNow()
+    }
+
+    private fun rescan() {
+        val want = tetherAddresses()
+        for ((ip, l) in listeners) if (ip !in want.keys) {
+            l.close()
+            listeners.remove(ip)
+            Log.i(TAG, "stopped listening on $ip:$port")
+        }
+        for ((ip, addr) in want) if (!listeners.containsKey(ip)) {
+            try {
+                listeners[ip] = Listener(addr)
+                Log.i(TAG, "listening on $ip:$port")
+            } catch (e: Exception) {
+                Log.w(TAG, "listen on $ip:$port: ${e.message}")
+            }
+        }
+    }
+
+    /** IPv4 addresses of interfaces that are not a network this phone uses. */
+    private fun tetherAddresses(): Map<String, Inet4Address> {
+        val cm = vpn.getSystemService(ConnectivityManager::class.java)
+        val own = HashSet<String>()
+        @Suppress("DEPRECATION")
+        for (n in cm.allNetworks) {
+            val lp = cm.getLinkProperties(n) ?: continue
+            val caps = cm.getNetworkCapabilities(n)
+            if (caps != null && caps.hasCapability(NET_CAPABILITY_LOCAL_NETWORK)) continue // hotspot on Android 15+
+            lp.interfaceName?.let { own += it }
+        }
+        val out = HashMap<String, Inet4Address>()
+        for (ni in NetworkInterface.getNetworkInterfaces() ?: return out) {
+            val name = ni.name
+            if (!ni.isUp || ni.isLoopback || name in own || SKIP.any { name.startsWith(it) }) continue
+            for (a in ni.inetAddresses) {
+                if (a is Inet4Address && a.isSiteLocalAddress) out[a.hostAddress!!] = a
+            }
+        }
+        return out
+    }
+
+    private fun protectFd(fd: FileDescriptor) {
+        ParcelFileDescriptor.dup(fd).use { if (!vpn.protect(it.fd)) Log.w(TAG, "protect failed") }
+    }
+
+    private inner class Listener(private val addr: Inet4Address) {
+        private val fd: FileDescriptor = Os.socket(OsConstants.AF_INET, OsConstants.SOCK_STREAM, 0)
+        private val closed = AtomicBoolean(false)
+
+        init {
+            try {
+                protectFd(fd)
+                Os.setsockoptInt(fd, OsConstants.SOL_SOCKET, OsConstants.SO_REUSEADDR, 1)
+                Os.bind(fd, addr, port)
+                Os.listen(fd, 64)
+            } catch (e: Exception) {
+                runCatching { Os.close(fd) }
+                throw e
+            }
+            pool.submit(::acceptLoop)
+        }
+
+        private fun acceptLoop() {
+            while (!closed.get()) {
+                val peer = InetSocketAddress(0)
+                val cfd = try {
+                    Os.accept(fd, peer)
+                } catch (e: Exception) {
+                    if (closed.get()) return
+                    Log.w(TAG, "accept: ${e.message}")
+                    Thread.sleep(200)
+                    continue
+                }
+                val clientIp = (peerAddress(cfd) ?: addr)
+                pool.submit { serve(cfd, clientIp) }
+            }
+        }
+
+        private fun serve(cfd: FileDescriptor, clientIp: InetAddress) {
+            val done = AtomicBoolean(false)
+            sessions.incrementAndGet()
+            try {
+                protectFd(cfd)
+                runCatching { Os.setsockoptInt(cfd, OsConstants.IPPROTO_TCP, OsConstants.TCP_NODELAY, 1) }
+                Socks5Session(
+                    FileInputStream(cfd), FileOutputStream(cfd), user, pass,
+                    connect = ::connectOut,
+                    udpAssociate = { ip ->
+                        UdpRelay(addr, ip, { ds ->
+                            ParcelFileDescriptor.fromDatagramSocket(ds).use { pfd -> vpn.protect(pfd.fd) }
+                        }, pool)
+                    },
+                    clientIp = clientIp,
+                    pool = pool,
+                    shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
+                ).run()
+            } catch (e: Exception) {
+                Log.d(TAG, "session: ${e.message}")
+            } finally {
+                sessions.decrementAndGet()
+                if (done.compareAndSet(false, true)) runCatching { Os.close(cfd) }
+            }
+        }
+
+        fun close() {
+            if (!closed.compareAndSet(false, true)) return
+            runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) } // wakes accept()
+            runCatching { Os.close(fd) }
+        }
+    }
+
+    private fun peerAddress(fd: FileDescriptor): InetAddress? =
+        (runCatching { Os.getpeername(fd) }.getOrNull() as? InetSocketAddress)?.address
+
+    /** Outbound: an ordinary socket, so it goes through the VPN. */
+    private fun connectOut(host: String, port: Int): Socket =
+        Socket().apply {
+            tcpNoDelay = true
+            connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        }
+
+    companion object {
+        private const val TAG = "SocksServer"
+        private const val CONNECT_TIMEOUT_MS = 10_000
+        /** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK (API 35). */
+        private const val NET_CAPABILITY_LOCAL_NETWORK = 36
+        private val SKIP = listOf("tun", "rmnet", "v4-", "dummy", "ifb", "ccmni", "lo", "sit", "ip6", "p2p", "ipsec", "seth")
+    }
+}
