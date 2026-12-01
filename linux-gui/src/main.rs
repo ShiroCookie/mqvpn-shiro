@@ -2,6 +2,7 @@ mod bypass;
 mod client;
 mod config;
 mod gui;
+mod history;
 mod ifaces;
 mod routes;
 mod state;

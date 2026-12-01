@@ -2,6 +2,7 @@
 //! It mirrors [AppState] (which outlives it) and sends changes back to it.
 
 use crate::config::Settings;
+use crate::history::{self, SessionRec};
 use crate::ifaces::Iface;
 use crate::state::{rate_text, state_title, AppState, Rate};
 use crate::supervisor::State;
@@ -35,6 +36,7 @@ pub struct MainView {
     split_routes: Entity<InputState>,
     bypass: Entity<InputState>,
     show_log: bool,
+    tab: Tab,
 
     // mirror of AppState, refreshed whenever it changes
     settings: Settings,
@@ -45,7 +47,30 @@ pub struct MainView {
     active_paths: Vec<String>,
     log: VecDeque<String>,
     note: Option<String>,
+    session: Option<SessionRec>,
+    history: Vec<SessionRec>,
     _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Connection,
+    Stats,
+}
+
+/// Fixed colour per kind of line, so a line keeps its colour in every row;
+/// a second line of the same kind gets the lighter shade.
+fn line_color(lines: &[history::LineStats], i: usize) -> Hsla {
+    let kind = lines[i].kind.as_str();
+    let nth = lines[..i].iter().filter(|l| l.kind == kind).count();
+    let (base, light) = match kind {
+        "WLAN" => (0x22c55e, 0x86efac),
+        "USB-Tethering" => (0x3b82f6, 0x93c5fd),
+        "Mobilfunk" => (0xa855f7, 0xd8b4fe),
+        "LAN" => (0xf59e0b, 0xfcd34d),
+        _ => (0x14b8a6, 0x5eead4),
+    };
+    rgb(if nth == 0 { base } else { light }).into()
 }
 
 impl MainView {
@@ -89,6 +114,7 @@ impl MainView {
             split_routes,
             bypass,
             show_log: false,
+            tab: Tab::Connection,
             settings: s,
             ifaces: Vec::new(),
             rates: HashMap::new(),
@@ -97,6 +123,8 @@ impl MainView {
             active_paths: Vec::new(),
             log: VecDeque::new(),
             note: None,
+            session: None,
+            history: Vec::new(),
             _subs: subs,
         };
         v.sync(cx);
@@ -113,6 +141,8 @@ impl MainView {
         self.active_paths = a.active_paths.clone();
         self.log = a.log.clone();
         self.note = a.note.clone();
+        self.session = a.recorder.current().cloned();
+        self.history = a.history.iter().take(7).cloned().collect();
     }
 
     /// Text fields + toggles → AppState (saved).
@@ -434,6 +464,185 @@ impl MainView {
         }
         s
     }
+    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab_btn = |id: &'static str, label: &'static str, t: Tab, cur: Tab| {
+            let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
+            let b = if cur == t { b.primary() } else { b.ghost() };
+            b.on_click(cx.listener(move |v, _, _, cx| {
+                v.tab = t;
+                cx.notify();
+            }))
+        };
+        h_flex()
+            .gap_1()
+            .child(tab_btn("tab-conn", "Verbindung", Tab::Connection, self.tab))
+            .child(tab_btn("tab-stats", "Statistik", Tab::Stats, self.tab))
+    }
+
+    /// Horizontal bar: one segment per line, width = share of the bytes.
+    fn split_bar(lines: &[history::LineStats], height: f32) -> Div {
+        let total: u64 = lines.iter().map(|l| l.total()).sum();
+        let mut bar = h_flex().w_full().h(px(height)).rounded_sm().overflow_hidden();
+        if total == 0 {
+            return bar;
+        }
+        for (i, l) in lines.iter().enumerate() {
+            let f = l.total() as f32 / total as f32;
+            if f > 0.0 {
+                bar = bar.child(div().h_full().w(relative(f)).bg(line_color(lines, i)));
+            }
+        }
+        bar
+    }
+
+    fn shares_text(lines: &[history::LineStats]) -> String {
+        let total: u64 = lines.iter().map(|l| l.total()).sum();
+        if total == 0 {
+            return "keine Daten".into();
+        }
+        lines
+            .iter()
+            .filter(|l| l.total() > 0)
+            .map(|l| format!("{} {:.0} %", l.name, l.total() as f64 * 100.0 / total as f64))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+
+    fn render_session_card(&self, rec: &SessionRec, live: bool, cx: &App) -> Div {
+        let t = cx.theme();
+        let lines = rec.lines_sorted();
+        let total = rec.lines_total().max(1);
+        let title = if live {
+            format!("Aktuelle Sitzung · seit {} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.connected_secs))
+        } else {
+            format!("Letzte Sitzung · {} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.duration_secs()))
+        };
+        let kv = |k: &str, v: String| {
+            v_flex()
+                .child(div().text_xs().text_color(t.muted_foreground).child(k.to_string()))
+                .child(div().font_family("monospace").text_sm().child(v))
+        };
+        let mut card = Self::section(&title, cx)
+            .child(
+                h_flex()
+                    .gap_6()
+                    .child(kv("Empfangen", history::fmt_bytes(rec.down)))
+                    .child(kv("Gesendet", history::fmt_bytes(rec.up)))
+                    .child(kv("Spitze ↓", rate_text(rec.peak_down_bps)))
+                    .child(kv("Spitze ↑", rate_text(rec.peak_up_bps))),
+            )
+            .child(Self::split_bar(&lines, 12.));
+        if lines.is_empty() {
+            card = card.child(div().text_sm().text_color(t.muted_foreground).child("Noch keine Daten pro Leitung"));
+        }
+        for (i, l) in lines.iter().enumerate() {
+            card = card.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(div().size_3().rounded_full().bg(line_color(&lines, i)))
+                    .child(
+                        v_flex()
+                            .w(px(170.))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(l.name.clone()))
+                            .child(div().text_xs().text_color(t.muted_foreground).child(l.kind.clone())),
+                    )
+                    .child(
+                        div()
+                            .w(px(60.))
+                            .font_family("monospace")
+                            .text_sm()
+                            .child(format!("{:.0} %", l.total() as f64 * 100.0 / total as f64)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .font_family("monospace")
+                            .text_xs()
+                            .child(format!("↓ {}  ↑ {}", history::fmt_bytes(l.rx), history::fmt_bytes(l.tx))),
+                    )
+                    .child(
+                        div()
+                            .font_family("monospace")
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(format!("Spitze ↓ {}", rate_text(l.peak_down_bps))),
+                    ),
+            );
+        }
+        card
+    }
+
+    fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = v_flex().gap_3();
+        let finished: Vec<&SessionRec> = self.history.iter().collect();
+        match (&self.session, finished.first()) {
+            (Some(s), _) => col = col.child(self.render_session_card(s, true, cx)),
+            (None, Some(s)) => col = col.child(self.render_session_card(s, false, cx)),
+            (None, None) => {
+                col = col.child(
+                    Self::section("Sitzungen", cx).child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("Noch keine Sitzung aufgezeichnet – nach dem ersten Verbinden erscheinen hier Menge, Spitzenrate und Verteilung pro Leitung."),
+                    ),
+                );
+                return col;
+            }
+        }
+
+        if !finished.is_empty() {
+            let t = cx.theme();
+            let all: Vec<SessionRec> = finished.iter().map(|s| (*s).clone()).collect();
+            let down: u64 = all.iter().map(|s| s.down).sum();
+            let up: u64 = all.iter().map(|s| s.up).sum();
+            let kinds = history::by_kind(&all);
+            let kind_total: u64 = kinds.iter().map(|(_, b)| b).sum::<u64>().max(1);
+            let kinds_txt = kinds
+                .iter()
+                .map(|(k, b)| format!("{k} {:.0} %", *b as f64 * 100.0 / kind_total as f64))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let mut list = Self::section(&format!("Letzte {} Sitzungen", all.len()), cx).child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(format!("Zusammen ↓ {} · ↑ {} · {}", history::fmt_bytes(down), history::fmt_bytes(up), kinds_txt)),
+            );
+            for s in &all {
+                let lines = s.lines_sorted();
+                list = list.child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .py_1()
+                        .child(
+                            v_flex()
+                                .w(px(150.))
+                                .child(div().text_sm().child(history::fmt_when(s.start_unix)))
+                                .child(div().text_xs().text_color(t.muted_foreground).child(history::fmt_duration(s.duration_secs()))),
+                        )
+                        .child(
+                            v_flex()
+                                .w(px(150.))
+                                .child(div().font_family("monospace").text_xs().child(format!("↓ {}  ↑ {}", history::fmt_bytes(s.down), history::fmt_bytes(s.up))))
+                                .child(div().font_family("monospace").text_xs().text_color(t.muted_foreground).child(format!("Spitze ↓ {}", rate_text(s.peak_down_bps)))),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(Self::split_bar(&lines, 8.))
+                                .child(div().text_xs().text_color(t.muted_foreground).child(Self::shares_text(&lines))),
+                        ),
+                );
+            }
+            col = col.child(list);
+        }
+        col
+    }
+
 }
 
 impl Render for MainView {
@@ -474,18 +683,22 @@ impl Render for MainView {
                                 .child(n),
                         )
                     })
-                    .child(server)
-                    .child(self.render_ifaces(cx))
-                    .child(self.render_options(cx))
-                    .child(
-                        h_flex().gap_2().child(
-                            Button::new("export")
-                                .outline()
-                                .label("Konfig als Datei speichern (~/mqvpn-client.conf)")
-                                .on_click(cx.listener(|v, _, _, cx| v.export(cx))),
-                        ),
-                    )
-                    .child(self.render_log(cx)),
+                    .child(self.render_tabs(cx))
+                    .when(self.tab == Tab::Stats, |d| d.child(self.render_stats(cx)))
+                    .when(self.tab == Tab::Connection, |d| {
+                        d.child(server)
+                            .child(self.render_ifaces(cx))
+                            .child(self.render_options(cx))
+                            .child(
+                                h_flex().gap_2().child(
+                                    Button::new("export")
+                                        .outline()
+                                        .label("Konfig als Datei speichern (~/mqvpn-client.conf)")
+                                        .on_click(cx.listener(|v, _, _, cx| v.export(cx))),
+                                ),
+                            )
+                            .child(self.render_log(cx))
+                    }),
             )
     }
 }

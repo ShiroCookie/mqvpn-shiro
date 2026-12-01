@@ -29,6 +29,14 @@ Rust + GPUI (über [gpui-kit](https://crates.io/crates/gpui-kit) 0.11, das GPUI 
   mqvpns `0.0.0.0/1` + `128.0.0.0/1`. Alle 5 s wird nachgezogen (Netzwechsel),
   Hostnamen werden jede Minute neu aufgelöst, beim Trennen wird alles entfernt.
   Die mqvpn-Server-Adresse wird nie angefasst (die routet mqvpn selbst direkt).
+- **Reiter „Statistik“**: aktuelle (bzw. letzte) Sitzung mit Dauer, Menge ↓/↑,
+  Spitzenrate ↓/↑ (gleitend über 3 s, damit Pufferschübe nicht zählen) und pro
+  Leitung Menge, Anteil (Balken) und eigene Spitze; darunter die letzten 7 Sitzungen
+  mit Verteilung und Summe pro Leitungsart. Farben fest pro Art (WLAN grün,
+  USB-Tethering blau, Mobilfunk lila, LAN orange). Gespeichert in
+  `~/.config/mqvpn-gui/history.json` (50 Sitzungen); die laufende Sitzung wird alle
+  30 s zwischengesichert und nach einem Absturz beim nächsten Start übernommen.
+  Tunnelmengen = Nutzdaten (TUN), Leitungsmengen = Bytes auf dem Interface (etwas mehr).
 - **Darstellung**: System (folgt Hell/Dunkel des Desktops über xdg-desktop-portal,
   auch beim Umschalten im laufenden Betrieb), Hell oder Dunkel.
 - **Tray-Icon** (StatusNotifierItem – KDE direkt, GNOME mit der Erweiterung
@@ -90,6 +98,7 @@ Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo inst
 | Ausnahme 45.10.0.10 | Route direkt über `ca`, Rest über `mqvpn0`; Default-Route auf `cb` umgestellt → Ausnahme folgt nach ≤5 s; Trennen → Route entfernt |
 | Tray (D-Bus + StatusNotifierWatcher) | `--tray` nur Icon; Klick → Fenster; Fenster zu → läuft weiter; Menü Verbinden → Icon rot bei Fehler; Beenden → alles beendet |
 | Ohne Tray | Fenster zu → Programm beendet |
+| Statistik | 80+12 Mbit/s: Anteil 87/13 %, Spitze 87,8 Mbit/s (3 s), Leitungsspitzen 79,8/12,0; Trennen → Sitzung in der Liste; hart beendet → beim Neustart übernommen |
 | Split-Tunnel 45.10.0.0/24 | nur dieses Netz im Tunnel (85 Mbit/s), anderes Netz nicht; Route gelöscht → nach ≤10 s wieder da; Server-Neustart → Route nach Neuaufbau wieder gesetzt |
 
 `cargo test --release` (Interface-Parser, INI, Neustart-Regeln, Protokoll).

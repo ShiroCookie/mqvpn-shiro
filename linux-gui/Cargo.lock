@@ -4091,7 +4091,7 @@ dependencies = [
 
 [[package]]
 name = "mqvpn-gui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "gpui-kit",
  "ksni",
