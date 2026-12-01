@@ -113,3 +113,10 @@ Ohne PathHealth entfernt xquic den toten Pfad in 40 s nicht; Datagramme (Ping, D
 Spiele, Anrufe), die auf ihm festhängen, gehen verloren. Offen (schon vorher so): nachdem
 ein Pfad wegfällt, liegt der Ping unter Volllast bei ~290 ms statt ~92 ms wie bei einer
 reinen 5G-Verbindung – Ursache noch nicht gefunden.
+
+Nachtrag exp13: Im Feld wurde das **5G** geparkt (dick, aber stark schwankende Laufzeit neben
+dünnem WLAN mit niedriger Laufzeit) → Rate brach auf WLAN-Niveau ein. Nachgestellt mit
+`RATE_A=15mbit DELAY_A=4 RATE_B=60mbit DELAY_B=22 JITTER_B=120`: vorher 5G zweimal geparkt,
+31,6 Mbit/s; jetzt gilt die RTT-Regel unter Last nur für eine Leitung, die weniger als die
+Hälfte der besten anderen liefert → kein Parken, 54–62 Mbit/s (ohne PathHealth 56–57).
+Die WLAN-Szenarien oben parken weiterhin wie vorher. `setup.sh`: `QLAT_B` = tbf-Latenz von Pfad B.
