@@ -9,6 +9,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
@@ -30,6 +31,10 @@ import java.net.SocketAddress
 object PathBinder {
 
     private const val TAG = "PathBinder"
+
+    /** The first IPv4 address, else the first address (IPv6-only server). */
+    fun preferIpv4(addrs: List<InetAddress>): InetAddress =
+        addrs.firstOrNull { it is Inet4Address } ?: addrs.first()
 
     /**
      * Create a UDP socket bound to [network], returning a detached raw fd.
@@ -92,11 +97,16 @@ object PathBinder {
         // AF selection: resolve remoteHost on the target network.
         // On IPv6-only networks with NAT64, Network.getByName() returns
         // DNS64-synthesized IPv6 addresses for IPv4-only hostnames.
-        val serverAddr = if (network != null) {
-            network.getByName(remoteHost)
+        // IPv4 whenever the server has an IPv4 address (as the native
+        // clientSetServerAddr): the peer address is shared by all paths, so a
+        // DNS64/AAAA answer on one network must not pick IPv6 here while the
+        // peer is IPv4 (or the other way round on a later network).
+        val all = if (network != null) {
+            network.getAllByName(remoteHost)
         } else {
-            InetAddress.getByName(remoteHost)
+            InetAddress.getAllByName(remoteHost)
         }
+        val serverAddr = preferIpv4(all.toList())
         val useIpv6 = serverAddr is Inet6Address
 
         // Step 1: Create unbound socket
