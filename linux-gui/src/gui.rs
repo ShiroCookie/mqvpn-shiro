@@ -1,4 +1,4 @@
-//! The window: server settings, interface list with live rates, connect.
+//! The window: three tabs (Übersicht, Statistik, Einstellungen).
 //! It mirrors [AppState] (which outlives it) and sends changes back to it.
 
 use crate::config::Settings;
@@ -7,7 +7,6 @@ use crate::ifaces::Iface;
 use crate::state::{rate_text, state_title, AppState, Rate};
 use crate::supervisor::State;
 use gpui_kit::component::button::*;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::switch::Switch;
@@ -23,6 +22,34 @@ pub fn apply_theme(mode: &str, window: Option<&mut Window>, cx: &mut App) {
         "light" => Theme::change(ThemeMode::Light, window, cx),
         _ => Theme::sync_system_appearance(window, cx),
     }
+    brand(cx);
+}
+
+/// Indigo instead of the default black/white for buttons, switches and focus.
+fn brand(cx: &mut App) {
+    let t = Theme::global_mut(cx);
+    let dark = t.is_dark();
+    let base: Hsla = rgb(if dark { 0x818cf8 } else { 0x6366f1 }).into();
+    let hover: Hsla = rgb(if dark { 0x6366f1 } else { 0x4f46e5 }).into();
+    let fg: Hsla = rgb(0xffffff).into();
+    let switch_off = t.muted_foreground.opacity(0.35);
+    macro_rules! set {
+        ($($f:ident = $v:expr),+ $(,)?) => {
+            $( t.colors.$f = $v; t.tokens.$f = $v.into(); )+
+        };
+    }
+    set!(
+        primary = base,
+        primary_hover = hover,
+        primary_active = hover,
+        primary_foreground = fg,
+        button_primary = base,
+        button_primary_hover = hover,
+        button_primary_active = hover,
+        button_primary_foreground = fg,
+        ring = base,
+        switch = switch_off,
+    );
 }
 
 pub struct MainView {
@@ -49,13 +76,15 @@ pub struct MainView {
     note: Option<String>,
     session: Option<SessionRec>,
     history: Vec<SessionRec>,
+    rate_hist: Vec<(u64, u64)>,
     _subs: Vec<Subscription>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
-    Connection,
+    Overview,
     Stats,
+    Settings,
 }
 
 /// Fixed colour per kind of line, so a line keeps its colour in every row;
@@ -63,6 +92,10 @@ enum Tab {
 fn line_color(lines: &[history::LineStats], i: usize) -> Hsla {
     let kind = lines[i].kind.as_str();
     let nth = lines[..i].iter().filter(|l| l.kind == kind).count();
+    kind_color(kind, nth)
+}
+
+fn kind_color(kind: &str, nth: usize) -> Hsla {
     let (base, light) = match kind {
         "WLAN" => (0x22c55e, 0x86efac),
         "USB-Tethering" => (0x3b82f6, 0x93c5fd),
@@ -97,7 +130,7 @@ impl MainView {
             // desktop switched light/dark
             cx.observe_window_appearance(window, |v, window, cx| {
                 if v.settings.theme == "system" {
-                    Theme::sync_system_appearance(Some(window), cx);
+                    apply_theme("system", Some(window), cx);
                 }
             }),
         ];
@@ -114,7 +147,7 @@ impl MainView {
             split_routes,
             bypass,
             show_log: false,
-            tab: Tab::Connection,
+            tab: Tab::Overview,
             settings: s,
             ifaces: Vec::new(),
             rates: HashMap::new(),
@@ -125,6 +158,7 @@ impl MainView {
             note: None,
             session: None,
             history: Vec::new(),
+            rate_hist: Vec::new(),
             _subs: subs,
         };
         v.sync(cx);
@@ -143,6 +177,7 @@ impl MainView {
         self.note = a.note.clone();
         self.session = a.recorder.current().cloned();
         self.history = a.history.iter().take(7).cloned().collect();
+        self.rate_hist = a.rate_hist.iter().copied().collect();
     }
 
     /// Text fields + toggles → AppState (saved).
@@ -181,6 +216,8 @@ impl MainView {
         self.app.update(cx, |a, cx| a.export(cx));
     }
 
+    // ---------- small building blocks ----------
+
     fn status_color(&self, cx: &App) -> Hsla {
         let t = cx.theme();
         match self.state {
@@ -191,126 +228,807 @@ impl MainView {
         }
     }
 
-    fn field(label: &str, input: &Entity<InputState>, cx: &App) -> Div {
-        v_flex()
-            .gap_1()
-            .flex_1()
-            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label.to_string()))
-            .child(Input::new(input))
+    fn status_icon(&self) -> &'static str {
+        match self.state {
+            State::Connected => "icons/shield-check.svg",
+            State::Connecting | State::Reconnecting | State::Waiting => "icons/shield-ellipsis.svg",
+            State::Error => "icons/shield-alert.svg",
+            State::Stopped => "icons/shield.svg",
+        }
     }
 
-    fn section(title: &str, cx: &App) -> Div {
+    fn kind_icon(kind: &str) -> &'static str {
+        match kind {
+            "WLAN" => "icons/wifi.svg",
+            "LAN" => "icons/cable.svg",
+            "USB-Tethering" => "icons/usb.svg",
+            "Mobilfunk" => "icons/smartphone.svg",
+            _ => "icons/network.svg",
+        }
+    }
+
+    fn icon(path: &'static str, size: f32, color: Hsla) -> Svg {
+        svg().path(path).flex_none().size(px(size)).text_color(color)
+    }
+
+    /// Card background: a soft tint over the window background.
+    fn card(cx: &App) -> Div {
+        let t = cx.theme();
         v_flex()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
+            .gap_4()
+            .p_5()
+            .rounded_xl()
             .border_1()
-            .border_color(cx.theme().border)
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+            .border_color(t.border.opacity(0.7))
+            .bg(if t.is_dark() { t.muted.opacity(0.35) } else { t.background })
+            .shadow_sm()
     }
 
-    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let running = !matches!(self.state, State::Stopped);
-        let tun = self.rates.get(&self.settings.tun_name).filter(|_| self.state == State::Connected);
-        let rates = tun
-            .map(|r| format!("↓ {}   ↑ {}", rate_text(r.down_bps), rate_text(r.up_bps)))
-            .unwrap_or_default();
-        let title = state_title(self.state);
+    fn card_title(icon: &'static str, title: &str, sub: &str, cx: &App) -> Div {
+        let t = cx.theme();
         h_flex()
             .gap_3()
             .items_center()
-            .child(div().size_3().rounded_full().bg(self.status_color(cx)))
+            .child(
+                div()
+                    .size(px(34.))
+                    .flex_none()
+                    .rounded_lg()
+                    .bg(t.primary.opacity(0.08))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Self::icon(icon, 18., t.foreground.opacity(0.8))),
+            )
+            .child(
+                v_flex()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title.to_string()))
+                    .when(!sub.is_empty(), |d| d.child(div().text_xs().text_color(t.muted_foreground).child(sub.to_string()))),
+            )
+    }
+
+    fn pill(text: &str, color: Hsla) -> Div {
+        div()
+            .flex_none()
+            .px_2()
+            .py_0p5()
+            .rounded_full()
+            .bg(color.opacity(0.14))
+            .text_color(color)
+            .text_xs()
+            .font_weight(FontWeight::MEDIUM)
+            .child(text.to_string())
+    }
+
+    fn field(label: &str, input: &Entity<InputState>, cx: &App) -> Div {
+        v_flex()
+            .gap_1p5()
+            .flex_1()
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(cx.theme().foreground.opacity(0.85)).child(label.to_string()))
+            .child(Input::new(input))
+    }
+
+    /// A row with a switch on the right and a short explanation under the title.
+    fn toggle_row(title: &str, desc: &str, switch: Switch, cx: &App) -> Div {
+        h_flex()
+            .gap_4()
+            .items_center()
             .child(
                 v_flex()
                     .flex_1()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .when(!self.status_msg.is_empty() && self.status_msg != title, |d| {
-                        d.child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.status_msg.clone()))
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title.to_string()))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).whitespace_normal().child(desc.to_string())),
+            )
+            .child(switch)
+    }
+
+    /// One option of a segmented control (tabs, scheduler, theme).
+    fn seg(id: &'static str, icon: Option<&'static str>, label: &str, active: bool, cx: &App) -> Stateful<Div> {
+        let t = cx.theme();
+        let fg = if active { t.foreground } else { t.muted_foreground };
+        h_flex()
+            .id(id)
+            .gap_1p5()
+            .items_center()
+            .justify_center()
+            .px_3()
+            .py_1()
+            .rounded_md()
+            .text_sm()
+            .cursor_pointer()
+            .text_color(fg)
+            .when(active, |d| d.bg(t.background).shadow_sm().font_weight(FontWeight::MEDIUM))
+            .when(!active, |d| d.hover(|s| s.text_color(t.foreground)))
+            .when_some(icon, |d, i| d.child(Self::icon(i, 15., fg)))
+            .child(label.to_string())
+    }
+
+    fn seg_bar(cx: &App) -> Div {
+        h_flex().gap_1().p_1().rounded_lg().bg(cx.theme().muted)
+    }
+
+    fn line_share(&self, name: &str) -> Option<f32> {
+        let total: u64 = self
+            .active_paths
+            .iter()
+            .filter_map(|p| self.rates.get(p))
+            .map(|r| r.down_bps + r.up_bps)
+            .sum();
+        if total < 50_000 || !self.active_paths.iter().any(|p| p == name) {
+            return None;
+        }
+        let r = self.rates.get(name)?;
+        Some((r.down_bps + r.up_bps) as f32 / total as f32)
+    }
+
+    fn welcome(&self) -> bool {
+        self.settings.server.trim().is_empty() || self.settings.key.trim().is_empty()
+    }
+
+    // ---------- header ----------
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let tab = |id: &'static str, icon: &'static str, label: &str, tb: Tab, cur: Tab| {
+            Self::seg(id, Some(icon), label, cur == tb, cx).on_click(cx.listener(move |v, _, _, cx| {
+                v.tab = tb;
+                cx.notify();
+            }))
+        };
+        h_flex()
+            .justify_between()
+            .items_center()
+            .child(
+                h_flex()
+                    .gap_2p5()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .rounded_lg()
+                            .bg(rgb(0x6366f1))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Self::icon("icons/shield-check.svg", 19., rgb(0xffffff).into())),
+                    )
+                    .child(
+                        v_flex()
+                            .child(div().font_weight(FontWeight::BOLD).child("mqvpn"))
+                            .child(div().text_xs().text_color(t.muted_foreground).child("Leitungen bündeln")),
+                    ),
+            )
+            .child(
+                Self::seg_bar(cx)
+                    .child(tab("tab-ov", "icons/layout-dashboard.svg", "Übersicht", Tab::Overview, self.tab))
+                    .child(tab("tab-st", "icons/chart-column.svg", "Statistik", Tab::Stats, self.tab))
+                    .child(tab("tab-se", "icons/settings.svg", "Einstellungen", Tab::Settings, self.tab)),
+            )
+    }
+
+    // ---------- Übersicht ----------
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        Self::card(cx)
+            .items_center()
+            .py_8()
+            .child(
+                div()
+                    .size(px(64.))
+                    .rounded_full()
+                    .bg(rgb(0x6366f1).opacity(0.12))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Self::icon("icons/rocket.svg", 30., rgb(0x6366f1).into())),
+            )
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Willkommen bei mqvpn"))
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_sm()
+                    .text_center()
+                    .text_color(t.muted_foreground)
+                    .whitespace_normal()
+                    .child("mqvpn bündelt WLAN, LAN, USB-Tethering und Mobilfunk zu einem Tunnel. Trag zuerst Server und Schlüssel ein – danach reicht ein Klick auf „Verbinden“."),
+            )
+            .child(
+                Button::new("to-settings")
+                    .primary()
+                    .with_size(gpui_kit::component::Size::Large)
+                    .label("Server einrichten")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.tab = Tab::Settings;
+                        cx.notify();
+                    })),
+            )
+    }
+
+    fn big_rate(label: &str, bps: u64, color: Hsla, cx: &App) -> Div {
+        let txt = rate_text(bps);
+        let (num, unit) = txt.rsplit_once(' ').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((txt.clone(), String::new()));
+        v_flex()
+            .w(px(150.))
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .items_center()
+                    .child(div().size_2().rounded_full().bg(color))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label.to_string())),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_baseline()
+                    .child(div().text_3xl().font_weight(FontWeight::SEMIBOLD).child(num))
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(unit)),
+            )
+    }
+
+    /// Bars of the last 60 s: download at the bottom, upload stacked on top.
+    fn sparkline(&self, down: Hsla, up: Hsla, cx: &App) -> Div {
+        let t = cx.theme();
+        let max = self.rate_hist.iter().map(|(d, u)| d + u).max().unwrap_or(0).max(1);
+        let mut row = h_flex().flex_1().h(px(72.)).items_end().gap(px(2.));
+        for _ in self.rate_hist.len()..60 {
+            row = row.child(div().flex_1().h(px(2.)).rounded_sm().bg(t.border.opacity(0.6)));
+        }
+        for &(d, u) in &self.rate_hist {
+            let sum = d + u;
+            let h = (sum as f32 / max as f32).max(0.03);
+            let uf = if sum == 0 { 0.0 } else { u as f32 / sum as f32 };
+            row = row.child(
+                v_flex()
+                    .flex_1()
+                    .h(relative(h))
+                    .rounded_sm()
+                    .overflow_hidden()
+                    .child(div().w_full().h(relative(uf)).bg(up))
+                    .child(div().w_full().flex_1().bg(down)),
+            );
+        }
+        row
+    }
+
+    fn render_hero(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let col = self.status_color(cx);
+        let running = !matches!(self.state, State::Stopped);
+        let connected = self.state == State::Connected;
+        let title = state_title(self.state);
+        let ready = self.ifaces.iter().filter(|i| i.usable && self.settings.wants(&i.name, i.physical)).count();
+        let sub = match (&self.session, self.state) {
+            (Some(s), State::Connected) => format!(
+                "Seit {} · {} · {} {} gebündelt",
+                history::fmt_when(s.start_unix),
+                history::fmt_duration(s.connected_secs),
+                self.active_paths.len(),
+                if self.active_paths.len() == 1 { "Leitung" } else { "Leitungen" }
+            ),
+            _ if !self.status_msg.is_empty() && self.status_msg != title => self.status_msg.clone(),
+            (_, State::Stopped) => format!("Nicht verbunden · {ready} {} bereit", if ready == 1 { "Leitung" } else { "Leitungen" }),
+            _ => "Einen Moment …".into(),
+        };
+        let tun = self.rates.get(&self.settings.tun_name).filter(|_| connected);
+        let (down_c, up_c): (Hsla, Hsla) = (rgb(0x6366f1).into(), rgb(0x38bdf8).into());
+
+        Self::card(cx)
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(60.))
+                            .flex_none()
+                            .rounded_full()
+                            .bg(col.opacity(0.14))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Self::icon(self.status_icon(), 30., col)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_0p5()
+                            .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(title))
+                            .child(div().text_sm().text_color(t.muted_foreground).whitespace_normal().child(sub)),
+                    )
+                    .when(!running, |d| {
+                        d.child(
+                            Button::new("connect")
+                                .primary()
+                                .with_size(gpui_kit::component::Size::Large)
+                                .label("Verbinden")
+                                .on_click(cx.listener(|v, _, _, cx| v.connect(cx))),
+                        )
+                    })
+                    .when(running, |d| {
+                        d.child(
+                            Button::new("disconnect")
+                                .danger()
+                                .with_size(gpui_kit::component::Size::Large)
+                                .label("Trennen")
+                                .on_click(cx.listener(|v, _, _, cx| v.disconnect(cx))),
+                        )
                     }),
             )
-            .child(div().font_family("monospace").text_sm().child(rates))
-            .when(running, |d| {
-                d.child(Button::new("apply").outline().label("Übernehmen").on_click(cx.listener(|v, _, _, cx| v.connect(cx))))
-                    .child(Button::new("disconnect").danger().label("Trennen").on_click(cx.listener(|v, _, _, cx| v.disconnect(cx))))
-            })
-            .when(!running, |d| {
-                d.child(Button::new("connect").primary().label("Verbinden").on_click(cx.listener(|v, _, _, cx| v.connect(cx))))
+            .when(connected, |d| {
+                let (dn, upr) = tun.map(|r| (r.down_bps, r.up_bps)).unwrap_or_default();
+                d.child(div().h(px(1.)).bg(t.border.opacity(0.6)))
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .items_end()
+                            .child(Self::big_rate("Download", dn, down_c, cx))
+                            .child(Self::big_rate("Upload", upr, up_c, cx))
+                            .child(self.sparkline(down_c, up_c, cx)),
+                    )
+                    .child(div().text_xs().text_color(t.muted_foreground).child("Verlauf der letzten 60 Sekunden"))
             })
     }
 
-    fn render_ifaces(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let total_link: u64 = self
-            .ifaces
-            .iter()
-            .filter(|i| self.active_paths.contains(&i.name))
-            .filter_map(|i| self.rates.get(&i.name))
-            .map(|r| r.down_bps + r.up_bps)
-            .sum();
-        let mut list = Self::section("Interfaces", cx).child(
-            Switch::new("auto")
-                .checked(self.settings.auto_new)
-                .label("Neue Interfaces automatisch nutzen (z. B. USB-Tethering einstecken)")
-                .on_click(cx.listener(|v, on: &bool, _, cx| {
-                    v.settings.auto_new = *on;
-                    v.settings_changed(cx);
-                })),
+    fn render_lines(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let mut card = Self::card(cx).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .gap_4()
+                .child(Self::card_title("icons/route.svg", "Leitungen", "Was eingeschaltet ist, wird gebündelt", cx))
+                .child(
+                    Switch::new("auto")
+                        .checked(self.settings.auto_new)
+                        .label("Neue automatisch nutzen")
+                        .on_click(cx.listener(|v, on: &bool, _, cx| {
+                            v.settings.auto_new = *on;
+                            v.settings_changed(cx);
+                        })),
+                ),
         );
         if self.ifaces.is_empty() {
-            list = list.child(div().text_sm().text_color(cx.theme().muted_foreground).child("Keine Interfaces gefunden"));
+            card = card.child(div().text_sm().text_color(t.muted_foreground).child("Keine Netzwerk-Interfaces gefunden."));
         }
         for (n, i) in self.ifaces.iter().enumerate() {
+            let kind = i.kind.label();
+            let nth = self.ifaces[..n].iter().filter(|o| o.kind.label() == kind).count();
+            let kc = kind_color(kind, nth);
             let wanted = self.settings.wants(&i.name, i.physical);
             let active = self.active_paths.contains(&i.name);
-            let r = self.rates.get(&i.name);
-            let share = r
-                .filter(|_| active && total_link > 50_000)
-                .map(|r| format!("{:>3.0} %", (r.down_bps + r.up_bps) as f64 * 100.0 / total_link as f64))
-                .unwrap_or_default();
-            let (state_txt, state_col) = if active && i.usable {
-                ("im Tunnel", cx.theme().success)
-            } else if i.usable {
-                ("bereit", cx.theme().foreground)
+            let (st, st_col) = if active && i.usable {
+                ("im Tunnel", t.success)
+            } else if !i.usable {
+                ("offline", t.muted_foreground)
+            } else if wanted {
+                ("bereit", rgb(0x6366f1).into())
             } else {
-                ("ohne Verbindung", cx.theme().muted_foreground)
+                ("aus", t.muted_foreground)
             };
+            let r = self.rates.get(&i.name);
+            let share = self.line_share(&i.name);
             let name = i.name.clone();
             let physical = i.physical;
-            list = list.child(
+            card = card.child(
                 h_flex()
                     .gap_3()
                     .items_center()
-                    .py_1()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(t.muted.opacity(0.45))
                     .child(
-                        Checkbox::new(("iface", n))
-                            .checked(wanted)
-                            .on_click(cx.listener(move |v, on: &bool, _, cx| {
-                                v.settings.set_wanted(&name, physical, *on);
-                                v.settings_changed(cx);
-                            })),
+                        div()
+                            .size(px(40.))
+                            .flex_none()
+                            .rounded_lg()
+                            .bg(kc.opacity(if wanted { 0.16 } else { 0.07 }))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Self::icon(Self::kind_icon(kind), 20., if wanted { kc } else { t.muted_foreground })),
                     )
                     .child(
                         v_flex()
                             .w(px(190.))
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(i.name.clone()))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(i.name.clone()))
+                                    .child(Self::pill(st, st_col)),
+                            )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(format!("{} · {}", i.kind.label(), i.addrs.first().cloned().unwrap_or_else(|| "keine IP".into()))),
+                                    .text_color(t.muted_foreground)
+                                    .child(format!("{kind} · {}", i.addrs.first().cloned().unwrap_or_else(|| "keine IP".into()))),
                             ),
                     )
-                    .child(div().w(px(110.)).text_xs().text_color(state_col).child(state_txt))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .text_xs()
+                                    .child(
+                                        div()
+                                            .font_family("monospace")
+                                            .text_color(t.foreground.opacity(0.8))
+                                            .child(r.filter(|_| i.usable).map(|r| format!("↓ {}  ↑ {}", rate_text(r.down_bps), rate_text(r.up_bps))).unwrap_or_default()),
+                                    )
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(share.map(|f| format!("{:.0} %", f * 100.0)).unwrap_or_default()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(5.))
+                                    .rounded_full()
+                                    .bg(t.border.opacity(0.6))
+                                    .overflow_hidden()
+                                    .when_some(share, |d, f| d.child(div().h_full().w(relative(f.max(0.02))).rounded_full().bg(kc))),
+                            ),
+                    )
+                    .child(Switch::new(("line", n)).checked(wanted).on_click(cx.listener(move |v, on: &bool, _, cx| {
+                        v.settings.set_wanted(&name, physical, *on);
+                        v.settings_changed(cx);
+                    }))),
+            );
+        }
+        card
+    }
+
+    // ---------- Statistik ----------
+
+    fn tile(label: &str, value: String, cx: &App) -> Div {
+        let t = cx.theme();
+        v_flex()
+            .flex_1()
+            .gap_0p5()
+            .p_3()
+            .rounded_lg()
+            .bg(t.muted.opacity(0.45))
+            .child(div().text_xs().text_color(t.muted_foreground).child(label.to_string()))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(value))
+    }
+
+    fn render_session_card(&self, rec: &SessionRec, live: bool, cx: &App) -> Div {
+        let t = cx.theme();
+        let lines = rec.lines_sorted();
+        let total = rec.lines_total().max(1);
+        let (title, sub) = if live {
+            ("Aktuelle Sitzung", format!("seit {} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.connected_secs)))
+        } else {
+            ("Letzte Sitzung", format!("{} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.duration_secs())))
+        };
+        let mut card = Self::card(cx)
+            .child(Self::card_title("icons/gauge.svg", title, &sub, cx))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(Self::tile("Empfangen", history::fmt_bytes(rec.down), cx))
+                    .child(Self::tile("Gesendet", history::fmt_bytes(rec.up), cx))
+                    .child(Self::tile("Spitze ↓", rate_text(rec.peak_down_bps), cx))
+                    .child(Self::tile("Spitze ↑", rate_text(rec.peak_up_bps), cx)),
+            );
+        if lines.is_empty() {
+            return card.child(div().text_sm().text_color(t.muted_foreground).child("Noch keine Daten pro Leitung"));
+        }
+        card = card
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Verteilung pro Leitung"))
+            .child(Self::split_bar(&lines, 12.));
+        for (i, l) in lines.iter().enumerate() {
+            let c = line_color(&lines, i);
+            card = card.child(
+                h_flex()
+                    .gap_3()
+                    .items_center()
+                    .child(
+                        div()
+                            .size(px(30.))
+                            .flex_none()
+                            .rounded_md()
+                            .bg(c.opacity(0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Self::icon(Self::kind_icon(&l.kind), 16., c)),
+                    )
+                    .child(
+                        v_flex()
+                            .w(px(160.))
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(l.name.clone()))
+                            .child(div().text_xs().text_color(t.muted_foreground).child(l.kind.clone())),
+                    )
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{:.0} %", l.total() as f64 * 100.0 / total as f64)),
+                    )
                     .child(
                         div()
                             .flex_1()
                             .font_family("monospace")
                             .text_xs()
-                            .child(r.map(|r| format!("↓ {}  ↑ {}", rate_text(r.down_bps), rate_text(r.up_bps))).unwrap_or_default()),
+                            .child(format!("↓ {}  ↑ {}", history::fmt_bytes(l.rx), history::fmt_bytes(l.tx))),
                     )
-                    .child(div().w(px(48.)).font_family("monospace").text_xs().child(share)),
+                    .child(
+                        div()
+                            .font_family("monospace")
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(format!("Spitze ↓ {}", rate_text(l.peak_down_bps))),
+                    ),
             );
         }
-        list
+        card
+    }
+
+    fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = v_flex().gap_4();
+        let finished: Vec<&SessionRec> = self.history.iter().collect();
+        match (&self.session, finished.first()) {
+            (Some(s), _) => col = col.child(self.render_session_card(s, true, cx)),
+            (None, Some(s)) => col = col.child(self.render_session_card(s, false, cx)),
+            (None, None) => {
+                let t = cx.theme();
+                return col.child(
+                    Self::card(cx)
+                        .items_center()
+                        .py_8()
+                        .child(Self::icon("icons/chart-column.svg", 36., t.muted_foreground))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Noch keine Sitzung"))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_center()
+                                .text_color(t.muted_foreground)
+                                .whitespace_normal()
+                                .child("Nach dem ersten Verbinden siehst du hier Datenmenge, Spitzenrate und wie sich der Verkehr auf die Leitungen verteilt."),
+                        ),
+                );
+            }
+        }
+
+        if !finished.is_empty() {
+            let t = cx.theme();
+            let all: Vec<SessionRec> = finished.iter().map(|s| (*s).clone()).collect();
+            let down: u64 = all.iter().map(|s| s.down).sum();
+            let up: u64 = all.iter().map(|s| s.up).sum();
+            let kinds = history::by_kind(&all);
+            let kind_total: u64 = kinds.iter().map(|(_, b)| b).sum::<u64>().max(1);
+            let kinds_txt = kinds
+                .iter()
+                .map(|(k, b)| format!("{k} {:.0} %", *b as f64 * 100.0 / kind_total as f64))
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let mut list = Self::card(cx).child(Self::card_title(
+                "icons/chart-column.svg",
+                &format!("Letzte {} Sitzungen", all.len()),
+                &format!("Zusammen ↓ {} · ↑ {} · {}", history::fmt_bytes(down), history::fmt_bytes(up), kinds_txt),
+                cx,
+            ));
+            for (n, s) in all.iter().enumerate() {
+                let lines = s.lines_sorted();
+                list = list
+                    .when(n > 0, |d| d.child(div().h(px(1.)).bg(t.border.opacity(0.5))))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                v_flex()
+                                    .w(px(140.))
+                                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(history::fmt_when(s.start_unix)))
+                                    .child(div().text_xs().text_color(t.muted_foreground).child(history::fmt_duration(s.duration_secs()))),
+                            )
+                            .child(
+                                v_flex()
+                                    .w(px(150.))
+                                    .child(div().font_family("monospace").text_xs().child(format!("↓ {}  ↑ {}", history::fmt_bytes(s.down), history::fmt_bytes(s.up))))
+                                    .child(div().font_family("monospace").text_xs().text_color(t.muted_foreground).child(format!("Spitze ↓ {}", rate_text(s.peak_down_bps)))),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .gap_1()
+                                    .child(Self::split_bar(&lines, 8.))
+                                    .child(div().text_xs().text_color(t.muted_foreground).child(Self::shares_text(&lines))),
+                            ),
+                    );
+            }
+            col = col.child(list);
+        }
+        col
+    }
+
+    // ---------- Einstellungen ----------
+
+    fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let running = !matches!(self.state, State::Stopped);
+        let (hint, hint_col) = self.split_hint(cx);
+        let (bhint, bhint_col) = self.bypass_hint(cx);
+
+        let sched = |id: &'static str, label: &str, value: &'static str, cur: &str| {
+            Self::seg(id, None, label, cur == value, cx).on_click(cx.listener(move |v, _, _, cx| {
+                v.settings.scheduler = value.into();
+                v.settings_changed(cx);
+            }))
+        };
+        let theme_seg = |id: &'static str, icon: &'static str, label: &str, value: &'static str, cur: &str| {
+            Self::seg(id, Some(icon), label, cur == value, cx).on_click(cx.listener(move |v, _, window, cx| {
+                v.settings.theme = value.into();
+                apply_theme(value, Some(window), cx);
+                let s = v.settings.clone();
+                v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+            }))
+        };
+
+        let server = Self::card(cx)
+            .child(Self::card_title("icons/server.svg", "Server", "Wohin der Tunnel geht", cx))
+            .child(h_flex().gap_3().child(Self::field("Adresse (host:port)", &self.server, cx)).child(Self::field("Schlüssel", &self.key, cx)))
+            .child(h_flex().gap_3().child(Self::field("TLS-Name (optional)", &self.server_name, cx)).child(Self::field("Pin (optional)", &self.pin, cx)))
+            .child(Self::toggle_row(
+                "Zertifikat nicht prüfen",
+                "Nur zum Testen – ohne Prüfung kann sich jemand als dein Server ausgeben.",
+                Switch::new("insecure").checked(self.settings.insecure).on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.settings.insecure = *on;
+                    let s = v.settings.clone();
+                    v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+                })),
+                cx,
+            ));
+
+        let conn = Self::card(cx)
+            .child(Self::card_title("icons/gauge.svg", "Verbindung", "Wie der Verkehr auf die Leitungen verteilt wird", cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Verkehr aufteilen"))
+                            .child(div().text_xs().text_color(t.muted_foreground).child("Durchsatz nutzt alle Leitungen, Latenz bevorzugt die schnellste")),
+                    )
+                    .child(
+                        Self::seg_bar(cx)
+                            .child(sched("wlb", "Durchsatz", "wlb", &self.settings.scheduler))
+                            .child(sched("minrtt", "Niedrige Latenz", "minrtt", &self.settings.scheduler)),
+                    ),
+            )
+            .child(Self::toggle_row(
+                "TCP boost",
+                "TCP-Verbindungen über alle Leitungen bündeln – bringt meist am meisten.",
+                Switch::new("boost").checked(self.settings.tcp_boost).on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.settings.tcp_boost = *on;
+                    v.settings_changed(cx);
+                })),
+                cx,
+            ))
+            .child(Self::toggle_row(
+                "Reorder",
+                "UDP/QUIC-Pakete in der richtigen Reihenfolge ausliefern.",
+                Switch::new("reorder").checked(self.settings.reorder).on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.settings.reorder = *on;
+                    v.settings_changed(cx);
+                })),
+                cx,
+            ))
+            .child(Self::field("DNS-Server", &self.dns, cx));
+
+        let routing = Self::card(cx)
+            .child(Self::card_title("icons/network.svg", "Routing", "Was durch den Tunnel geht – und was nicht", cx))
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::field("Nur diese Netze durch den Tunnel (Split-Tunnel)", &self.split_routes, cx))
+                    .child(div().text_xs().text_color(hint_col).whitespace_normal().child(hint)),
+            )
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::field("Nie durch den Tunnel (Ausnahmen)", &self.bypass, cx))
+                    .child(div().text_xs().text_color(bhint_col).whitespace_normal().child(bhint)),
+            );
+
+        let look = Self::card(cx)
+            .child(Self::card_title("icons/monitor.svg", "Darstellung & System", "", cx))
+            .child(
+                h_flex()
+                    .gap_4()
+                    .items_center()
+                    .child(div().flex_1().text_sm().font_weight(FontWeight::MEDIUM).child("Design"))
+                    .child(
+                        Self::seg_bar(cx)
+                            .child(theme_seg("th-sys", "icons/monitor.svg", "System", "system", &self.settings.theme))
+                            .child(theme_seg("th-light", "icons/sun.svg", "Hell", "light", &self.settings.theme))
+                            .child(theme_seg("th-dark", "icons/moon.svg", "Dunkel", "dark", &self.settings.theme)),
+                    ),
+            )
+            .child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx))
+            .child(
+                h_flex().child(
+                    Button::new("export")
+                        .outline()
+                        .label("Konfig als Datei speichern (~/mqvpn-client.conf)")
+                        .on_click(cx.listener(|v, _, _, cx| v.export(cx))),
+                ),
+            );
+
+        v_flex()
+            .gap_4()
+            .when(running, |d| {
+                d.child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .px_4()
+                        .py_3()
+                        .rounded_xl()
+                        .bg(rgb(0x6366f1).opacity(0.1))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_sm()
+                                .whitespace_normal()
+                                .child("Schalter wirken sofort. Geänderte Textfelder übernimmst du hier – der Tunnel baut sich dann neu auf."),
+                        )
+                        .child(div().flex_none().child(Button::new("apply").primary().label("Übernehmen").on_click(cx.listener(|v, _, _, cx| v.connect(cx))))),
+                )
+            })
+            .child(server)
+            .child(conn)
+            .child(routing)
+            .child(look)
+            .child(self.render_log(cx))
+    }
+
+    fn render_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.show_log;
+        let mut s = Self::card(cx).child(
+            h_flex()
+                .justify_between()
+                .items_center()
+                .child(Self::card_title("icons/square-terminal.svg", "Protokoll", "Ausgabe von mqvpn – hilfreich bei Problemen", cx))
+                .child(
+                    Button::new("togglelog")
+                        .ghost()
+                        .with_size(gpui_kit::component::Size::Small)
+                        .label(if shown { "ausblenden" } else { "anzeigen" })
+                        .on_click(cx.listener(|v, _, _, cx| {
+                            v.show_log = !v.show_log;
+                            cx.notify();
+                        })),
+                ),
+        );
+        if shown {
+            let body = self.log.iter().rev().take(60).rev().cloned().collect::<Vec<_>>().join("\n");
+            s = s.child(
+                div()
+                    .id("log")
+                    .h(px(220.))
+                    .p_3()
+                    .rounded_lg()
+                    .bg(cx.theme().muted.opacity(0.5))
+                    .overflow_y_scrollbar()
+                    .font_family("monospace")
+                    .text_xs()
+                    .whitespace_normal()
+                    .child(if body.is_empty() { "(noch nichts)".to_string() } else { body }),
+            );
+        }
+        s
     }
 
     /// Live description of the split-tunnel field: what goes through, DNS, clashes.
@@ -367,118 +1085,6 @@ impl MainView {
         }
     }
 
-    fn render_options(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let (hint, hint_col) = self.split_hint(cx);
-        let (bhint, bhint_col) = self.bypass_hint(cx);
-        let sched = |id: &'static str, label: &'static str, value: &'static str, cur: &str| {
-            let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
-            let b = if cur == value { b.primary() } else { b.outline() };
-            b.on_click(cx.listener(move |v, _, _, cx| {
-                v.settings.scheduler = value.into();
-                v.settings_changed(cx);
-            }))
-        };
-        let theme_btn = |id: &'static str, label: &'static str, value: &'static str, cur: &str| {
-            let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
-            let b = if cur == value { b.primary() } else { b.outline() };
-            b.on_click(cx.listener(move |v, _, window, cx| {
-                v.settings.theme = value.into();
-                apply_theme(value, Some(window), cx);
-                let s = v.settings.clone();
-                v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
-            }))
-        };
-        Self::section("Optionen", cx)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_sm().w(px(170.)).child("Darstellung"))
-                    .child(theme_btn("th-sys", "System", "system", &self.settings.theme))
-                    .child(theme_btn("th-light", "Hell", "light", &self.settings.theme))
-                    .child(theme_btn("th-dark", "Dunkel", "dark", &self.settings.theme)),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(div().text_sm().w(px(170.)).child("Verkehr aufteilen"))
-                    .child(sched("wlb", "Durchsatz (wlb)", "wlb", &self.settings.scheduler))
-                    .child(sched("minrtt", "Niedrige Latenz (minrtt)", "minrtt", &self.settings.scheduler)),
-            )
-            .child(
-                Switch::new("boost")
-                    .checked(self.settings.tcp_boost)
-                    .label("TCP boost (TCP über alle Pfade bündeln)")
-                    .on_click(cx.listener(|v, on: &bool, _, cx| {
-                        v.settings.tcp_boost = *on;
-                        v.settings_changed(cx);
-                    })),
-            )
-            .child(
-                Switch::new("reorder")
-                    .checked(self.settings.reorder)
-                    .label("Reorder (UDP/QUIC in Reihenfolge liefern)")
-                    .on_click(cx.listener(|v, on: &bool, _, cx| {
-                        v.settings.reorder = *on;
-                        v.settings_changed(cx);
-                    })),
-            )
-            .child(h_flex().gap_3().child(Self::field("DNS", &self.dns, cx)).child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx)))
-            .child(Self::field("Nur diese Netze durch den Tunnel (Split-Tunnel)", &self.split_routes, cx))
-            .child(div().text_xs().text_color(hint_col).whitespace_normal().child(hint))
-            .child(Self::field("Nie durch den Tunnel (Ausnahmen)", &self.bypass, cx))
-            .child(div().text_xs().text_color(bhint_col).whitespace_normal().child(bhint))
-    }
-
-    fn render_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.show_log;
-        let mut s = v_flex().gap_2().p_3().rounded_lg().border_1().border_color(cx.theme().border).child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child("Protokoll"))
-                .child(
-                    Button::new("togglelog")
-                        .ghost()
-                        .with_size(gpui_kit::component::Size::Small)
-                        .label(if shown { "ausblenden" } else { "anzeigen" })
-                        .on_click(cx.listener(|v, _, _, cx| {
-                            v.show_log = !v.show_log;
-                            cx.notify();
-                        })),
-                ),
-        );
-        if shown {
-            let body = self.log.iter().rev().take(60).rev().cloned().collect::<Vec<_>>().join("\n");
-            s = s.child(
-                div()
-                    .id("log")
-                    .h(px(220.))
-                    .overflow_y_scrollbar()
-                    .font_family("monospace")
-                    .text_xs()
-                    .whitespace_normal()
-                    .child(if body.is_empty() { "(noch nichts)".to_string() } else { body }),
-            );
-        }
-        s
-    }
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab_btn = |id: &'static str, label: &'static str, t: Tab, cur: Tab| {
-            let b = Button::new(id).label(label).with_size(gpui_kit::component::Size::Small);
-            let b = if cur == t { b.primary() } else { b.ghost() };
-            b.on_click(cx.listener(move |v, _, _, cx| {
-                v.tab = t;
-                cx.notify();
-            }))
-        };
-        h_flex()
-            .gap_1()
-            .child(tab_btn("tab-conn", "Verbindung", Tab::Connection, self.tab))
-            .child(tab_btn("tab-stats", "Statistik", Tab::Stats, self.tab))
-    }
-
     /// Horizontal bar: one segment per line, width = share of the bytes.
     fn split_bar(lines: &[history::LineStats], height: f32) -> Div {
         let total: u64 = lines.iter().map(|l| l.total()).sum();
@@ -508,197 +1114,45 @@ impl MainView {
             .join(" · ")
     }
 
-    fn render_session_card(&self, rec: &SessionRec, live: bool, cx: &App) -> Div {
-        let t = cx.theme();
-        let lines = rec.lines_sorted();
-        let total = rec.lines_total().max(1);
-        let title = if live {
-            format!("Aktuelle Sitzung · seit {} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.connected_secs))
-        } else {
-            format!("Letzte Sitzung · {} · {}", history::fmt_when(rec.start_unix), history::fmt_duration(rec.duration_secs()))
-        };
-        let kv = |k: &str, v: String| {
-            v_flex()
-                .child(div().text_xs().text_color(t.muted_foreground).child(k.to_string()))
-                .child(div().font_family("monospace").text_sm().child(v))
-        };
-        let mut card = Self::section(&title, cx)
-            .child(
-                h_flex()
-                    .gap_6()
-                    .child(kv("Empfangen", history::fmt_bytes(rec.down)))
-                    .child(kv("Gesendet", history::fmt_bytes(rec.up)))
-                    .child(kv("Spitze ↓", rate_text(rec.peak_down_bps)))
-                    .child(kv("Spitze ↑", rate_text(rec.peak_up_bps))),
-            )
-            .child(Self::split_bar(&lines, 12.));
-        if lines.is_empty() {
-            card = card.child(div().text_sm().text_color(t.muted_foreground).child("Noch keine Daten pro Leitung"));
-        }
-        for (i, l) in lines.iter().enumerate() {
-            card = card.child(
-                h_flex()
-                    .gap_3()
-                    .items_center()
-                    .child(div().size_3().rounded_full().bg(line_color(&lines, i)))
-                    .child(
-                        v_flex()
-                            .w(px(170.))
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(l.name.clone()))
-                            .child(div().text_xs().text_color(t.muted_foreground).child(l.kind.clone())),
-                    )
-                    .child(
-                        div()
-                            .w(px(60.))
-                            .font_family("monospace")
-                            .text_sm()
-                            .child(format!("{:.0} %", l.total() as f64 * 100.0 / total as f64)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .font_family("monospace")
-                            .text_xs()
-                            .child(format!("↓ {}  ↑ {}", history::fmt_bytes(l.rx), history::fmt_bytes(l.tx))),
-                    )
-                    .child(
-                        div()
-                            .font_family("monospace")
-                            .text_xs()
-                            .text_color(t.muted_foreground)
-                            .child(format!("Spitze ↓ {}", rate_text(l.peak_down_bps))),
-                    ),
-            );
-        }
-        card
-    }
-
-    fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut col = v_flex().gap_3();
-        let finished: Vec<&SessionRec> = self.history.iter().collect();
-        match (&self.session, finished.first()) {
-            (Some(s), _) => col = col.child(self.render_session_card(s, true, cx)),
-            (None, Some(s)) => col = col.child(self.render_session_card(s, false, cx)),
-            (None, None) => {
-                col = col.child(
-                    Self::section("Sitzungen", cx).child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Noch keine Sitzung aufgezeichnet – nach dem ersten Verbinden erscheinen hier Menge, Spitzenrate und Verteilung pro Leitung."),
-                    ),
-                );
-                return col;
-            }
-        }
-
-        if !finished.is_empty() {
-            let t = cx.theme();
-            let all: Vec<SessionRec> = finished.iter().map(|s| (*s).clone()).collect();
-            let down: u64 = all.iter().map(|s| s.down).sum();
-            let up: u64 = all.iter().map(|s| s.up).sum();
-            let kinds = history::by_kind(&all);
-            let kind_total: u64 = kinds.iter().map(|(_, b)| b).sum::<u64>().max(1);
-            let kinds_txt = kinds
-                .iter()
-                .map(|(k, b)| format!("{k} {:.0} %", *b as f64 * 100.0 / kind_total as f64))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let mut list = Self::section(&format!("Letzte {} Sitzungen", all.len()), cx).child(
-                div()
-                    .text_xs()
-                    .text_color(t.muted_foreground)
-                    .child(format!("Zusammen ↓ {} · ↑ {} · {}", history::fmt_bytes(down), history::fmt_bytes(up), kinds_txt)),
-            );
-            for s in &all {
-                let lines = s.lines_sorted();
-                list = list.child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .py_1()
-                        .child(
-                            v_flex()
-                                .w(px(150.))
-                                .child(div().text_sm().child(history::fmt_when(s.start_unix)))
-                                .child(div().text_xs().text_color(t.muted_foreground).child(history::fmt_duration(s.duration_secs()))),
-                        )
-                        .child(
-                            v_flex()
-                                .w(px(150.))
-                                .child(div().font_family("monospace").text_xs().child(format!("↓ {}  ↑ {}", history::fmt_bytes(s.down), history::fmt_bytes(s.up))))
-                                .child(div().font_family("monospace").text_xs().text_color(t.muted_foreground).child(format!("Spitze ↓ {}", rate_text(s.peak_down_bps)))),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap_1()
-                                .child(Self::split_bar(&lines, 8.))
-                                .child(div().text_xs().text_color(t.muted_foreground).child(Self::shares_text(&lines))),
-                        ),
-                );
-            }
-            col = col.child(list);
-        }
-        col
-    }
-
 }
 
 impl Render for MainView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let insecure = self.settings.insecure;
-        let server = Self::section("Server", cx)
-            .child(h_flex().gap_3().child(Self::field("Adresse (host:port)", &self.server, cx)).child(Self::field("Schlüssel", &self.key, cx)))
-            .child(h_flex().gap_3().child(Self::field("TLS-Name (optional)", &self.server_name, cx)).child(Self::field("Pin (optional)", &self.pin, cx)))
-            .child(
-                Switch::new("insecure")
-                    .checked(insecure)
-                    .label("Zertifikat nicht prüfen (nur zum Testen)")
-                    .on_click(cx.listener(|v, on: &bool, _, cx| {
-                        v.settings.insecure = *on;
-                        let s = v.settings.clone();
-                        v.app.update(cx, |a, cx| a.set_settings(s, false, cx));
-                    })),
-            );
-
-        div()
-            .id("root")
-            .size_full()
-            .overflow_y_scrollbar()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
+        let t = cx.theme();
+        let page = if t.is_dark() { t.background } else { t.muted.opacity(0.6) };
+        let welcome = self.welcome();
+        div().size_full().bg(t.background).text_color(t.foreground).child(
+            div().id("root").size_full().overflow_y_scrollbar().bg(page).child(
                 v_flex()
-                    .p_4()
-                    .gap_3()
+                    .w_full()
+                    .max_w(px(880.))
+                    .mx_auto()
+                    .px_6()
+                    .py_5()
+                    .gap_4()
                     .child(self.render_header(cx))
                     .when_some(self.note.clone(), |d, n| {
                         d.child(
-                            div()
-                                .p_2()
-                                .rounded_md()
-                                .bg(cx.theme().muted)
+                            h_flex()
+                                .gap_2()
+                                .items_center()
+                                .px_4()
+                                .py_2p5()
+                                .rounded_xl()
+                                .bg(cx.theme().warning.opacity(0.12))
                                 .text_sm()
-                                .child(n),
+                                .child(Self::icon("icons/info.svg", 16., cx.theme().warning))
+                                .child(div().flex_1().min_w_0().whitespace_normal().child(n)),
                         )
                     })
-                    .child(self.render_tabs(cx))
+                    .when(self.tab == Tab::Overview, |d| {
+                        d.when(welcome && self.state == State::Stopped, |d| d.child(self.render_welcome(cx)))
+                            .when(!welcome || self.state != State::Stopped, |d| d.child(self.render_hero(cx)))
+                            .child(self.render_lines(cx))
+                    })
                     .when(self.tab == Tab::Stats, |d| d.child(self.render_stats(cx)))
-                    .when(self.tab == Tab::Connection, |d| {
-                        d.child(server)
-                            .child(self.render_ifaces(cx))
-                            .child(self.render_options(cx))
-                            .child(
-                                h_flex().gap_2().child(
-                                    Button::new("export")
-                                        .outline()
-                                        .label("Konfig als Datei speichern (~/mqvpn-client.conf)")
-                                        .on_click(cx.listener(|v, _, _, cx| v.export(cx))),
-                                ),
-                            )
-                            .child(self.render_log(cx))
-                    }),
-            )
+                    .when(self.tab == Tab::Settings, |d| d.child(self.render_settings(cx))),
+            ),
+        )
     }
 }

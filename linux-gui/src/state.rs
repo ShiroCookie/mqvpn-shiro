@@ -68,6 +68,8 @@ pub struct AppState {
     pub recorder: Recorder,
     /// Finished sessions, newest first.
     pub history: Vec<SessionRec>,
+    /// Tunnel rate (down, up) of the last 60 s while connected, oldest first.
+    pub rate_hist: VecDeque<(u64, u64)>,
     last_checkpoint: Instant,
     _ticker: Task<()>,
 }
@@ -95,6 +97,7 @@ impl AppState {
             last_tray: None,
             recorder: Recorder::default(),
             history: history::load(),
+            rate_hist: VecDeque::new(),
             last_checkpoint: Instant::now(),
             _ticker: ticker,
         };
@@ -179,6 +182,11 @@ impl AppState {
             State::Connected => {
                 self.recorder.begin(now);
                 let tun = self.rates.get(&self.settings.tun_name).map(Rate::sample);
+                let (d, u) = self.rates.get(&self.settings.tun_name).map(|r| (r.down_bps, r.up_bps)).unwrap_or_default();
+                if self.rate_hist.len() >= 60 {
+                    self.rate_hist.pop_front();
+                }
+                self.rate_hist.push_back((d, u));
                 let lines: Vec<(String, String, Sample)> = self
                     .active_paths
                     .iter()
@@ -190,7 +198,10 @@ impl AppState {
                     .collect();
                 self.recorder.sample(now, 1, tun, &lines);
             }
-            State::Stopped => self.finish_session(),
+            State::Stopped => {
+                self.rate_hist.clear();
+                self.finish_session()
+            }
             _ => {} // connecting / reconnecting / waiting: same session, nothing to count
         }
         if self.recorder.active() && self.last_checkpoint.elapsed() >= Duration::from_secs(30) {
