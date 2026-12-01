@@ -16,7 +16,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
-| `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client: Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
+| `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client: Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Statistik-Reiter (Sitzungen, Spitze, Verteilung pro Leitung), Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
 ## Git
 

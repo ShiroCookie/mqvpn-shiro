@@ -4,6 +4,7 @@
 
 use crate::client::SupervisorClient;
 use crate::config::{self, Settings};
+use crate::history::{self, Recorder, Sample, SessionRec};
 use crate::ifaces::{self, Iface};
 use crate::supervisor::{Event, State};
 use crate::tray::{TrayHandle, TrayInfo};
@@ -20,6 +21,15 @@ pub struct Rate {
     pub tx: u64,
     pub down_bps: u64,
     pub up_bps: u64,
+    /// Bytes in the window ending with this tick's update (0 when not updated).
+    pub d_rx: u64,
+    pub d_tx: u64,
+}
+
+impl Rate {
+    pub fn sample(&self) -> Sample {
+        Sample { d_rx: self.d_rx, d_tx: self.d_tx }
+    }
 }
 
 pub fn rate_text(bps: u64) -> String {
@@ -55,6 +65,10 @@ pub struct AppState {
     pub tray: Option<TrayHandle>,
     sup: Option<SupervisorClient>,
     last_tray: Option<TrayInfo>,
+    pub recorder: Recorder,
+    /// Finished sessions, newest first.
+    pub history: Vec<SessionRec>,
+    last_checkpoint: Instant,
     _ticker: Task<()>,
 }
 
@@ -79,8 +93,16 @@ impl AppState {
             tray,
             sup: None,
             last_tray: None,
+            recorder: Recorder::default(),
+            history: history::load(),
+            last_checkpoint: Instant::now(),
             _ticker: ticker,
         };
+        // a session the last run could not close (crash, power off)
+        if let Some(o) = history::take_ongoing() {
+            history::push(&mut a.history, o);
+            history::save(&a.history);
+        }
         a.refresh_ifaces();
         a
     }
@@ -100,9 +122,13 @@ impl AppState {
                 self.rates.remove(&n);
                 continue;
             };
-            let r = self.rates.entry(n).or_insert(Rate { at: now, rx, tx, down_bps: 0, up_bps: 0 });
+            let r = self.rates.entry(n).or_insert(Rate { at: now, rx, tx, down_bps: 0, up_bps: 0, d_rx: 0, d_tx: 0 });
             let dt = now.duration_since(r.at).as_secs_f64();
+            r.d_rx = 0;
+            r.d_tx = 0;
             if dt >= 0.5 {
+                r.d_rx = rx.saturating_sub(r.rx);
+                r.d_tx = tx.saturating_sub(r.tx);
                 r.down_bps = (rx.saturating_sub(r.rx) as f64 * 8.0 / dt) as u64;
                 r.up_bps = (tx.saturating_sub(r.tx) as f64 * 8.0 / dt) as u64;
                 r.at = now;
@@ -141,8 +167,47 @@ impl AppState {
                 };
             }
         }
+        self.record();
         self.update_tray();
         cx.notify();
+    }
+
+    /// Session statistics: sample while connected, close the session once stopped.
+    fn record(&mut self) {
+        let now = history::now_unix();
+        match self.state {
+            State::Connected => {
+                self.recorder.begin(now);
+                let tun = self.rates.get(&self.settings.tun_name).map(Rate::sample);
+                let lines: Vec<(String, String, Sample)> = self
+                    .active_paths
+                    .iter()
+                    .filter_map(|p| {
+                        let r = self.rates.get(p)?;
+                        let kind = self.ifaces.iter().find(|i| &i.name == p).map(|i| i.kind.label()).unwrap_or("Sonstiges");
+                        Some((p.clone(), kind.to_string(), r.sample()))
+                    })
+                    .collect();
+                self.recorder.sample(now, 1, tun, &lines);
+            }
+            State::Stopped => self.finish_session(),
+            _ => {} // connecting / reconnecting / waiting: same session, nothing to count
+        }
+        if self.recorder.active() && self.last_checkpoint.elapsed() >= Duration::from_secs(30) {
+            self.last_checkpoint = Instant::now();
+            history::save_ongoing(self.recorder.current());
+        }
+    }
+
+    fn finish_session(&mut self) {
+        if !self.recorder.active() {
+            return;
+        }
+        if let Some(rec) = self.recorder.end(history::now_unix()) {
+            history::push(&mut self.history, rec);
+            history::save(&self.history);
+        }
+        history::save_ongoing(None);
     }
 
     /// Tooltip/menu lines: tunnel rate and the share per interface.
@@ -259,6 +324,7 @@ impl AppState {
 
     /// Before quitting: stop mqvpn and the supervisor (routes/DNS restored).
     pub fn shutdown(&mut self) {
+        self.finish_session();
         self.sup = None; // Drop: stop + close stdin + wait
     }
 }
