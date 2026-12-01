@@ -100,6 +100,7 @@ fun SettingsScreen(
         ?: if (s.serverAddress.isBlank()) "" else ServerAddressField.format(s.serverAddress, s.serverPort)
     val keyShown by settingsVm.keyShown.collectAsStateWithLifecycle()
     var advOpen by rememberSaveable { mutableStateOf(false) }
+    var perfOpen by rememberSaveable { mutableStateOf(false) }
     var logOpen by rememberSaveable { mutableStateOf(false) }
     var btBlocked by rememberSaveable { mutableStateOf(false) }
     val parsed = ServerAddressField.parse(addr)
@@ -195,8 +196,8 @@ fun SettingsScreen(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Disclosure("Advanced", advOpen) { advOpen = !advOpen }
-            if (advOpen) MqCard(padding = PaddingValuesRows) {
+            SectionLabel("Bonding")
+            MqCard(padding = PaddingValuesRows) {
                 Column {
                     Column(Modifier.padding(vertical = 11.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("How traffic is split", color = c.text, fontSize = 13.sp)
@@ -238,6 +239,76 @@ fun SettingsScreen(
                         "Carry TCP over its own lane — " + s.hybridTcpModeEnum().name.lowercase().replaceFirstChar(Char::uppercase),
                         s.hybridEnabled, editable, last = false, onOpen = { onNavigate("hybridDetail") },
                     ) { v -> settingsVm.update { it.copy(hybridEnabled = v) } }
+                    ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
+                        // Same rule as Paths: never leave zero enabled connections.
+                        if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {
+                            btBlocked = false
+                            settingsVm.update { it.copy(bluetoothPathEnabled = v) }
+                        } else btBlocked = true
+                    }
+                    if (btBlocked) Text(LAST_PATH_CAPTION, color = c.red, fontSize = 11.sp, modifier = Modifier.padding(bottom = 8.dp))
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            SectionLabel("Hotspot proxy")
+            MqCard(padding = PaddingValuesRows) {
+                Column {
+                    ToggleRow(
+                        "SOCKS5 proxy for hotspot devices",
+                        "Tablet & co. on this phone's hotspot / USB tethering use the tunnel through this proxy. Listens only there, never on the Wi-Fi this phone joined.",
+                        s.socksEnabled, editable, last = !s.socksEnabled,
+                    ) { v -> settingsVm.update { it.copy(socksEnabled = v) } }
+                    if (s.socksEnabled) {
+                        Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            var portText by remember(s.socksPort) { mutableStateOf(s.socksPort.toString()) }
+                            OutlinedTextField(
+                                value = portText,
+                                onValueChange = { t ->
+                                    portText = t.filter { it.isDigit() }.take(5)
+                                    portText.toIntOrNull()?.let { p -> settingsVm.update { it.copy(socksPort = p) } }
+                                },
+                                label = { Text("Port") },
+                                isError = s.socksPort !in 1024..65535,
+                                singleLine = true, enabled = editable,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = s.socksUser,
+                                onValueChange = { t -> settingsVm.update { it.copy(socksUser = t) } },
+                                label = { Text("Username") },
+                                isError = s.socksUser.isBlank(),
+                                singleLine = true, enabled = editable,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = s.socksPass,
+                                onValueChange = { t -> settingsVm.update { it.copy(socksPass = t) } },
+                                label = { Text("Password") },
+                                isError = s.socksPass.length < 4,
+                                supportingText = { Text("Required (at least 4 characters). The address appears in the notification once the hotspot is on.") },
+                                singleLine = true, enabled = editable,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        ToggleRow(
+                            "Send QUIC over TCP",
+                            "Drops UDP port 443 from proxy clients: browsers and apps fall back to TCP, which takes the fast native lane. Turn off if a video call or game misbehaves.",
+                            s.socksBlockQuic, editable, last = true,
+                        ) { v -> settingsVm.update { it.copy(socksBlockQuic = v) } }
+                    }
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Disclosure("Network: DNS, bypass, packet size", advOpen) { advOpen = !advOpen }
+            if (advOpen) MqCard(padding = PaddingValuesRows) {
+                Column {
                     Column(Modifier.padding(vertical = 8.dp)) {
                         OutlinedTextField(
                             value = s.dnsServers,
@@ -294,67 +365,39 @@ fun SettingsScreen(
                             }
                         }
                     }
-                    Hairline()
+                }
+            }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Disclosure("Performance (experimental)", perfOpen) { perfOpen = !perfOpen }
+            if (perfOpen) MqCard(padding = PaddingValuesRows) {
+                Column {
+                    Text(
+                        "Fixed when the tunnel starts. Each switch is recorded with the session, so you can compare.",
+                        color = c.t2, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 8.dp),
+                    )
                     ToggleRow(
-                        "SOCKS5 proxy for hotspot devices",
-                        "Tablet & co. on this phone's hotspot / USB tethering use the tunnel through this proxy. Listens only there, never on the Wi-Fi this phone joined.",
-                        s.socksEnabled, editable, last = false,
-                    ) { v -> settingsVm.update { it.copy(socksEnabled = v) } }
-                    if (s.socksEnabled) {
-                        Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            var portText by remember(s.socksPort) { mutableStateOf(s.socksPort.toString()) }
-                            OutlinedTextField(
-                                value = portText,
-                                onValueChange = { t ->
-                                    portText = t.filter { it.isDigit() }.take(5)
-                                    portText.toIntOrNull()?.let { p -> settingsVm.update { it.copy(socksPort = p) } }
-                                },
-                                label = { Text("Port") },
-                                isError = s.socksPort !in 1024..65535,
-                                singleLine = true, enabled = editable,
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = s.socksUser,
-                                onValueChange = { t -> settingsVm.update { it.copy(socksUser = t) } },
-                                label = { Text("Username") },
-                                isError = s.socksUser.isBlank(),
-                                singleLine = true, enabled = editable,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            OutlinedTextField(
-                                value = s.socksPass,
-                                onValueChange = { t -> settingsVm.update { it.copy(socksPass = t) } },
-                                label = { Text("Password") },
-                                isError = s.socksPass.length < 4,
-                                supportingText = { Text("Required (at least 4 characters). The address appears in the notification once the hotspot is on.") },
-                                singleLine = true, enabled = editable,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                    }
-                    Hairline()
-                    ToggleRow(
-                        "Native packet path (experimental)",
-                        "Read outgoing packets in native code, without the Kotlin hop per packet",
+                        "Native packet path",
+                        "Read outgoing packets in native code, without the Kotlin hop per packet (recommended)",
                         s.nativeTunPath, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(nativeTunPath = v) } }
                     ToggleRow(
-                        "ACKs on fastest path (experimental)",
-                        "Acknowledge over the lowest-latency connection instead of the one the data came on",
-                        s.ackOnFastestPath, editable, last = false,
+                        "Native engine loop",
+                        if (s.nativeTunPath) "Run the whole engine loop in C with microsecond timers — no JNI call per round"
+                        else "Needs the native packet path",
+                        s.nativeTunPath && s.nativeEngineLoop, editable && s.nativeTunPath, last = false,
+                    ) { v -> settingsVm.update { it.copy(nativeEngineLoop = v) } }
+                    ToggleRow(
+                        "High-priority engine",
+                        "The engine thread runs at audio priority: faster wake-ups, steadier latency; may cost some battery",
+                        s.engineHighPriority, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(engineHighPriority = v) } }
+                    ToggleRow(
+                        "ACKs on fastest path",
+                        "Acknowledge over the lowest-latency connection. Was slower in tests — leave off unless comparing",
+                        s.ackOnFastestPath, editable, last = true,
                     ) { v -> settingsVm.update { it.copy(ackOnFastestPath = v) } }
-                    ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
-                        // Same rule as Paths: never leave zero enabled connections.
-                        if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {
-                            btBlocked = false
-                            settingsVm.update { it.copy(bluetoothPathEnabled = v) }
-                        } else btBlocked = true
-                    }
-                    if (btBlocked) Text(LAST_PATH_CAPTION, color = c.red, fontSize = 11.sp, modifier = Modifier.padding(bottom = 8.dp))
                 }
             }
         }

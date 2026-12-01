@@ -112,6 +112,19 @@ data class MqvpnConfig(
      */
     val ackOnFastestPath: Boolean = false,
     /**
+     * Experimental (needs [nativeTunPath]): the engine loop itself runs in C
+     * (reactor run): tick, interest and wait repeat natively with microsecond
+     * waits, so sub-millisecond pacing/ACK wakes are not rounded up to 1 ms
+     * and no JNI call or allocation happens per round. Kotlin only gets the
+     * loop back for queued calls, stats samples and bad fds.
+     */
+    val nativeEngineLoop: Boolean = false,
+    /**
+     * Experimental: run the engine thread at audio priority (-16) so it wakes
+     * faster and stays on fast cores; may cost some battery.
+     */
+    val engineHighPriority: Boolean = false,
+    /**
      * Pin of the server's public key (43 base64url characters, as in an mqvpn:// link).
      * When set, the server is accepted only if its certificate key matches; the CA
      * store and the certificate's names are not consulted. Cannot be combined with [insecure].
@@ -130,6 +143,12 @@ data class MqvpnConfig(
     val socksPort: Int = 0,
     val socksUser: String = "",
     val socksPass: String = "",
+    /**
+     * Drop proxied UDP to port 443 (QUIC / HTTP/3): browsers and apps then
+     * fall back to TCP, which takes the native stream lane instead of the
+     * per-datagram Kotlin UDP relay.
+     */
+    val socksBlockQuic: Boolean = false,
 ) : Parcelable {
 
     @Serializable

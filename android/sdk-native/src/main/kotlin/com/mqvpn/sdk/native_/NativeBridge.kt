@@ -224,6 +224,9 @@ object NativeBridge {
      * untouched (the caller closes it). The fd is borrowed: never closed here.
      * [flags] = mqvpn_path_desc_t.flags ([PATH_FLAG_BACKUP]).
      */
+    /** mqvpn_android_reactor_run: the engine loop in C until a wake, a bad fd or [budgetMs]. Engine thread. */
+    external fun reactorRun(reactor: Long, client: Long, budgetMs: Int): Int
+
     external fun reactorAddPath(reactor: Long, client: Long, fd: Int, iface: String, flags: Int): Long
 
     /**

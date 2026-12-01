@@ -33,6 +33,11 @@ class NativeReactorWaiter : Waiter {
         return if (h == 0L) 0 else NativeBridge.reactorWait(h, client, timeoutMs)
     }
 
+    override fun run(client: Long, budgetMs: Int): Int {
+        val h = handle
+        return if (h == 0L || client == 0L) -1 else NativeBridge.reactorRun(h, client, budgetMs)
+    }
+
     override fun takeBadFd(): Long {
         val h = handle
         return if (h == 0L) -1L else NativeBridge.reactorTakeBadFd(h)

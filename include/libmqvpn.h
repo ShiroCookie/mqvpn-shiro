@@ -1144,6 +1144,12 @@ MQVPN_API int mqvpn_client_get_paths(const mqvpn_client_t *client, mqvpn_path_in
 MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
                                         mqvpn_interest_t *out);
 
+/* The interest's next_timer_ms deadline in microseconds, for loops that can
+ * sleep that finely (ppoll): it differs only below 1 ms, where next_timer_ms
+ * rounds xquic's pacing / ACK wakes up to a full millisecond. 0 = due now;
+ * negative on a bad argument. */
+MQVPN_API int mqvpn_client_next_timer_us(const mqvpn_client_t *client);
+
 /* ─── Socket stream lane (hybrid TCP lane, POSIX) ───
  *
  * Relay an accepted, connected byte-stream socket (e.g. a SOCKS5 client)

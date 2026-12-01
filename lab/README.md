@@ -76,3 +76,17 @@ ip netns exec lc curl --socks5 127.0.0.1:1080 http://45.10.0.10:8080/big -o /dev
 Ergebnis 01.12.2026 (80 + 12 Mbit/s): Download 85,5, Upload 84,5, 8 parallel 85 Mbit/s;
 SHA-256 in beide Richtungen gleich; 200 kurze + 30 abgebrochene Verbindungen →
 danach `flows=0`; geschlossener Port → SOCKS-Antwort „refused“.
+
+## engine_loop_probe – Engine-Schleife Kotlin-Art vs. C (`reactor_run`)
+
+Fährt den Client wie die App mit nativem TUN-Pfad (Android-Reactor liest ein echtes
+TUN `mq0` im netns `lc`, Route 45.10.0.0/24 darüber). `LOOP=kotlin` bildet den
+`MqvpnPoller` nach (Wartezeiten in ganzen ms), `LOOP=native` ruft
+`mqvpn_android_reactor_run()` (µs-Wartezeiten per `ppoll`). Bauen wie die anderen
+Proben; `SCHED=minrtt` optional; Messung mit `/tmp/measure.sh` (Ping leer, Ping unter
+iperf-Download, Durchsatz, CPU).
+
+Ergebnis 01.12.2026, ein Pfad (80 Mbit/s, ~26 ms): Ping leer 28,2–28,6 ms
+(mdev 0,9–1,9), unter Last ~54–56 ms, Download 70,4–70,7 Mbit/s, CPU 21–25 % –
+**kein messbarer Unterschied**; der UDP-Relay des Labors schwankt selbst um ~1 ms.
+Die Probe misst nur die Timer-Genauigkeit, nicht JNI/ART-Kosten des echten Kotlin-Loops.

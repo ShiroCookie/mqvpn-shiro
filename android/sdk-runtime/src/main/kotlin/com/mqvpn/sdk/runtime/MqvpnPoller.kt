@@ -40,6 +40,8 @@ class MqvpnPoller(
     private val interestFn: () -> IntArray = { intArrayOf(0, 0, 0) },
     private val clientFn: () -> Long = { 0L },
     private val onBadFd: (Long) -> Unit = {},
+    /** > 0: run the loop natively for up to that many ms (see [Waiter.run]); <= 0: Kotlin loop. */
+    private val nativeRunMsFn: () -> Int = { 0 },
 ) : MqvpnExecutor {
 
     private val lock = Any()
@@ -79,6 +81,12 @@ class MqvpnPoller(
 
                 tickFn()
 
+                val runMs = nativeRunMsFn()
+                if (runMs > 0 && waiter.run(clientFn(), runMs) >= 0) {
+                    drainBadFds()
+                    continue
+                }
+
                 val interest = interestFn()
                 val nextMs = interest[0]
                 val isIdle = interest.getOrElse(2) { 0 } == 1
@@ -100,11 +108,7 @@ class MqvpnPoller(
                     waitErrorLogged = true
                     Log.e(TAG, "waiter.await failed; continuing")
                 }
-                while (true) {
-                    val h = waiter.takeBadFd()
-                    if (h < 0) break
-                    onBadFd(h)
-                }
+                drainBadFds()
             }
         } finally {
             // Whatever ends the loop (the finalizer, or an Error nobody
@@ -182,6 +186,14 @@ class MqvpnPoller(
         if (t != null && t !== Thread.currentThread()) {
             t.join(JOIN_TIMEOUT_MS)
             if (t.isAlive) Log.w(TAG, "engine thread still running ${JOIN_TIMEOUT_MS} ms after stop")
+        }
+    }
+
+    private fun drainBadFds() {
+        while (true) {
+            val h = waiter.takeBadFd()
+            if (h < 0) break
+            onBadFd(h)
         }
     }
 

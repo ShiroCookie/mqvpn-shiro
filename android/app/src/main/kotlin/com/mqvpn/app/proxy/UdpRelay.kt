@@ -24,6 +24,8 @@ class UdpRelay(
     protect: (DatagramSocket) -> Unit,
     pool: ExecutorService,
     private val resolve: (String) -> InetAddress = { InetAddress.getByName(it) },
+    /** Destination ports dropped silently (QUIC block: 443). */
+    private val blockedPorts: Set<Int> = emptySet(),
 ) : Closeable {
     private val toClient = DatagramSocket(InetSocketAddress(bindAddr, 0)).also(protect)
     private val toRemote = DatagramSocket()
@@ -59,6 +61,7 @@ class UdpRelay(
         inp.readUnsignedShort() // RSV
         if (inp.readUnsignedByte() != 0) return // FRAG: not supported
         val (host, port) = Socks5Session.readAddress(inp)
+        if (port in blockedPorts) return // the client falls back to TCP
         val headerLen = p.length - inp.available()
         val dst = InetSocketAddress(resolve(host), port)
         toRemote.send(DatagramPacket(p.data, p.offset + headerLen, p.length - headerLen, dst))

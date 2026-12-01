@@ -46,6 +46,8 @@ class SocksServer(
      * here (outbound socket through the VPN).
      */
     private val fastLane: ((fd: Int, ip: ByteArray, port: Int, onRejected: (Int) -> Unit) -> Unit)? = null,
+    /** Drop proxied UDP to 443 so QUIC falls back to TCP (the fast lane). */
+    private val blockQuic: Boolean = false,
 ) {
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "socks").apply { isDaemon = true } }
     private val scanner: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -160,7 +162,7 @@ class SocksServer(
                     udpAssociate = { ip ->
                         UdpRelay(addr, ip, { ds ->
                             ParcelFileDescriptor.fromDatagramSocket(ds).use { pfd -> vpn.protect(pfd.fd) }
-                        }, pool)
+                        }, pool, blockedPorts = if (blockQuic) setOf(443) else emptySet())
                     },
                     clientIp = clientIp,
                     pool = pool,

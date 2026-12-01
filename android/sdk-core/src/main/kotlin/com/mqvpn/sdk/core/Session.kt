@@ -136,6 +136,16 @@ internal class Session(
         pollerInterest(it, wait) { bridge?.onTunReadable() }
     }
 
+    /**
+     * Budget for the native engine loop (MqvpnConfig.nativeEngineLoop): up to
+     * the next stats sample, at most 100 ms; 0 = loop in Kotlin (option off,
+     * or the TUN is not read natively, which needs the Kotlin interest hook).
+     */
+    fun nativeRunMs(): Int {
+        if (!nativeTun || !config.nativeEngineLoop) return 0
+        return statsSampler.capWait(NATIVE_RUN_MAX_MS, SystemClock.elapsedRealtime())
+    }
+
     fun handleBadFd(handle: Long) {
         pathManager?.handleBadFd(handle)
     }
@@ -253,6 +263,7 @@ internal class Session(
     companion object {
         private const val TAG = "MqvpnVpnService" // same logcat tag as before the split
         private const val STATS_INTERVAL_MS = 100L
+        private const val NATIVE_RUN_MAX_MS = 100
         private const val REORDER_STATS_INTERVAL_MS = 1000L
     }
 }

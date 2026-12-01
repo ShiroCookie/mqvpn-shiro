@@ -202,7 +202,8 @@ class MyVpnService : MqvpnVpnService() {
             // TCP boost on: CONNECTs go straight into the C core's stream lane
             val lane = cfg.hybridEnabled && cfg.hybridTcpMode != MqvpnConfig.HybridTcpMode.RAW
             socks = SocksServer(this, cfg.socksPort, cfg.socksUser, cfg.socksPass,
-                fastLane = if (lane) ::attachSocksClient else null).also { it.start() }
+                fastLane = if (lane) ::attachSocksClient else null,
+                blockQuic = cfg.socksBlockQuic).also { it.start() }
             Log.i(TAG, "SOCKS5 proxy on port ${cfg.socksPort} (tethering interfaces only, native lane=$lane)")
         }
     }

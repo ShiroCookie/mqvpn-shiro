@@ -162,6 +162,8 @@ class SessionRecorder(
             if (s.reorderEnabled) add("Reorder")
             if (s.nativeTunPath) add("Native path")
             if (s.ackOnFastestPath) add("ACK fastest")
+            if (s.nativeTunPath && s.nativeEngineLoop) add("Native loop")
+            if (s.engineHighPriority) add("High priority")
         }.joinToString(" · ")
     }
 }

@@ -48,7 +48,8 @@ abstract class MqvpnVpnService : VpnService() {
             // next enqueue instead of spinning a 1 ms poll() a thousand times a second.
             interestFn = { session?.interest() ?: intArrayOf(25_000, 0, 1) },
             clientFn = { session?.clientHandle ?: 0L },
-            onBadFd = { handle -> session?.handleBadFd(handle) })
+            onBadFd = { handle -> session?.handleBadFd(handle) },
+            nativeRunMsFn = { session?.nativeRunMs() ?: 0 })
         executor.start()
         SessionStore.claim(this)
         SessionStore.service = this
@@ -109,6 +110,12 @@ abstract class MqvpnVpnService : VpnService() {
             }
             // the native TUN path also drops the loop's 1 ms floor for due timers
             executor.minWaitMs = if (config.nativeTunPath) 0 else 1
+            // this block runs on the engine thread: the priority applies to it
+            runCatching {
+                android.os.Process.setThreadPriority(
+                    if (config.engineHighPriority) android.os.Process.THREAD_PRIORITY_AUDIO
+                    else android.os.Process.THREAD_PRIORITY_DEFAULT)
+            }
             val s = Session(this, executor, scope, config)
             session = s
             if (!s.open(waiter.reactorHandle)) session = null

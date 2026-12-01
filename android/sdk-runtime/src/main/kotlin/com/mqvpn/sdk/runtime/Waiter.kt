@@ -28,6 +28,13 @@ interface Waiter {
      */
     fun takeBadFd(): Long
 
+    /**
+     * Native engine loop: tick/interest/wait in C until a wake, a bad fd or
+     * [budgetMs]. Returns rounds run, or -1 when unsupported/failed (the
+     * caller falls back to [await]).
+     */
+    fun run(client: Long, budgetMs: Int): Int = -1
+
     /** Interrupt an [await] in progress (or the next one). Any thread. */
     fun wake()
 
