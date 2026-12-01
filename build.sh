@@ -97,6 +97,8 @@ XQUIC_DIR="$SCRIPT_DIR/third_party/xquic"
 XQUIC_BUILD="$XQUIC_DIR/build"
 
 echo "=== Building xquic ==="
+# private fork: local xquic patches (patches/xquic), idempotent
+"$SCRIPT_DIR/scripts/apply_xquic_patches.sh" >/dev/null
 mkdir -p "$XQUIC_BUILD"
 # The xquic feature flags, shared with CI.
 XQUIC_FLAGS=$(cat "$SCRIPT_DIR/scripts/xquic-cmake-flags")

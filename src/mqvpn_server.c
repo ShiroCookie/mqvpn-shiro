@@ -71,6 +71,7 @@ struct svr_conn_s {
     mqvpn_server_t *server;
     xqc_h3_conn_t *h3_conn;
     xqc_cid_t cid;
+    uint32_t backlog_cap; /* adaptive stream backlog (mqvpn_backlog_tune) */
     struct sockaddr_storage peer_addr;
     socklen_t peer_addrlen;
 
@@ -166,6 +167,7 @@ struct mqvpn_server_s {
 
     /* xquic engine */
     xqc_engine_t *engine;
+    uint64_t backlog_next_us; /* next adaptive stream backlog round */
     /* holds a share of the process's xquic clock (mqvpn_xqc_clock_acquire) */
     int xqc_clock_held;
 
@@ -2869,6 +2871,19 @@ mqvpn_server_tick(mqvpn_server_t *s)
         for (int i = 1; i <= MQVPN_ADDR_POOL_MAX; i++) {
             svr_conn_t *conn = s->sessions[i];
             if (conn && conn->reorder_rx) mqvpn_reorder_rx_tick(conn->reorder_rx, t);
+        }
+    }
+
+    /* Adaptive stream backlog (config adaptive_backlog): every 200 ms per
+     * session, the unsent-stream cap follows that client's path rate. */
+    if (s->config.adaptive_backlog && s->engine && s->n_sessions > 0) {
+        uint64_t t = now_us();
+        if (t >= s->backlog_next_us) {
+            s->backlog_next_us = t + MQVPN_BACKLOG_PERIOD_US;
+            for (int i = 1; i <= MQVPN_ADDR_POOL_MAX; i++) {
+                svr_conn_t *conn = s->sessions[i];
+                if (conn) conn->backlog_cap = mqvpn_backlog_tune(s->engine, &conn->cid, conn->backlog_cap);
+            }
         }
     }
 

@@ -181,6 +181,7 @@ new_client(const mbt_config_t *cfg)
     mqvpn_config_set_scheduler(mc, cfg->backup_fec ? MQVPN_SCHED_BACKUP_FEC
                                                    : MQVPN_SCHED_WLB);
     mqvpn_config_set_reconnect(mc, cfg->reconnect, 1);
+    mqvpn_config_set_adaptive_backlog(mc, 0); /* fake engine: no xquic stats to read */
 
     mqvpn_client_callbacks_t cbs = MQVPN_CLIENT_CALLBACKS_INIT;
     cbs.tun_output = on_tun_output;

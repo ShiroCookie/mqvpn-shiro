@@ -100,6 +100,12 @@ for ABI in $ABIS; do
 
     # ── 2. xquic ──
     XQC_BUILD="${BUILD_DIR}/xquic"
+    # private fork: local xquic patches (patches/xquic); a fresh one needs a rebuild
+    if [[ "$("${PROJECT_ROOT}/scripts/apply_xquic_patches.sh")" == changed ]] \
+       || { [[ -f "${XQC_BUILD}/libxquic-static.a" ]] && ls "${PROJECT_ROOT}"/patches/xquic/*.patch >/dev/null 2>&1 \
+            && ! grep -q xqc_conn_set_max_stream_unsent_packets "${XQC_BUILD}/libxquic-static.a"; }; then
+        rm -rf "$XQC_BUILD"
+    fi
     # Wipe cached build that lacks FEC flags (older checkouts of this script).
     if [[ -f "${XQC_BUILD}/CMakeCache.txt" ]] \
        && { ! grep -q "^XQC_ENABLE_FEC:BOOL=ON" "${XQC_BUILD}/CMakeCache.txt" \

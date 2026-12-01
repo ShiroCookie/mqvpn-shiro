@@ -36,6 +36,7 @@ typedef struct mqvpn_server_cfg_s {
     int control_port;          /* TCP port for JSON control API (0 = disabled) */
     uint64_t init_max_path_id; /* draft-21 §4.6 TP cap, 0=use xquic default 8 */
     int bbr2_fast_convergence; /* [Multipath] Bbr2FastConvergence; default 1 */
+    int adaptive_backlog;      /* [Multipath] AdaptiveBacklog; default 1 */
     int bbr2_rttvar_compensation; /* [Multipath] Bbr2RttvarCompensation; default 1 */
     int tun_mtu;                  /* 0=auto (1382 at startup), >0=override (floor 1280) */
     int path_mtu;                 /* 0=default packet size, >0=underlay MTU */

@@ -7,6 +7,7 @@
  */
 
 #include "mqvpn_conn_settings.h"
+#include <stdlib.h>
 
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
@@ -186,6 +187,7 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
      * path is marked app-limited, and have not been re-measured since. */
     out->max_stream_unsent_packets = MQVPN_STREAM_UNSENT_PACKETS;
 
+
     /* The same for DATAGRAMs (#447): without a cap one inner UDP flow
      * faster than the paths fills xquic's send queue, and every other packet
      * in the tunnel waits ~2.5 s behind it. At the cap xquic refuses the
@@ -319,3 +321,35 @@ mqvpn_tx_batch_register(int udp_gso, xqc_send_mmsg_ex_pt cb,
 }
 
 #endif /* __linux__ */
+
+/* Adaptive stream backlog. The fixed 1024-packet cap above is ~1.4 MB: at
+ * phone-link speeds (50-100 Mbit/s) that is 110-220 ms of queue in front of
+ * every DATAGRAM (a call's audio/video, DNS, games) whenever TCP boost
+ * carries a download. Measured (lab, 40+50 Mbit/s, 1.5 Mbit/s call next to
+ * a 4-stream download): call downlink p50 161 ms / 58 % late with 1024,
+ * 63 ms / 0 % late with 256, same download rate; but a fixed 256 lost a third
+ * of the throughput on a 300+200 Mbit/s pair. So the cap follows the rate:
+ * MQVPN_BACKLOG_TARGET_MS of the summed estimated bandwidth of the live
+ * paths, in packets of ~1200 bytes. Needs xquic's
+ * xqc_conn_set_max_stream_unsent_packets (patches/xquic/0001). */
+uint32_t
+mqvpn_backlog_tune(xqc_engine_t *engine, const xqc_cid_t *cid, uint32_t last)
+{
+    if (!engine || !cid) return last;
+    xqc_conn_stats_t st = xqc_conn_get_stats(engine, cid);
+    uint64_t bw = 0; /* bytes/s */
+    for (uint32_t i = 0; st.paths_info && i < st.paths_info_count; i++) {
+        const xqc_path_metrics_t *pm = &st.paths_info[i];
+        if (pm->path_state != MQVPN_XQC_PATH_STATE_ACTIVE) continue;
+        bw += pm->path_est_bw ? pm->path_est_bw : pm->path_pacing_rate;
+    }
+    free(st.paths_info);
+    uint64_t pkts = bw * MQVPN_BACKLOG_TARGET_MS / 1000 / 1200;
+    if (pkts < MQVPN_BACKLOG_MIN) pkts = MQVPN_BACKLOG_MIN;
+    if (pkts > MQVPN_STREAM_UNSENT_PACKETS) pkts = MQVPN_STREAM_UNSENT_PACKETS;
+    uint32_t cap = (uint32_t)pkts;
+    /* hysteresis: ignore changes under 1/8 */
+    if (last && cap + last / 8 > last && cap < last + last / 8) return last;
+    if (xqc_conn_set_max_stream_unsent_packets(engine, cid, cap) != XQC_OK) return last;
+    return cap;
+}

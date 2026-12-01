@@ -120,3 +120,27 @@ dünnem WLAN mit niedriger Laufzeit) → Rate brach auf WLAN-Niveau ein. Nachges
 31,6 Mbit/s; jetzt gilt die RTT-Regel unter Last nur für eine Leitung, die weniger als die
 Hälfte der besten anderen liefert → kein Parken, 54–62 Mbit/s (ohne PathHealth 56–57).
 Die WLAN-Szenarien oben parken weiterhin wie vorher. `setup.sh`: `QLAT_B` = tbf-Latenz von Pfad B.
+
+## Videocall-Test (`callsim.py`, `MEASURE=call`)
+
+`flaky_test.sh` mit `MEASURE=call`: 1,5 Mbit/s UDP in beide Richtungen (`callsim.py`,
+Reflektor in `li`, gleiche Uhr → Einweg-Verzögerung), optional `LOAD=1` = 4-Stream-Download
+nebenher. Ausgabe je Richtung: Verlust, „zu spät“ (> Minimum + 150 ms, vom Jitter-Puffer
+verworfen), Verzögerung p50/p95/p99, Jitter, umsortiert. Duplikate (Redundant) zählen einmal.
+
+Ergebnisse 01./02.12.2026 (WLAN 40 Mbit 8 ms, 5G 50 Mbit 18 ms):
+
+- Ohne Last: Low latency (minrtt) bzw. wlb_udp_pin ~10 ms / Jitter 0,7 ms, Throughput (wlb)
+  15–20 ms / Jitter 6 ms (verteilt die Pakete auf beide Leitungen).
+- Zickiges WLAN: minrtt + PathHealth am besten (Verlust 0,6 % / 0,02 %), wlb 5–10 %,
+  wlb_udp_pin am schlechtesten (hängt am schlechten WLAN, 12–16 % zu spät).
+- Download-Durchsatz minrtt = wlb (83,6 / 83,8 Mbit/s), zickig minrtt sogar besser (58,7 vs 50).
+- **Mit Download nebenher: Call-Download in allen Modi kaputt** – p50 ~160 ms, 55–60 % zu spät
+  (zickig 250 ms, 90 %). Ursache: fester Stream-Rückstau von 1024 Paketen (~1,4 MB) im Sender
+  (`max_stream_unsent_packets`), vor dem jedes Datagramm wartet. Fix **AdaptiveBacklog**
+  (Rückstau = 30 ms der aktuellen Rate, 128–1024 Pakete, alle 200 ms; xquic-Patch
+  `patches/xquic/0001`): p50 69 ms, 0 % zu spät, Durchsatz unverändert (83,8 bei 92 Mbit,
+  408 vs 415 bei 500 Mbit). Ping unter Last 149 → 55 ms; nach Pfadverlust 290 → 88 ms.
+  Den Download-Teil macht der **Server** – braucht den Server aus diesem Repo.
+- Rest: ~5–7 % Call-Verlust im Download, solange ein Download die Leitung voll auslastet
+  (Engpass-Warteschlange); möglicher nächster Schritt: Datagramme bevorzugen.

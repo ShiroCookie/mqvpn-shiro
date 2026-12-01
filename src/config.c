@@ -585,6 +585,7 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_BOOL(SEC_INTERFACE, "PMTUD", "pmtud", pmtud),
     CFG_BOOL(SEC_MULTIPATH, "AckAnyPath", "ack_any_path", ack_any_path),
     CFG_BOOL(SEC_MULTIPATH, "PathHealth", "path_health", path_health),
+    CFG_BOOL(SEC_MULTIPATH, "AdaptiveBacklog", "adaptive_backlog", adaptive_backlog),
     /* [Server] */
     CFG_STR(SEC_SERVER, "Address", "server_addr", server_addr),
     CFG_STR(SEC_SERVER, "ServerName", "tls_server_name", tls_server_name),
@@ -1381,6 +1382,7 @@ mqvpn_config_defaults(mqvpn_file_config_t *cfg)
     cfg->tun_offload = 1;
     cfg->tun_gro = 1;
     cfg->bbr2_fast_convergence = 1;
+    cfg->adaptive_backlog = 1;
     cfg->bbr2_rttvar_compensation = 1;
     mqvpn_reorder_config_default(&cfg->reorder); /* §16: reorder defaults (mode OFF) */
     mqvpn_hybrid_config_default(&cfg->hybrid);   /* H1: hybrid defaults (disabled) */
