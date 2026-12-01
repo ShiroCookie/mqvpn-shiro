@@ -16,7 +16,7 @@ use std::time::Duration;
 use tray::TrayCmd;
 
 fn window_options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(760.), px(860.)), cx);
+    let bounds = Bounds::centered(None, size(px(860.), px(900.)), cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions { title: Some("mqvpn".into()), ..Default::default() }),
@@ -69,7 +69,7 @@ fn main() {
     let start_hidden = args.iter().any(|a| a == "--tray");
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
         gpui_kit::init(cx);
@@ -121,4 +121,29 @@ fn main() {
             gui::apply_theme(&app.read(cx).settings.theme.clone(), None, cx);
         }
     });
+}
+
+// The default bundle has only the component icons; these are the extra
+// Lucide icons the window uses (line kinds, status, tabs).
+gpui_kit::assets::icon_assets!(
+    ExtraIcons,
+    [Wifi, Cable, Usb, Smartphone, Network, ShieldCheck, Shield, ShieldAlert, ShieldEllipsis, Power, ChartColumn, Server, Route, Rocket, Gauge, Monitor]
+);
+
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(b) = ExtraIcons.load(path)? {
+            return Ok(Some(b));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut v = gpui_kit::assets::Assets.list(path)?;
+        v.extend(ExtraIcons.list(path)?);
+        v.sort();
+        v.dedup();
+        Ok(v)
+    }
 }

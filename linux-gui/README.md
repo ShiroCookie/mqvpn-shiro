@@ -2,10 +2,18 @@
 
 Rust + GPUI (über [gpui-kit](https://crates.io/crates/gpui-kit) 0.11, das GPUI von Zed plus Komponenten).
 
-- **Server, Schlüssel, TLS-Name/Pin** eintragen, **Interfaces ankreuzen**, *Verbinden*.
-- **Pro Interface live**: Typ (WLAN/LAN/USB-Tethering/Mobilfunk), IP, Zustand
-  („im Tunnel“, „bereit“, „ohne Verbindung“), ↓/↑-Rate und Anteil am Tunnelverkehr.
-- **Oben**: Status und Tunnelrate (vom TUN-Gerät, also Nutzdaten).
+Drei Reiter:
+
+- **Übersicht**: große Statuskarte mit *Verbinden*/*Trennen*, Dauer, Tunnelrate ↓/↑
+  (vom TUN-Gerät, also Nutzdaten) und Verlauf der letzten 60 s. Darunter die
+  **Leitungen** als Karten: Typ-Symbol in fester Farbe (WLAN/LAN/USB-Tethering/
+  Mobilfunk), IP, Zustand („im Tunnel“, „bereit“, „aus“, „offline“), ↓/↑-Rate,
+  Anteil am Tunnelverkehr als Balken und ein Schalter zum Ein-/Ausschalten.
+  Ohne Server/Schlüssel erscheint stattdessen eine Willkommenskarte.
+- **Statistik**: siehe unten.
+- **Einstellungen**: Server, Verbindung (Aufteilung, TCP boost, Reorder, DNS),
+  Routing (Split-Tunnel, Ausnahmen), Darstellung, Konfig-Export, Protokoll.
+  Schalter wirken sofort, geänderte Textfelder per *Übernehmen*.
 - **Dynamisch**:
   - neues gewähltes Interface (z. B. Handy per USB-Tethering eingesteckt, Schalter
     „Neue Interfaces automatisch nutzen“) → mqvpn wird nach 3 s stabilem Zustand neu gestartet;
@@ -99,6 +107,7 @@ Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo inst
 | Tray (D-Bus + StatusNotifierWatcher) | `--tray` nur Icon; Klick → Fenster; Fenster zu → läuft weiter; Menü Verbinden → Icon rot bei Fehler; Beenden → alles beendet |
 | Ohne Tray | Fenster zu → Programm beendet |
 | Statistik | 80+12 Mbit/s: Anteil 87/13 %, Spitze 87,8 Mbit/s (3 s), Leitungsspitzen 79,8/12,0; Trennen → Sitzung in der Liste; hart beendet → beim Neustart übernommen |
+| Oberfläche 0.6 (Xvfb, hell + dunkel) | Willkommenskarte ohne Server; Leitungen per Schalter an → Verbinden → 88,8 Mbit/s, Verlauf, Anteile 87/13 %; Übernehmen → Neuaufbau; Trennen → „Getrennt · 2 Leitungen bereit“ |
 | Split-Tunnel 45.10.0.0/24 | nur dieses Netz im Tunnel (85 Mbit/s), anderes Netz nicht; Route gelöscht → nach ≤10 s wieder da; Server-Neustart → Route nach Neuaufbau wieder gesetzt |
 
 `cargo test --release` (Interface-Parser, INI, Neustart-Regeln, Protokoll).
