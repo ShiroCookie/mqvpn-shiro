@@ -49,6 +49,7 @@
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, LOG_TAG, __VA_ARGS__)
 #define LOGD(...) __android_log_print(ANDROID_LOG_DEBUG, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, LOG_TAG, __VA_ARGS__)
 
 /* C values the Kotlin side writes as plain numbers. If one fails, change the
  * named Kotlin file in the same commit. */
@@ -1140,7 +1141,22 @@ JNI_FN(clientSetServerAddr)(JNIEnv *env, jobject thiz, jlong client, jstring hos
         return MQVPN_ERR_INVALID_ARG;
     }
 
-    int rc = mqvpn_client_set_server_addr(c, res->ai_addr, (socklen_t)res->ai_addrlen);
+    /* Prefer IPv4 when the server has one. The address is resolved once, on
+     * the default network of the moment, and every path sends to it: an IPv6
+     * answer from an IPv6-only cellular network (DNS64 64:ff9b::/96, or an
+     * AAAA record) would strand an IPv4-only Wi-Fi joining later in PENDING,
+     * while IPv4 also works over cellular (464XLAT/CLAT). PathBinder picks
+     * the same family per network. */
+    const struct addrinfo *pick = res;
+    for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET) {
+            pick = ai;
+            break;
+        }
+    }
+    LOGI("server address: %s (%s)", pick->ai_family == AF_INET ? "IPv4" : "IPv6",
+         pick == res ? "first answer" : "IPv4 preferred");
+    int rc = mqvpn_client_set_server_addr(c, pick->ai_addr, (socklen_t)pick->ai_addrlen);
     freeaddrinfo(res);
     return rc;
 }

@@ -59,6 +59,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | Server-IPv6 im CT | Proxmox IPv6 = SLAAC + `net.ipv6.conf.eth0.accept_ra = 2` (Forwarding an → sonst keine RAs) |
 | App-MTU 1280 + IPv6 im Tunnel | Verbindung scheitert (−1): IPv6 braucht innen ≥ 1280, 1280 außen ergibt ~1180; 1400 geht |
 | 5G Proxy Pro bei aktivem mqvpn: Tablet bekommt Timeout | Android schickt die Antworten des Proxys ins VPN (0.0.0.0/0). Fix: App → Advanced → „Networks that bypass the VPN“ = Hotspot-Bereich (`10.0.0.0/8, 172.16.0.0/12`, Android 13+ `excludeRoute`); Tunnel-Subnetz wird wieder hinzugefügt |
+| Android: Start nur Mobilfunk, Hotel-WLAN später → WLAN bleibt „Pending“ | Server-Adresse wird einmal beim Start aufgelöst und gilt für alle Pfade; Mobilfunk lieferte IPv6 (DNS64/AAAA), Hotel-WLAN nur IPv4. Fix exp8: IPv4 bevorzugen (JNI `clientSetServerAddr` + `PathBinder.preferIpv4`). Kern selbst geprüft mit `lab/late_path_probe.c` |
 | `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
 
 Offene Ideen: ganze Engine-Schleife (`MqvpnPoller`) nach C; nativen TUN-Pfad als
@@ -78,7 +79,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp7`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp8`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`.
 - Linux-GUI: `cd linux-gui && cargo build --release` (erster Build ~15 min mit 2 Kernen; Systempakete siehe README). GUI-Test in der Sandbox: `Xvfb :99` + `mesa-vulkan-drivers`, Screenshot per `xwd | convert`, Klicks per `xdotool`; GUI im netns `lc` des Labors starten.
   Tray-Test ohne Desktop: `dbus-daemon --session --fork --print-address`, eigener StatusNotifierWatcher + Abfragen per `dbus-next` (Python). GPUI beendet auf Linux sonst beim letzten Fenster → `QuitMode::Explicit` ist gesetzt.
