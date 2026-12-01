@@ -16,6 +16,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
+| `android/tabproxy/` | Tablet-App „mqvpn Proxy“ (`org.mqvpn.tabproxy`): VpnService + tun2proxy (Rust, `rust/`), schickt das ganze Gerät über den SOCKS5-Proxy der Handy-App; Proxy = WLAN-Gateway automatisch, Login-Vorabprüfung, Live-Rate – siehe README dort |
 | `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client: Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Reiter Übersicht/Statistik/Einstellungen (Statuskarte mit 60-s-Verlauf, Leitungskarten mit Schalter, Sitzungen, Spitze, Verteilung pro Leitung), Akzentfarbe Indigo, Lucide-Icons über eigenes `AssetSource`, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
 ## Git
