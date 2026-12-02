@@ -4,7 +4,7 @@
   callsim.py reflect PORT SECS OUT.json      # in li: spiegelt jedes Paket zurück
   callsim.py call HOST PORT KBPS SECS        # in lc: sendet, misst, gibt JSON aus
 
-Der Anrufer schickt KBPS kbit/s in 1000-Byte-Paketen (Zeitstempel + Nummer), der
+Der Anrufer schickt KBPS kbit/s in 1000-Byte-Paketen (CALL_PKT=…) (Zeitstempel + Nummer), der
 Reflektor stempelt den Empfang und schickt das Paket sofort zurück (gleiche Rate
 nach unten). Alle Namespaces teilen sich die Uhr der Maschine, also sind
 Einweg-Verzögerungen direkt messbar.
@@ -15,13 +15,14 @@ Differenz aufeinanderfolgender Verzögerungen, ms), umsortierte Pakete und
 Videocalls verwirft solche Pakete; sie sind für das Bild verloren).
 """
 import json
+import os
 import socket
 import struct
 import sys
 import time
 
 HDR = struct.Struct("!Idd")  # seq, t_send, t_reflect
-PKT = 1000
+PKT = int(os.environ.get("CALL_PKT", "1000"))  # CALL_PKT=160: Sprachanruf
 LATE_MS = 150
 
 

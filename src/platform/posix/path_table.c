@@ -15,6 +15,7 @@
 #include "compat/socket_compat.h"
 
 #include <errno.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -90,6 +91,10 @@ platform_path_fill_desc(const platform_ctx_t *p, const platform_path_t *s,
     desc->struct_size = sizeof(*desc);
     snprintf(desc->iface, sizeof(desc->iface), "%s", s->iface);
     if (s->backup) desc->flags |= MQVPN_PATH_FLAG_BACKUP;
+    /* lab hook: MQVPN_SLEEPY_IFACE=<ifname> marks that path SLEEPY (as
+     * Android does for cellular), to test IdleSleep on Linux */
+    const char *sleepy = getenv("MQVPN_SLEEPY_IFACE");
+    if (sleepy && *sleepy && strcmp(sleepy, s->iface) == 0) desc->flags |= MQVPN_PATH_FLAG_SLEEPY;
     struct sockaddr_storage ss;
     socklen_t len = wildcard_addr(p->server_addr.ss_family, &ss);
     memcpy(desc->local_addr, &ss, len);

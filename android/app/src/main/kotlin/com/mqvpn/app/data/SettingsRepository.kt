@@ -52,6 +52,8 @@ class SettingsRepository @Inject constructor(
         val ENGINE_HIGH_PRIORITY = booleanPreferencesKey("engine_high_priority")
         val SOCKS_BLOCK_QUIC = booleanPreferencesKey("socks_block_quic")
         val PATH_HEALTH = booleanPreferencesKey("path_health")
+        val IDLE_SLEEP = booleanPreferencesKey("idle_sleep")
+        val SMALL_UDP_COPIES = booleanPreferencesKey("small_udp_copies")
         val AUTO_APPLY = booleanPreferencesKey("auto_apply")
         val PATH_WIFI = booleanPreferencesKey("path_wifi")
         val PATH_CELLULAR = booleanPreferencesKey("path_cellular")
@@ -122,6 +124,8 @@ class SettingsRepository @Inject constructor(
                 engineHighPriority = prefs[Keys.ENGINE_HIGH_PRIORITY] ?: defaults.engineHighPriority,
                 socksBlockQuic = prefs[Keys.SOCKS_BLOCK_QUIC] ?: defaults.socksBlockQuic,
                 pathHealth = prefs[Keys.PATH_HEALTH] ?: defaults.pathHealth,
+                idleSleep = prefs[Keys.IDLE_SLEEP] ?: defaults.idleSleep,
+                smallUdpCopies = prefs[Keys.SMALL_UDP_COPIES] ?: defaults.smallUdpCopies,
                 autoApply = prefs[Keys.AUTO_APPLY] ?: defaults.autoApply,
                 pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
                 pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
@@ -170,6 +174,8 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.ENGINE_HIGH_PRIORITY] = newSettings.engineHighPriority
             prefs[Keys.SOCKS_BLOCK_QUIC] = newSettings.socksBlockQuic
             prefs[Keys.PATH_HEALTH] = newSettings.pathHealth
+            prefs[Keys.IDLE_SLEEP] = newSettings.idleSleep
+            prefs[Keys.SMALL_UDP_COPIES] = newSettings.smallUdpCopies
             prefs[Keys.AUTO_APPLY] = newSettings.autoApply
             prefs[Keys.PATH_WIFI] = newSettings.pathWifi
             prefs[Keys.PATH_CELLULAR] = newSettings.pathCellular

@@ -60,13 +60,19 @@ class MqvpnTunnel internal constructor(
     /**
      * Path handle (>= 0) or -1; on -1 the caller still owns and closes [fd].
      * [backup]: a backup path, idle under the failover scheduler while a
-     * path without the flag works.
+     * path without the flag works. [sleepy]: may sleep while the screen is
+     * off and the link idle (cellular, with [MqvpnConfig.idleSleep]).
      */
-    fun addPath(fd: Int, iface: String, backup: Boolean = false): Long = live(-1L) {
+    fun addPath(fd: Int, iface: String, backup: Boolean = false, sleepy: Boolean = false): Long = live(-1L) {
         NativeBridge.reactorAddPath(
-            reactorHandle, it, fd, iface, if (backup) NativeBridge.PATH_FLAG_BACKUP else 0,
+            reactorHandle, it, fd, iface,
+            (if (backup) NativeBridge.PATH_FLAG_BACKUP else 0) or
+                (if (sleepy) NativeBridge.PATH_FLAG_SLEEPY else 0),
         )
     }
+
+    /** Screen on/off for idle sleep and the wake-up probe; engine thread only. */
+    fun setScreenOn(on: Boolean): Int = live(ERR_INVALID_STATE) { NativeBridge.clientSetScreenOn(it, on) }
 
     /** Orderly removal; the caller closes the fd afterwards, then calls [pathReleased]. */
     fun removePath(pathHandle: Long): Int =
@@ -223,6 +229,8 @@ class MqvpnTunnel internal constructor(
             NativeBridge.configSetPmtud(cfg, config.pmtud)
             NativeBridge.configSetAckAnyPath(cfg, config.ackOnFastestPath)
             NativeBridge.configSetPathHealth(cfg, config.pathHealth)
+            NativeBridge.configSetIdleSleep(cfg, config.idleSleep)
+            NativeBridge.configSetSmallUdpCopies(cfg, config.smallUdpCopies)
             NativeBridge.configSetHybridEnabled(cfg, config.hybridEnabled)
             NativeBridge.configSetHybridTcpMode(cfg, config.hybridTcpMode.native)
             NativeBridge.configSetAndroidClock(cfg)

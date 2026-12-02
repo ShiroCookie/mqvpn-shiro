@@ -272,6 +272,16 @@ fun SettingsScreen(
                         "If one connection turns much slower than the others or stops delivering (e.g. hotel Wi-Fi in the evening), take it out for 10–60 s, then try it again",
                         s.pathHealth, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(pathHealth = v) } }
+                    ToggleRow(
+                        "Copy call and DNS packets",
+                        "Small packets of calls, games and DNS go out on every connection at once, so a hiccup on one doesn't cut the sound (upload direction, a few kbit/s extra)",
+                        s.smallUdpCopies, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(smallUdpCopies = v) } }
+                    ToggleRow(
+                        "Let mobile data sleep",
+                        "Saves battery: with the screen off and nothing going on for 30 s, mobile data rests while Wi-Fi works. Back at once on screen-on, traffic or a Wi-Fi problem",
+                        s.idleSleep, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(idleSleep = v) } }
                     ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
                         // Same rule as Paths: never leave zero enabled connections.
                         if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {

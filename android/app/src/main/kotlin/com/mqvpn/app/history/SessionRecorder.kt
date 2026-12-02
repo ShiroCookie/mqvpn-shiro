@@ -165,6 +165,8 @@ class SessionRecorder(
             if (s.nativeTunPath && s.nativeEngineLoop) add("Native loop")
             if (s.engineHighPriority) add("High priority")
             if (!s.pathHealth) add("No path health")
+            if (!s.idleSleep) add("No idle sleep")
+            if (!s.smallUdpCopies) add("No call copies")
         }.joinToString(" · ")
     }
 }

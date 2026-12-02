@@ -90,6 +90,7 @@ internal class Session(
                     service.stopSession(this)
                 },
                 isBackup = { path -> isBackupPath(config, path) },
+                isSleepy = { path -> config.idleSleep && path.type == com.mqvpn.sdk.network.PathType.CELLULAR },
             )
             pathManager = pm
             // a refused network request throws here

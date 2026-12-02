@@ -106,6 +106,12 @@ object NativeBridge {
     /** mqvpn_config_set_path_health: park a connection that turns bad while another is fine. */
     external fun configSetPathHealth(cfg: Long, enable: Boolean): Int
 
+    /** mqvpn_config_set_idle_sleep: sleepy paths (cellular) close while the screen is off and idle. */
+    external fun configSetIdleSleep(cfg: Long, enable: Boolean): Int
+
+    /** mqvpn_config_set_small_udp_copies: small low-rate UDP (calls, DNS) on every path. */
+    external fun configSetSmallUdpCopies(cfg: Long, enable: Boolean): Int
+
     /** mqvpn_config_set_reorder_enabled(cfg, mode: 0=OFF, 1=ON) */
     external fun configSetReorderEnabled(cfg: Long, mode: Int): Int
 
@@ -162,6 +168,9 @@ object NativeBridge {
 
     /** Live socket-lane flows of [client]. Engine thread only. */
     external fun clientStreamCount(client: Long): Int
+
+    /** mqvpn_client_set_screen_on; engine thread only. */
+    external fun clientSetScreenOn(client: Long, on: Boolean): Int
 
     const val STREAM_SOCKS5_REPLY = 1
 
@@ -258,6 +267,9 @@ object NativeBridge {
 
     /** [reactorAddPath] flag: a backup path (MQVPN_PATH_FLAG_BACKUP). */
     const val PATH_FLAG_BACKUP: Int = 1
+
+    /** [reactorAddPath] flag: may sleep while idle (MQVPN_PATH_FLAG_SLEEPY), e.g. cellular. */
+    const val PATH_FLAG_SLEEPY: Int = 2
 
     /** Returned by [reactorPathReleased] on ledger corruption (MQVPN_REACTOR_POISONED). */
     const val REACTOR_POISONED: Int = -100

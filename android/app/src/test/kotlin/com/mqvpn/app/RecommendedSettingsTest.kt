@@ -23,7 +23,7 @@ class RecommendedSettingsTest {
     fun `recommended sets the measured best and keeps personal settings`() {
         val r = mine.recommended()
         assertEquals(SplitChoice.LOW_LATENCY, r.splitChoice())
-        assertTrue(r.hybridEnabled && r.reorderEnabled && r.nativeTunPath && r.pathHealth && r.socksBlockQuic)
+        assertTrue(r.hybridEnabled && r.reorderEnabled && r.nativeTunPath && r.pathHealth && r.socksBlockQuic && r.idleSleep && r.smallUdpCopies)
         assertFalse(r.nativeEngineLoop || r.engineHighPriority || r.ackOnFastestPath)
         assertEquals("vpn.example.org", r.serverAddress)
         assertEquals(8443, r.serverPort)

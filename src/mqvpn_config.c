@@ -451,6 +451,18 @@ mqvpn_config_load_json(mqvpn_config_t *cfg, const char *json_text)
         mqvpn_config_set_adaptive_backlog(cfg, yyjson_get_bool(v));
     }
 
+    v = yyjson_obj_get(root, "idle_sleep");
+    if (v) {
+        if (!yyjson_is_bool(v)) goto out;
+        mqvpn_config_set_idle_sleep(cfg, yyjson_get_bool(v));
+    }
+
+    v = yyjson_obj_get(root, "small_udp_copies");
+    if (v) {
+        if (!yyjson_is_bool(v)) goto out;
+        mqvpn_config_set_small_udp_copies(cfg, yyjson_get_bool(v));
+    }
+
     v = yyjson_obj_get(root, "path_health");
     if (v) {
         if (!yyjson_is_bool(v)) goto out;
@@ -723,6 +735,22 @@ mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable)
 {
     if (!cfg) return MQVPN_ERR_INVALID_ARG;
     cfg->path_health = enable ? 1 : 0;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_config_set_idle_sleep(mqvpn_config_t *cfg, int enable)
+{
+    if (!cfg) return MQVPN_ERR_INVALID_ARG;
+    cfg->idle_sleep = enable ? 1 : 0;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_config_set_small_udp_copies(mqvpn_config_t *cfg, int enable)
+{
+    if (!cfg) return MQVPN_ERR_INVALID_ARG;
+    cfg->small_udp_copies = enable ? 1 : 0;
     return MQVPN_OK;
 }
 

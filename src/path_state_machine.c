@@ -713,3 +713,11 @@ path_fsm_tick_confirm_stable(mqvpn_client_t *c, path_entry_t *p, uint64_t now)
     p->recreate_retries = 0;
     p->path_stable_since_us = now; /* sec 6.3 re-arm: next 30s window starts now */
 }
+
+void
+path_fsm_end_hold(mqvpn_client_t *c, path_entry_t *p, uint64_t now_us)
+{
+    (void)c;
+    if (p->state != PATH_LC_DEGRADED || p->xquic_path_live) return;
+    if (p->recreate_after_us > now_us) p->recreate_after_us = now_us;
+}

@@ -51,6 +51,10 @@ data class DemoSettings(
     val socksBlockQuic: Boolean = false,
     /** Park a connection that misbehaves (MqvpnConfig.pathHealth). */
     val pathHealth: Boolean = true,
+    /** Battery: mobile data sleeps while the screen is off and the link idle (MqvpnConfig.idleSleep). */
+    val idleSleep: Boolean = true,
+    /** Small call/DNS packets on every connection (MqvpnConfig.smallUdpCopies). */
+    val smallUdpCopies: Boolean = true,
     /** During a session: apply setting changes on their own (reconnect) a moment after the last edit. */
     val autoApply: Boolean = true,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
@@ -172,6 +176,8 @@ data class DemoSettings(
             engineHighPriority = engineHighPriority,
             socksBlockQuic = socksEnabled && socksBlockQuic,
             pathHealth = pathHealth,
+            idleSleep = idleSleep,
+            smallUdpCopies = smallUdpCopies,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,
             ethernetPathEnabled = pathEthernet,
@@ -291,7 +297,8 @@ fun DemoSettings.withLink(link: MqvpnLink): DemoSettings =
  * Low latency split with the server asked to do the same (calls: ~10 ms
  * instead of 15-20 ms and a sixth of the jitter of Throughput, same bulk
  * rate, better on flaky Wi-Fi), TCP boost, reorder, native packet path,
- * path health; the unproven experiments off. Server, keys, kill switch,
+ * path health, idle sleep of mobile data, copies of small call/DNS packets;
+ * the unproven experiments off. Server, keys, kill switch,
  * DNS, routes, proxy credentials and the chosen connections stay as they are.
  */
 fun DemoSettings.recommended(): DemoSettings = applySplitChoice(SplitChoice.LOW_LATENCY).copy(
@@ -303,6 +310,8 @@ fun DemoSettings.recommended(): DemoSettings = applySplitChoice(SplitChoice.LOW_
     engineHighPriority = false,
     ackOnFastestPath = false,
     pathHealth = true,
+    idleSleep = true,
+    smallUdpCopies = true,
     pathMtu = 0,
     socksBlockQuic = if (socksEnabled) true else socksBlockQuic,
 )

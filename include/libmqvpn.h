@@ -536,6 +536,11 @@ typedef struct {
  * flagged paths are; with the flag on no path, every path but the one the
  * connection starts on is. */
 #define MQVPN_PATH_FLAG_BACKUP (1u << 0)
+/* mqvpn_path_desc_t.flags: a path that may sleep (e.g. cellular, where every
+ * keep-alive wakes the radio for seconds). With mqvpn_config_set_idle_sleep
+ * it is closed while the screen is off, the link is idle and a path without
+ * the flag works, and comes back on screen-on, traffic or trouble. */
+#define MQVPN_PATH_FLAG_SLEEPY (1u << 1)
 
 /* ─── Callback function types ─── */
 
@@ -784,6 +789,21 @@ MQVPN_API int mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable);
  * dragging the bonded connection down - in both directions, without server
  * support. Never parks the last good path. Default 0. */
 MQVPN_API int mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable);
+
+/* Client only. 1 = battery saver: while the screen is off
+ * (mqvpn_client_set_screen_on), the connection has been nearly idle for 30 s
+ * and a path without MQVPN_PATH_FLAG_SLEEPY works, SLEEPY paths are closed so
+ * neither keep-alives nor stray packets wake their radio. They come back at
+ * once on screen-on, on traffic above ~0.5 Mbit/s, or when the awake path
+ * stalls or disappears. Works with any server. Default 0. */
+MQVPN_API int mqvpn_config_set_idle_sleep(mqvpn_config_t *cfg, int enable);
+
+/* Client only. 1 = send small packets of low-rate UDP flows (voice, call
+ * signalling, DNS, games: IP packets up to 320 bytes, at most ~100 copies per
+ * second per flow) on every live path, so one path's loss or delay spike does
+ * not hit them. Upload direction only; receivers drop the duplicates (DNS,
+ * RTP/SRTP and QUIC all do). Ignored in redundant mode. Default 0. */
+MQVPN_API int mqvpn_config_set_small_udp_copies(mqvpn_config_t *cfg, int enable);
 
 /* Client and server. 1 (default) = keep the framed-but-unsent stream backlog
  * (TCP boost data waiting for the pacer) at about 30 ms of the connection's
@@ -1164,6 +1184,14 @@ MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
  * rounds xquic's pacing / ACK wakes up to a full millisecond. 0 = due now;
  * negative on a bad argument. */
 MQVPN_API int mqvpn_client_next_timer_us(const mqvpn_client_t *client);
+
+/* Whether the user is looking at the device (default 1). Screen-off lets
+ * idle SLEEPY paths sleep (mqvpn_config_set_idle_sleep); screen-on wakes them
+ * and sends a PING on every path, so paths that died during standby (expired
+ * NAT mappings, a network that changed while asleep) show up within an RTT
+ * instead of at the next keep-alive or at the first stalled request. Call on
+ * the tick thread. */
+MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 
 /* ─── Socket stream lane (hybrid TCP lane, POSIX) ───
  *

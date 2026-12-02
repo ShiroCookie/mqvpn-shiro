@@ -144,3 +144,19 @@ Ergebnisse 01./02.12.2026 (WLAN 40 Mbit 8 ms, 5G 50 Mbit 18 ms):
   Den Download-Teil macht der **Server** – braucht den Server aus diesem Repo.
 - Rest: ~5–7 % Call-Verlust im Download, solange ein Download die Leitung voll auslastet
   (Engpass-Warteschlange); möglicher nächster Schritt: Datagramme bevorzugen.
+
+## Sprachanruf + Kopien (`CALL_PKT`, `SmallUdpCopies`)
+
+`CALL_PKT=160 CALL_KBPS=64 MEASURE=call RUNS=bond SCHED=minrtt` simuliert einen Sprachanruf
+(50 Pakete/s à 160 B). `CLIENT_EXTRA="SmallUdpCopies = true"` schickt solche kleinen
+UDP-Pakete auf allen Pfaden. Gemessen (FLAKY=3,3,200,15): hoch Verlust 0,67 % → 0,
+„zu spät“ 0,47 % → 0, p99 35 → 21 ms. Die „runter“-Zeile ist mit Kopien nicht
+aussagekräftig: der Reflektor schickt jede ankommende Kopie zurück.
+
+## idle_test.sh – Akku: Leerlauf, Mobilfunk schlafen lassen
+
+Zählt die Pakete auf Pfad B (`cb`, steht für Mobilfunk) in 60 s Leerlauf bei
+„Bildschirm aus“, ohne und mit `IdleSleep`, und prüft das Wecken durch einen Download
+und „Bildschirm an“. Der Linux-Client hat keinen Bildschirm: `MQVPN_SCREEN_OFF_FILE`
+(Datei vorhanden = aus) und `MQVPN_SLEEPY_IFACE=cb` ersetzen, was die Android-App meldet.
+Ergebnis: 16 → 0 Pakete/min auf B; Download weckt B nach ~1,3 s, Bildschirm an sofort.

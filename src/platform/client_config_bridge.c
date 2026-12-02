@@ -54,6 +54,8 @@ mqvpn_platform_apply_client_config(mqvpn_config_t *lib_cfg, const mqvpn_client_c
     mqvpn_config_set_pmtud(lib_cfg, cfg->pmtud);
     mqvpn_config_set_ack_any_path(lib_cfg, cfg->ack_any_path);
     mqvpn_config_set_path_health(lib_cfg, cfg->path_health);
+    mqvpn_config_set_idle_sleep(lib_cfg, cfg->idle_sleep);
+    mqvpn_config_set_small_udp_copies(lib_cfg, cfg->small_udp_copies);
     mqvpn_config_apply_reorder(lib_cfg,
                                &cfg->reorder); /* INI [Reorder]/[ReorderRule] bridge */
     mqvpn_config_apply_hybrid(lib_cfg, &cfg->hybrid); /* INI [Hybrid] bridge */

@@ -58,6 +58,8 @@ internal class PathManager(
     private val closeFd: (Int) -> Unit = ::closeFdSafe,
     /** Whether a network joins as a backup path (MQVPN_PATH_FLAG_BACKUP). */
     private val isBackup: (NetworkPath) -> Boolean = { false },
+    /** Whether a network may sleep while idle (MQVPN_PATH_FLAG_SLEEPY). */
+    private val isSleepy: (NetworkPath) -> Boolean = { false },
 ) {
     private var connected = false
     private val pathHandles = mutableMapOf<Network, Long>()  // network → pathHandle
@@ -99,7 +101,7 @@ internal class PathManager(
                 Log.i(TAG, "Network $name lost during bind, discarding fd")
                 return@handOver ABORT_LOST_DURING_BIND
             }
-            val h = tunnel.addPath(fd, name, isBackup(event.path))
+            val h = tunnel.addPath(fd, name, isBackup(event.path), isSleepy(event.path))
             if (h < 0) {
                 Log.e(TAG, "addPath failed for $name: $h")
                 return@handOver h

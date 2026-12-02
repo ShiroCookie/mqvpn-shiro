@@ -37,6 +37,7 @@ static void status_log_cb(evutil_socket_t fd, short what, void *arg);
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 #include <errno.h>
 #include <signal.h>
 #include <fcntl.h>
@@ -383,6 +384,32 @@ schedule_next_tick(platform_ctx_t *p)
     }
 }
 
+/* Lab hook for IdleSleep (Linux has no screen): with MQVPN_SCREEN_OFF_FILE
+ * set, the screen counts as off while that file exists (checked once a
+ * second). */
+static void
+lab_screen_poll(platform_ctx_t *p)
+{
+    static const char *file;
+    static int init, last = 1;
+    static struct timespec next;
+    if (!init) {
+        init = 1;
+        file = getenv("MQVPN_SCREEN_OFF_FILE");
+    }
+    if (!file || !*file) return;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (now.tv_sec < next.tv_sec) return;
+    next.tv_sec = now.tv_sec + 1;
+    int on = access(file, F_OK) != 0;
+    if (on != last) {
+        last = on;
+        LOG_INF("lab: screen %s", on ? "on" : "off");
+        mqvpn_client_set_screen_on(p->client, on);
+    }
+}
+
 static void
 on_tick_timer(evutil_socket_t fd, short what, void *arg)
 {
@@ -390,6 +417,7 @@ on_tick_timer(evutil_socket_t fd, short what, void *arg)
     (void)what;
     platform_ctx_t *p = (platform_ctx_t *)arg;
 
+    lab_screen_poll(p);
     mqvpn_client_tick(p->client);
     schedule_next_tick(p);
 }
