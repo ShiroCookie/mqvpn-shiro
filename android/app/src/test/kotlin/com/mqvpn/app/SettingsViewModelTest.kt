@@ -151,22 +151,16 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `isEditable reflects vpnState kind`() = runTest(testDispatcher) {
+    fun `isEditable stays true in a session and is false only during a connect hand-over`() = runTest(testDispatcher) {
         advanceUntilIdle()
         assertTrue(viewModel.isEditable.value)
-
-        val info = TunnelInfo(
-            assignedIp = "10.0.0.2",
-            prefix = 24,
-            serverIp = "1.2.3.4",
-            serverPrefix = 24,
-            mtu = 1400,
-        )
-        stateFlow.value = MqvpnState.Connected(info)
+        stateFlow.value = MqvpnState.Connected(mockk(relaxed = true))
+        advanceUntilIdle()
+        assertTrue(viewModel.isEditable.value)
+        gate.begin()
         advanceUntilIdle()
         assertFalse(viewModel.isEditable.value)
-
-        stateFlow.value = MqvpnState.Error(MqvpnError.Timeout("Connection timeout"))
+        gate.end()
         advanceUntilIdle()
         assertTrue(viewModel.isEditable.value)
     }
@@ -183,15 +177,19 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `update while connected changes neither draft nor storage`() = runTest(testDispatcher) {
+    fun `update while connected is saved and asks for an apply`() = runTest(testDispatcher) {
         advanceUntilIdle()
-        val before = viewModel.draft.value
         stateFlow.value = MqvpnState.Connected(mockk(relaxed = true))
         advanceUntilIdle()
+        // the running session adopted the saved settings
+        assertEquals(com.mqvpn.app.data.ApplyKind.NONE, viewModel.pendingApply.value)
         viewModel.update { it.copy(killSwitch = !it.killSwitch) }
         advanceUntilIdle()
-        assertEquals(before, viewModel.draft.value)
-        coVerify(exactly = 0) { mockRepository.save(any()) }
+        assertEquals(testSettings.killSwitch, !viewModel.draft.value!!.killSwitch)
+        if (viewModel.draft.value!!.isValid()) {
+            coVerify(exactly = 1) { mockRepository.save(any()) }
+            assertEquals(com.mqvpn.app.data.ApplyKind.RECONNECT, viewModel.pendingApply.value)
+        }
     }
 
     @Test
@@ -491,27 +489,15 @@ class SettingsViewModelTest {
     }
 
     @Test
-    fun `a link offered while connected prompts but cannot be applied`() = runTest(testDispatcher) {
+    fun `a link offered while connected can be applied`() = runTest(testDispatcher) {
         advanceUntilIdle()
-        val states = listOf(
-            MqvpnState.Connected(mockk(relaxed = true)),
-            MqvpnState.Connecting,
-            MqvpnState.Reconnecting(ReconnectInfo(3)),
-        )
-        for (st in states) {
-            stateFlow.value = st
-            advanceUntilIdle()
-            offerOk()
-            assertEquals(confirmPrompt(), viewModel.linkPrompt.value)
-
-            viewModel.confirmLink()
-            advanceUntilIdle()
-
-            assertEquals(confirmPrompt().copy(error = "Disconnect first"), viewModel.linkPrompt.value)
-            assertEquals(testSettings, viewModel.draft.value)
-            viewModel.dismissLink()
-        }
-        coVerify(exactly = 0) { mockRepository.save(any()) }
+        stateFlow.value = MqvpnState.Connected(mockk(relaxed = true))
+        advanceUntilIdle()
+        offerOk()
+        assertEquals(confirmPrompt(), viewModel.linkPrompt.value)
+        viewModel.confirmLink()
+        advanceUntilIdle()
+        assertEquals(null, viewModel.linkPrompt.value)
     }
 
     @Test
@@ -525,7 +511,7 @@ class SettingsViewModelTest {
 
         viewModel.confirmLink()
 
-        assertEquals(confirmPrompt().copy(error = "Disconnect first"), viewModel.linkPrompt.value)
+        assertEquals(confirmPrompt().copy(error = "Connecting – try again in a moment"), viewModel.linkPrompt.value)
         assertEquals("typed.example.com:1", viewModel.addressText.value)
         assertTrue(viewModel.keyShown.value)
         advanceUntilIdle()

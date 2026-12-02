@@ -4,6 +4,11 @@
 package com.mqvpn.app.ui
 
 import androidx.compose.foundation.background
+import kotlinx.coroutines.delay
+import com.mqvpn.app.data.ApplyKind
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -105,6 +110,8 @@ private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: Nav
     Scaffold(
         containerColor = c.win,
         bottomBar = {
+          Column {
+            ApplyBar(vm, settingsVm)
             NavigationBar(containerColor = c.card) {
                 Tab.entries.forEach { t ->
                     NavigationBarItem(
@@ -120,6 +127,7 @@ private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: Nav
                     )
                 }
             }
+          }
         },
     ) { pad ->
         val m = Modifier.padding(pad)
@@ -131,6 +139,47 @@ private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: Nav
         }
     }
 }
+
+/**
+ * Settings changed during a session: shows what applying takes and applies
+ * (auto: a moment after the last edit, so typing in a field does not
+ * reconnect on every key).
+ */
+@Composable
+private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel) {
+    val c = LocalMqColors.current
+    val kind by settingsVm.pendingApply.collectAsState()
+    val draft by settingsVm.draft.collectAsState()
+    val d = draft ?: return
+    if (kind == ApplyKind.NONE) return
+    val auto = d.autoApply
+    LaunchedEffect(d, kind, auto) {
+        if (auto) {
+            delay(if (kind == ApplyKind.PROXY) 800 else AUTO_APPLY_DELAY_MS)
+            vm.apply(d)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().background(c.accent.copy(alpha = 0.12f)).padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            when {
+                kind == ApplyKind.PROXY -> "Proxy settings changed – applying without a reconnect…"
+                auto -> "Settings changed – reconnecting in a moment…"
+                else -> "Settings changed – apply with a short reconnect"
+            },
+            color = c.text, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f),
+        )
+        Button(
+            onClick = { vm.apply(d) },
+            colors = ButtonDefaults.buttonColors(containerColor = c.accent),
+            shape = RoundedCornerShape(10.dp),
+        ) { Text(if (auto) "Now" else "Apply", fontSize = 13.sp) }
+    }
+}
+
+private const val AUTO_APPLY_DELAY_MS = 2500L
 
 /** Shown instead of a blank window when the stored settings cannot be read. */
 @Composable

@@ -51,6 +51,8 @@ data class DemoSettings(
     val socksBlockQuic: Boolean = false,
     /** Park a connection that misbehaves (MqvpnConfig.pathHealth). */
     val pathHealth: Boolean = true,
+    /** During a session: apply setting changes on their own (reconnect) a moment after the last edit. */
+    val autoApply: Boolean = true,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
     val serverPin: String = "",
     /** DNS servers for the tunnel, comma/space separated IP literals; "" = the SDK default. */

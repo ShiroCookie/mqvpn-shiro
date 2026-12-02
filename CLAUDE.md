@@ -73,6 +73,13 @@ SOCKS5 (exp9): `SocksServer` lauscht nur auf Tethering-Adressen (Interfaces, die
 
 exp11: Einstellungen neu gegliedert (Server, Protection, Bonding, Hotspot proxy, Network ▸, Performance (experimental) ▸); neue Schalter „Native engine loop“ (`MqvpnConfig.nativeEngineLoop`, braucht nativen TUN-Pfad), „High-priority engine“ (`THREAD_PRIORITY_AUDIO`), „Send QUIC over TCP“ (Proxy verwirft UDP 443 → TCP → C-Lane).
 
+exp15: Einstellungen auch während einer Sitzung änderbar (`isEditable` nur noch während der Connect-Übergabe false).
+`ConnectGate.active` = Config der laufenden Sitzung, `applyKind()` → NONE/PROXY/RECONNECT; Apply-Leiste über der
+Navigation (`ApplyBar` in AppShell), „Apply changes automatically“ (`autoApply`, Standard an, 2,5 s nach der
+letzten Änderung). RECONNECT = `MqvpnManager.restart` → `ACTION_RESTART` → `MqvpnVpnService.restartTunnel`
+(`isRestarting`: das Disconnected dazwischen beendet den Dienst nicht); PROXY = `MqvpnManager.deliver` →
+`MyVpnService.ACTION_UPDATE_PROXY` (nur SOCKS neu). Verbindungen (Paths) auch ohne vorhandenes Netz schaltbar.
+
 Offene Ideen: nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 (Akku, Netzwechsel, Standby).
@@ -90,7 +97,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp14`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp15`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

@@ -74,18 +74,28 @@ class MyVpnService : MqvpnVpnService() {
             }
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_UPDATE_PROXY) {
+            // proxy settings only: no reconnect, just the SOCKS server
+            resolveConfig(intent)?.let { cfg ->
+                lastConfig = cfg
+                stopSocks()
+                if (MqvpnManager(this).vpnState.value is MqvpnState.Connected) startSocks()
+            }
+            return START_STICKY
+        }
         val config = resolveConfig(intent) ?: run {
             stopSelf()
             return START_NOT_STICKY
         }
 
+        val restart = intent?.action == MqvpnManager.ACTION_RESTART
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Connecting..."),
+            buildNotification(if (restart) "Applying settings…" else "Connecting..."),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
 
-        startTunnel(config)
+        if (restart) restartTunnel(config) else startTunnel(config)
         return START_STICKY
     }
 
@@ -137,6 +147,14 @@ class MyVpnService : MqvpnVpnService() {
     }
 
     override fun onVpnStateChanged(newState: MqvpnState) {
+        if (isRestarting && newState is MqvpnState.Disconnected) {
+            // a settings restart: the new session follows, keep service and notification
+            stopSocks()
+            stopLiveStats()
+            updateNotification("Applying settings…")
+            return
+        }
+        restartSettled()
         when (newState) {
             is MqvpnState.Connected -> {
                 connectedTitle = "Connected: ${newState.tunnelInfo.assignedIp}"
@@ -304,6 +322,8 @@ class MyVpnService : MqvpnVpnService() {
         private const val CHANNEL_ID = "mqvpn_vpn"
         private const val NOTIFICATION_ID = 1
         private const val ACTION_DISCONNECT = "com.mqvpn.app.action.DISCONNECT"
+        /** Proxy settings changed during a session: restart only the SOCKS server. */
+        const val ACTION_UPDATE_PROXY = "com.mqvpn.app.action.UPDATE_PROXY"
         private const val REQUEST_DISCONNECT = 1
         private const val REQUEST_OPEN = 2
         private const val LIVE_INTERVAL_MS = 2_000L

@@ -123,6 +123,31 @@ abstract class MqvpnVpnService : VpnService() {
     }
 
     /**
+     * True from a [restartTunnel] until the new session reports its first
+     * state: the Disconnected in between is a restart, not the end, so the
+     * service must keep running (and its notification).
+     */
+    @Volatile
+    var isRestarting = false
+        private set
+
+    /** Ends the running session (if any) and starts one with [config] on the engine thread. */
+    protected fun restartTunnel(config: MqvpnConfig) {
+        executor.enqueue {
+            if (session != null) {
+                isRestarting = true
+                cleanup()
+            }
+        }
+        startTunnel(config)
+    }
+
+    /** Call from onVpnStateChanged for every state except the restart's Disconnected. */
+    protected fun restartSettled() {
+        isRestarting = false
+    }
+
+    /**
      * Relays an accepted proxy client socket straight through the tunnel's
      * TCP stream lane (no TUN, no kernel TCP): the native side opens a
      * mqvpn-tcp stream to [ip]:[port] and, with [socksReply], answers the
