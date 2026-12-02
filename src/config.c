@@ -586,6 +586,8 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_BOOL(SEC_MULTIPATH, "AckAnyPath", "ack_any_path", ack_any_path),
     CFG_BOOL(SEC_MULTIPATH, "PathHealth", "path_health", path_health),
     CFG_BOOL(SEC_MULTIPATH, "AdaptiveBacklog", "adaptive_backlog", adaptive_backlog),
+    CFG_BOOL(SEC_MULTIPATH, "IdleSleep", "idle_sleep", idle_sleep),
+    CFG_BOOL(SEC_MULTIPATH, "SmallUdpCopies", "small_udp_copies", small_udp_copies),
     /* [Server] */
     CFG_STR(SEC_SERVER, "Address", "server_addr", server_addr),
     CFG_STR(SEC_SERVER, "ServerName", "tls_server_name", tls_server_name),

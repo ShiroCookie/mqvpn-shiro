@@ -862,6 +862,24 @@ JNI_FN(configSetPathHealth)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enabl
     return mqvpn_config_set_path_health((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
 }
 
+/* configSetIdleSleep(cfg, enable) → int */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetIdleSleep)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_idle_sleep((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
+}
+
+/* configSetSmallUdpCopies(cfg, enable) → int */
+JNIEXPORT jint JNICALL
+JNI_FN(configSetSmallUdpCopies)(JNIEnv *env, jobject thiz, jlong cfg, jboolean enable)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_config_set_small_udp_copies((mqvpn_config_t *)(intptr_t)cfg, enable ? 1 : 0);
+}
+
 /* configSetReorderEnabled(cfg, mode) → int */
 JNIEXPORT jint JNICALL
 JNI_FN(configSetReorderEnabled)(JNIEnv *env, jobject thiz, jlong cfg, jint mode)
@@ -1144,6 +1162,15 @@ JNI_FN(clientStreamCount)(JNIEnv *env, jobject thiz, jlong client)
     (void)env;
     (void)thiz;
     return mqvpn_client_stream_count((mqvpn_client_t *)(intptr_t)client);
+}
+
+/* clientSetScreenOn(client, on) → int; tick (engine) thread only. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientSetScreenOn)(JNIEnv *env, jobject thiz, jlong client, jboolean on)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_set_screen_on((mqvpn_client_t *)(intptr_t)client, on ? 1 : 0);
 }
 
 /*

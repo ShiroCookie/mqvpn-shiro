@@ -3,7 +3,12 @@
 
 package com.mqvpn.sdk.core
 
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -37,6 +42,26 @@ abstract class MqvpnVpnService : VpnService() {
     private var session: Session? = null // executor thread only
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /** Screen state for the native idle sleep and the wake-up probe. */
+    @Volatile private var screenOn = true
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val on = when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> true
+                Intent.ACTION_SCREEN_OFF -> false
+                else -> return
+            }
+            screenOn = on
+            executor.enqueue { pushScreenState() }
+        }
+    }
+
+    /** Engine thread: tell the running session's client the screen state. */
+    private fun pushScreenState() {
+        val c = session?.clientHandle ?: 0L
+        if (c != 0L) NativeBridge.clientSetScreenOn(c, screenOn)
+    }
+
     // --- Lifecycle ---
 
     override fun onCreate() {
@@ -51,6 +76,15 @@ abstract class MqvpnVpnService : VpnService() {
             onBadFd = { handle -> session?.handleBadFd(handle) },
             nativeRunMsFn = { session?.nativeRunMs() ?: 0 })
         executor.start()
+        screenOn = getSystemService(PowerManager::class.java)?.isInteractive != false
+        runCatching {
+            ContextCompat.registerReceiver(this, screenReceiver,
+                IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                },
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
         SessionStore.claim(this)
         SessionStore.service = this
     }
@@ -60,6 +94,7 @@ abstract class MqvpnVpnService : VpnService() {
     // the thread frees the reactor itself; stop() waits at most 2 s.
     override fun onDestroy() {
         if (SessionStore.service === this) SessionStore.service = null
+        runCatching { unregisterReceiver(screenReceiver) }
         executor.stop { cleanup() }
         SessionStore.retire(this) // after the join: a timed-out teardown writes nothing more
         scope.cancel()
@@ -119,6 +154,7 @@ abstract class MqvpnVpnService : VpnService() {
             val s = Session(this, executor, scope, config)
             session = s
             if (!s.open(waiter.reactorHandle)) session = null
+            else pushScreenState()
         }
     }
 

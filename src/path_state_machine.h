@@ -215,4 +215,10 @@ MQVPN_INTERNAL void path_fsm_fire_path_event(struct mqvpn_client_s *c,
 MQVPN_INTERNAL void path_fsm_tick_confirm_stable(struct mqvpn_client_s *c,
                                                  path_entry_t *p, uint64_t now_us);
 
+/* Idle sleep / health hold: a DEGRADED slot that is waiting out a hold
+ * (closed by the client, no live xquic path) retries at the next tick
+ * instead of at the end of the hold. No-op in any other state. */
+MQVPN_INTERNAL void path_fsm_end_hold(struct mqvpn_client_s *c, path_entry_t *p,
+                                      uint64_t now_us);
+
 #endif /* MQVPN_PATH_STATE_MACHINE_H */

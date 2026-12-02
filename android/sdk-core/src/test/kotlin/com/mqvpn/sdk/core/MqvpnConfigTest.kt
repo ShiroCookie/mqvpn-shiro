@@ -113,6 +113,16 @@ class MqvpnConfigTest {
     }
 
     @Test
+    fun batteryAndCopyFields_defaultOffAndSurviveJson() {
+        val c = MqvpnConfig(serverAddress = "h", authKey = "k")
+        assertFalse(c.idleSleep)
+        assertFalse(c.smallUdpCopies)
+        val r = MqvpnConfig.fromJson(c.copy(idleSleep = true, smallUdpCopies = true).toJson())
+        assertTrue(r.idleSleep)
+        assertTrue(r.smallUdpCopies)
+    }
+
+    @Test
     fun reorderFields_jsonRoundTrip() {
         val c = MqvpnConfig(serverAddress = "h", authKey = "k",
             reorderEnabled = true, reorderProfile = MqvpnConfig.ReorderProfile.FIBER_LTE,

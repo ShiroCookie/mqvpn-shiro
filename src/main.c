@@ -742,6 +742,8 @@ main(int argc, char *argv[])
             .pmtud = eff_pmtud,
             .ack_any_path = file_cfg.ack_any_path,
             .path_health = file_cfg.path_health,
+            .idle_sleep = file_cfg.idle_sleep,
+            .small_udp_copies = file_cfg.small_udp_copies,
             .cc = cc,
             .reinjection = reinjection,
             .reinj_srtt_factor_pct = file_cfg.reinjection_srtt_factor_pct,

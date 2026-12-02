@@ -189,6 +189,8 @@ struct mqvpn_config_s {
     int ack_any_path; /* client: 1 = ACK-only packets on the lowest-RTT path */
     int path_health;  /* client: 1 = park paths that turn bad (see path_health.c) */
     int adaptive_backlog; /* 1 = stream backlog cap follows the path rate (default 1) */
+    int idle_sleep;       /* client: 1 = idle SLEEPY paths close while the screen is off */
+    int small_udp_copies; /* client: 1 = small low-rate UDP (calls, DNS) on every path */
 
     /* Flow-aware reorder shim config (§16). Seeded with
      * mqvpn_reorder_config_default() in mqvpn_config_new(); the library

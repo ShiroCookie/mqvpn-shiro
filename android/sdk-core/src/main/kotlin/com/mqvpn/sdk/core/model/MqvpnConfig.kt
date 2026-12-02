@@ -127,6 +127,19 @@ data class MqvpnConfig(
      */
     val pathHealth: Boolean = false,
     /**
+     * Battery: while the screen is off and the link has been idle for 30 s,
+     * mobile data (cellular paths) sleeps as long as another connection
+     * works, so keep-alives stop waking its radio. It comes back at once on
+     * screen-on, traffic (~0.5 Mbit/s) or trouble on the other connection.
+     */
+    val idleSleep: Boolean = false,
+    /**
+     * Send small packets of low-rate UDP flows (voice, call signalling, DNS)
+     * on every connection, so a loss or delay spike on one does not hit them.
+     * Upload direction; receivers drop the duplicates.
+     */
+    val smallUdpCopies: Boolean = false,
+    /**
      * Experimental: run the engine thread at audio priority (-16) so it wakes
      * faster and stays on fast cores; may cost some battery.
      */

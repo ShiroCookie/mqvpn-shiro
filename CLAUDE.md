@@ -67,6 +67,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | Empfang im Stapel | schon da: Android-Pfade nutzen UDP-GRO (`ANDROID_UDP_GRO`), Senden GSO/sendmmsg |
 | Zickiges WLAN beim Bonding (Labor, `lab/flaky_test.sh`) | Bonding bleibt im Durchsatz meist ≥ 5G allein, aber Einbrüche + hohe Latenz; stirbt das WLAN, entfernt xquic den Pfad 40 s+ nicht → 62 % Ping-Verlust. **PathHealth** (exp12, `mqvpn_config_set_path_health`, INI `[Multipath] PathHealth`, `tick_path_health` in mqvpn_client.c): parkt einen Pfad per `xqc_conn_close_path` (STANDBY ignorieren die WLB-Scheduler), Rückkehr über DEGRADED-Retry nach 10/20/40/60 s, Retry-Budget unberührt (`path_event_ctx_t.hold_us`). Toter Pfad: 8 % statt 62 % Ping-Verlust. exp13: RTT-Regel nicht für die Leitung, die die Last trägt (≥ halb so viel wie die beste andere) – vorher wurde ein dickes, schwankendes 5G neben dünnem WLAN geparkt. Offen: nach Pfadverlust Ping unter Last ~290 statt ~92 ms (schon vorher) |
 | Videocall im Labor (`lab/callsim.py`, `MEASURE=call`) | Low latency (minrtt) ~10 ms/Jitter 0,7 vs wlb 15–20/6, gleicher Durchsatz, bei zickigem WLAN am besten. Mit Download nebenher Call-Download kaputt (p50 160 ms, 58 % zu spät) wegen festem Stream-Rückstau 1024 Pakete → **AdaptiveBacklog** (xquic-Patch `patches/xquic/0001` per `scripts/apply_xquic_patches.sh` aus build.sh/build_android.sh, `mqvpn_backlog_tune` in mqvpn_conn_settings.c, Client + Server, Default an): p50 69 ms, 0 % zu spät, Durchsatz gleich (auch 500 Mbit). Wirkt im Download nur mit Server aus diesem Repo (`homelab/mqvpn-server-update.sh`) |
+| Akku: Leerlauf, Bildschirm aus (`lab/idle_test.sh`) | xquic pingt alle 15 s auf **jedem** Pfad → Pfad B 16 Pakete/min (Funk kaum in Ruhe). **IdleSleep** (exp16, `mqvpn_config_set_idle_sleep`, INI `[Multipath] IdleSleep`, `tick_idle_sleep`): Pfade mit `MQVPN_PATH_FLAG_SLEEPY` (Android: Mobilfunk) werden bei Bildschirm aus + 30 s < 6 KB/s geschlossen (Hold 24 h, `path_fsm_end_hold` beendet ihn) → **0 Pakete/min**; Wecken bei Bildschirm an (`mqvpn_client_set_screen_on`, schickt auch PING auf alle Pfade), > 64 KB/s Verkehr (B trägt nach ~1,3 s) oder wenn der wache Pfad hängt/fehlt. Lab-Hooks: `MQVPN_SLEEPY_IFACE`, `MQVPN_SCREEN_OFF_FILE` |
+| Sprachanruf, zickiges WLAN (`CALL_PKT=160 CALL_KBPS=64 MEASURE=call`, minrtt) | **SmallUdpCopies** (exp16): UDP ≤ 320 B (DNS jede Größe), ≤ 100 Kopien/s je Flow, über `tun_send_redundant` auf alle Pfade. Hoch: Verlust 0,13–0,67 % → 0, „zu spät“ 0,47 → 0, p99 35 → 21 ms. Runter braucht den Server (Reflektor im Labor spiegelt beide Kopien → „runter“-Werte dort nicht aussagekräftig) |
+| Hotel-Login (Captive Portal) | schon gelöst: `NetworkMonitor` nimmt nur Netze mit `NET_CAPABILITY_VALIDATED`, also erst nach dem Login; verliert das WLAN die Validierung → `onLost` |
+| UDP 443 statt 8443 | verworfen: Caddy belegt 443, und L4-Passthrough nach SNI geht nicht – nur das erste Paket der Verbindung trägt SNI, weitere Multipath-Pfade nicht |
 | `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
 
 SOCKS5 (exp9): `SocksServer` lauscht nur auf Tethering-Adressen (Interfaces, die kein eigenes Netz sind; Android 15: LOCAL_NETWORK-Netz zählt als Tethering), Listener + angenommene Sockets per `VpnService.protect()` am VPN vorbei, ausgehende Sockets normal → Tunnel/TCP boost. UDP ASSOCIATE über `UdpRelay`. Stufe 2 (exp10): mit TCP boost übergibt `SocksServer` jede CONNECT-Anfrage (nach Login + DNS in Kotlin) per `MqvpnVpnService.attachProxyStream` an den C-Kern: `mqvpn_client_stream_attach()` (libmqvpn.h, „Socket stream lane“, `MQVPN_SOCK_LANE` in mqvpn_client.c) öffnet einen mqvpn-tcp-Stream wie der TCP-Lane und relayt Socket ↔ Stream selbst; der Android-Reactor pollt die Sockets (`mqvpn_client_stream_pollfds/_on_ready`). Ohne TCP boost/Tunnel → Kotlin-Fallback. Labor: `lab/socks_lane_probe.c`, 85 Mbit/s von 92. Server bleibt unverändert (nur IP-Ziele, DNS macht das Handy).
@@ -80,7 +84,12 @@ letzten Änderung). RECONNECT = `MqvpnManager.restart` → `ACTION_RESTART` → 
 (`isRestarting`: das Disconnected dazwischen beendet den Dienst nicht); PROXY = `MqvpnManager.deliver` →
 `MyVpnService.ACTION_UPDATE_PROXY` (nur SOCKS neu). Verbindungen (Paths) auch ohne vorhandenes Netz schaltbar.
 
-Offene Ideen: nativen TUN-Pfad als
+exp16: „Let mobile data sleep“ (`idleSleep`, Mobilfunk-Pfade mit `PATH_FLAG_SLEEPY`, Bildschirm-Receiver in
+`MqvpnVpnService` → `clientSetScreenOn`) und „Copy call and DNS packets“ (`smallUdpCopies`), beide Standard an und in
+`recommended()`.
+
+Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
+braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 (Akku, Netzwechsel, Standby).
 
@@ -97,7 +106,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp15`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp16`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

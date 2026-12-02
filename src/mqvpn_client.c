@@ -322,6 +322,17 @@ struct mqvpn_client_s {
     uint64_t backlog_next_us;
     void *backlog_conn;       /* the cli_conn_t backlog_cap belongs to */
     uint64_t health_next_us;
+    /* Idle sleep (config.idle_sleep), see tick_idle_sleep */
+    int screen_off;               /* mqvpn_client_set_screen_on(0) */
+    uint64_t screen_off_since_us;
+    uint64_t sleep_next_us;       /* next 1 s sample */
+    uint64_t sleep_busy_us;       /* last sample above the idle rate */
+    uint32_t sleeping;            /* bit i: paths[i] was closed to sleep */
+    uint64_t sleep_path_id[MQVPN_MAX_PATHS];
+    uint64_t sleep_bytes[MQVPN_MAX_PATHS]; /* send+recv at the last sample */
+    uint8_t sleep_stall[MQVPN_MAX_PATHS];  /* samples with data in flight, none back */
+    /* Small UDP copies (config.small_udp_copies): per-flow token buckets */
+    struct { uint32_t key; uint32_t tokens_milli; uint64_t at_us; } copy_flow[64];
     int n_paths;
     int64_t next_path_handle;
     int multipath_ready; /* 1 after cb_ready_to_create_path */
@@ -3729,7 +3740,7 @@ cli_start_connection(mqvpn_client_t *c)
 
     c->conn = conn; /* ownership transfer — cleanup won't free */
 
-    if (c->config.redundant) {
+    if (c->config.redundant || c->config.small_udp_copies) {
         conn->redundant_tx = mqvpn_redundant_tx_new();
         if (!conn->redundant_tx)
             LOG_W(c, "redundant mode alloc failed; sending without redundancy");
@@ -3890,6 +3901,7 @@ mqvpn_client_new(const mqvpn_config_t *cfg, const mqvpn_client_callbacks_t *cbs,
     if (!c) return NULL;
 
     client_init_handle(c, cfg, cbs, user_ctx);
+    for (int i = 0; i < MQVPN_MAX_PATHS; i++) c->sleep_path_id[i] = UINT64_MAX;
 
     /* insecure=1 means xquic never consults cert_verify_cb (verify_mode NONE),
      * so a configured verifier is silently dead. Config is final here, so
@@ -4523,6 +4535,44 @@ hybrid_tcp_syn_policy(const mqvpn_client_t *c)
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
 
+/* Small UDP copies (config.small_udp_copies): a UDP packet of at most
+ * SMALL_UDP_MAX bytes (voice frames, call signalling, game updates; DNS on
+ * port 53 at any size) is copied to every live path, at most
+ * SMALL_UDP_RATE copies per second per flow (token bucket, SMALL_UDP_BURST
+ * deep): a bulk flow's small packets (QUIC ACKs of a download) get a few
+ * copies a second, not one per packet. Flows share 64 buckets by hash. */
+#define SMALL_UDP_MAX   320
+#define SMALL_UDP_RATE  100
+#define SMALL_UDP_BURST 20
+
+static int
+small_udp_copy_ok(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
+{
+    if (!mqvpn_redundant_match(NULL, 0, pkt, len)) return 0; /* UDP only */
+    size_t off = (pkt[0] >> 4) == 4 ? (size_t)(pkt[0] & 0x0f) * 4 : 40;
+    if (off + 4 > len) return 0;
+    if ((pkt[0] >> 4) == 4 && (((unsigned)pkt[6] << 8 | pkt[7]) & 0x1fff) != 0) return 0;
+    uint16_t sport = (uint16_t)(pkt[off] << 8 | pkt[off + 1]);
+    uint16_t dport = (uint16_t)(pkt[off + 2] << 8 | pkt[off + 3]);
+    if (len > SMALL_UDP_MAX && dport != 53 && sport != 53) return 0;
+    uint32_t key = flow_hash_pkt(pkt, (int)len, true);
+    uint64_t now = client_now_us(c);
+    __typeof__(c->copy_flow[0]) *f = &c->copy_flow[key % 64];
+    if (f->key != key) { /* new flow in this bucket */
+        f->key = key;
+        f->tokens_milli = SMALL_UDP_BURST * 1000;
+        f->at_us = now;
+    } else {
+        uint64_t add = (now - f->at_us) * SMALL_UDP_RATE / 1000; /* milli-tokens */
+        uint64_t t = f->tokens_milli + add;
+        f->tokens_milli = t > SMALL_UDP_BURST * 1000 ? SMALL_UDP_BURST * 1000 : (uint32_t)t;
+        f->at_us = now;
+    }
+    if (f->tokens_milli < 1000) return 0;
+    f->tokens_milli -= 1000;
+    return 1;
+}
+
 /* Reorder STAMP/RAW/DROP_MTU decision + both ICMP PTB paths (stamped
  * over-MTU and RAW over-MTU). Computes udp_mss internally. Caller must
  * zero-initialize *do_stamp, *redundant and *peek: early returns (drops before the gate)
@@ -4686,8 +4736,10 @@ tun_decide_lane(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t 
     size_t ptb_mtu = 0;
     mqvpn_rgate_verdict_t rv;
     if (conn->redundant_tx &&
-        mqvpn_redundant_match(c->config.redundant_ports, c->config.n_redundant_ports, pkt,
-                              len)) {
+        (c->config.redundant
+             ? mqvpn_redundant_match(c->config.redundant_ports, c->config.n_redundant_ports,
+                                     pkt, len)
+             : small_udp_copy_ok(c, pkt, len))) {
         /* Redundant packets go out RAW on every path: no stamp, no reorder
          * peek, so no sequence is consumed or committed. */
         *redundant = 1;
@@ -5187,6 +5239,139 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
     free(st.paths_info);
 }
 
+/* ─── Idle sleep (config.idle_sleep) ───
+ *
+ * Battery: every packet on a cellular path, keep-alive included, keeps the
+ * radio in its high-power state for seconds afterwards, and xquic sends a
+ * PING on every path every 15 s. While the screen is off, the connection is
+ * nearly idle and a path without MQVPN_PATH_FLAG_SLEEPY works, the SLEEPY
+ * paths are closed (like a path-health park, with a hold that only a wake
+ * ends) so neither keep-alives nor stray downlink reach that radio. A wake
+ * (screen on, traffic, the awake path stalling or going away) ends the hold:
+ * the path comes back through the retry timer at the next tick. Closing,
+ * rather than STANDBY, takes the path out of both directions with any
+ * server. Sampled once a second. */
+#define SLEEP_SAMPLE_US       1000000ULL
+#define SLEEP_AFTER_US        30000000ULL      /* screen off and quiet this long */
+#define SLEEP_IDLE_BYTES      (6 * 1024)       /* per second, both directions */
+#define SLEEP_WAKE_BYTES      (64 * 1024)      /* per second: ~0.5 Mbit/s */
+#define SLEEP_STALL_SAMPLES   2
+#define SLEEP_HOLD_US         (24ULL * 3600 * 1000000ULL)
+
+static void
+idle_sleep_wake(mqvpn_client_t *c, const char *why, uint64_t now)
+{
+    if (!c->sleeping) return;
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        if (!(c->sleeping & (1u << i))) continue;
+        path_entry_t *p = &c->paths[i];
+        LOG_I(c, "idle sleep: waking %s (%s)", p->name, why);
+        path_fsm_end_hold(c, p, now);
+    }
+    c->sleeping = 0;
+    c->sleep_busy_us = now;
+}
+
+static void
+tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
+{
+    if (!c->config.idle_sleep || !c->conn) return;
+    if (now < c->sleep_next_us) return;
+    c->sleep_next_us = now + SLEEP_SAMPLE_US;
+
+    /* a sleeping slot that left DEGRADED (removed, re-added, woken by the
+     * platform) is no longer ours */
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++)
+        if ((c->sleeping & (1u << i)) && c->paths[i].state != PATH_LC_DEGRADED)
+            c->sleeping &= ~(1u << i);
+
+    xqc_conn_stats_t st = xqc_conn_get_stats(c->engine, &c->conn->cid);
+    uint64_t total = 0;
+    int awake_ok = 0, awake_stalled = 0, sleepy_live = 0;
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        path_entry_t *p = &c->paths[i];
+        const xqc_path_metrics_t *pm = NULL;
+        if (p->state == PATH_LC_ACTIVE && p->xquic_path_live)
+            pm = xqc_find_path_metrics(&st, p->xqc_path_id);
+        if (!pm || pm->path_state != MQVPN_XQC_PATH_STATE_ACTIVE) {
+            c->sleep_path_id[i] = UINT64_MAX;
+            c->sleep_stall[i] = 0;
+            continue;
+        }
+        uint64_t b = pm->path_send_bytes + pm->path_recv_bytes;
+        uint64_t drecv = 0;
+        if (c->sleep_path_id[i] == p->xqc_path_id && b >= c->sleep_bytes[i]) {
+            total += b - c->sleep_bytes[i];
+            drecv = b - c->sleep_bytes[i]; /* send is 0 in xquic metrics, see path health */
+        } else {
+            drecv = 1; /* fresh: not judged */
+        }
+        c->sleep_path_id[i] = p->xqc_path_id;
+        c->sleep_bytes[i] = b;
+        if (p->flags & MQVPN_PATH_FLAG_SLEEPY) {
+            sleepy_live++;
+            continue;
+        }
+        if (drecv == 0 && pm->path_bytes_in_flight > 0) {
+            if (c->sleep_stall[i] < 255) c->sleep_stall[i]++;
+        } else {
+            c->sleep_stall[i] = 0;
+        }
+        if (c->sleep_stall[i] >= SLEEP_STALL_SAMPLES) awake_stalled++;
+        else awake_ok++;
+    }
+    free(st.paths_info);
+
+    if (total > SLEEP_IDLE_BYTES) c->sleep_busy_us = now;
+
+    if (c->sleeping) {
+        if (!c->screen_off) idle_sleep_wake(c, "screen on", now);
+        else if (total > SLEEP_WAKE_BYTES) idle_sleep_wake(c, "traffic", now);
+        else if (!awake_ok) idle_sleep_wake(c, awake_stalled ? "awake path stalled" : "no awake path", now);
+        return;
+    }
+
+    if (!c->screen_off || !sleepy_live || !awake_ok || awake_stalled) return;
+    if (now - c->screen_off_since_us < SLEEP_AFTER_US || now - c->sleep_busy_us < SLEEP_AFTER_US)
+        return;
+    for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
+        path_entry_t *p = &c->paths[i];
+        if (!(p->flags & MQVPN_PATH_FLAG_SLEEPY) || p->state != PATH_LC_ACTIVE ||
+            !p->xquic_path_live)
+            continue;
+        c->health[i].park_hold_us = SLEEP_HOLD_US;
+        if (xqc_conn_close_path(c->engine, &c->conn->cid, p->xqc_path_id) != XQC_OK) {
+            c->health[i].park_hold_us = 0;
+            continue;
+        }
+        c->health[i].have_base = 0;
+        c->sleeping |= 1u << i;
+        LOG_I(c, "idle sleep: %s sleeps (screen off, idle)", p->name);
+    }
+}
+
+int
+mqvpn_client_set_screen_on(mqvpn_client_t *c, int on)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    uint64_t now = client_now_us(c);
+    int off = on ? 0 : 1;
+    if (off == c->screen_off) return MQVPN_OK;
+    c->screen_off = off;
+    if (off) {
+        c->screen_off_since_us = now;
+        return MQVPN_OK;
+    }
+    /* screen on: the user may be about to use the connection. Wake sleeping
+     * paths now, and probe every live path so one that died during standby
+     * is noticed within an RTT. */
+    idle_sleep_wake(c, "screen on", now);
+    if (c->conn && c->engine && c->state == MQVPN_STATE_ESTABLISHED)
+        xqc_conn_send_ping(c->engine, &c->conn->cid, NULL);
+    return MQVPN_OK;
+}
+
 /* Adaptive stream backlog (config.adaptive_backlog), see mqvpn_backlog_tune. */
 static void
 tick_backlog(mqvpn_client_t *c)
@@ -5215,6 +5400,7 @@ tick_path_recovery(mqvpn_client_t *c)
     uint64_t now = client_now_us(c);
     tick_check_all_validations(c, now);
     tick_path_health(c, now);
+    tick_idle_sleep(c, now);
     for (int i = 0; i < c->n_paths; i++) {
         path_entry_t *p = &c->paths[i];
         client_path_residence_check(c, p, now);
