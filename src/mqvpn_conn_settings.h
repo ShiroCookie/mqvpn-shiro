@@ -20,14 +20,20 @@
  * mqvpn_conn_settings.c explains the number. */
 #define MQVPN_STREAM_UNSENT_PACKETS 1024
 
-/* Adaptive stream backlog (config adaptive_backlog): the cap follows the
- * connection's send rate, MQVPN_BACKLOG_TARGET_MS of it, within
- * [MQVPN_BACKLOG_MIN, MQVPN_STREAM_UNSENT_PACKETS]. Call every
- * MQVPN_BACKLOG_PERIOD_US with the last value (0 at first); returns the cap
- * now in force. */
+/* Adaptive backlog (config adaptive_backlog): the stream cap and the
+ * DATAGRAM cap follow the connection's send rate, MQVPN_BACKLOG_TARGET_MS of
+ * it, within [MQVPN_BACKLOG_MIN, MQVPN_STREAM_UNSENT_PACKETS] (stream) and
+ * [MQVPN_DGRAM_BACKLOG_MIN, MQVPN_DGRAM_BACKLOG_MAX] (DATAGRAM). Call every
+ * MQVPN_BACKLOG_PERIOD_US with the last value (0 at first); returns both caps
+ * now in force, packed: MQVPN_BACKLOG_STREAM() / MQVPN_BACKLOG_DGRAM(). */
 #define MQVPN_BACKLOG_TARGET_MS  30
 #define MQVPN_BACKLOG_MIN        128
+#define MQVPN_DGRAM_BACKLOG_MIN  64
+#define MQVPN_DGRAM_BACKLOG_MS   20 /* lab: 30 ms cost ping latency at 160 Mbit/s */
+#define MQVPN_DGRAM_BACKLOG_MAX  1024
 #define MQVPN_BACKLOG_PERIOD_US  200000
+#define MQVPN_BACKLOG_STREAM(v)  ((v) & 0xffffu)
+#define MQVPN_BACKLOG_DGRAM(v)   ((v) >> 16)
 uint32_t mqvpn_backlog_tune(xqc_engine_t *engine, const xqc_cid_t *cid, uint32_t last);
 
 /* Per-request HTTP/3 receive buffer limit (max_body_buf_per_stream), both

@@ -1,8 +1,8 @@
 diff --git a/include/xquic/xquic.h b/include/xquic/xquic.h
-index 514b2d0..de37ec6 100644
+index 514b2d0..3d1a543 100644
 --- a/include/xquic/xquic.h
 +++ b/include/xquic/xquic.h
-@@ -2720,6 +2720,16 @@ XQC_EXPORT_PUBLIC_API
+@@ -2720,6 +2720,26 @@ XQC_EXPORT_PUBLIC_API
  xqc_int_t xqc_conn_mark_path_available(xqc_engine_t *engine, const xqc_cid_t *cid,
                                         uint64_t path_id);
  
@@ -16,26 +16,37 @@ index 514b2d0..de37ec6 100644
 +xqc_int_t xqc_conn_set_max_stream_unsent_packets(xqc_engine_t *engine, const xqc_cid_t *cid,
 +                                                 uint32_t packets);
 +
++/**
++ * Change max_dgram_unsent_packets of a live connection (0 = no cap), e.g. to
++ * keep the DATAGRAM backlog at a few milliseconds of the current path rate.
++ * Takes effect on the next datagram write.
++ * @return XQC_OK, or -XQC_ECONN_NFOUND
++ */
++XQC_EXPORT_PUBLIC_API
++xqc_int_t xqc_conn_set_max_dgram_unsent_packets(xqc_engine_t *engine, const xqc_cid_t *cid,
++                                                uint32_t packets);
++
  /**
   * Mark a path as "frozen", i.e., both peers should not send any traffic on this path.
   * @param cid scid for connection
 diff --git a/scripts/xquic.lds b/scripts/xquic.lds
-index 65a23cc..0917a6c 100644
+index 65a23cc..4050112 100644
 --- a/scripts/xquic.lds
 +++ b/scripts/xquic.lds
-@@ -86,6 +86,7 @@ XQUIC_VERS_1.0 {
+@@ -86,6 +86,8 @@ XQUIC_VERS_1.0 {
          xqc_conn_close_path;
          xqc_conn_mark_path_standby;
          xqc_conn_mark_path_available;
 +        xqc_conn_set_max_stream_unsent_packets;
++        xqc_conn_set_max_dgram_unsent_packets;
          xqc_conn_mark_path_frozen;
          xqc_conn_available_paths;
          xqc_dcid_str_by_scid;
 diff --git a/src/transport/xqc_conn.c b/src/transport/xqc_conn.c
-index f14caad..8aff165 100644
+index ab38d87..b2170b5 100644
 --- a/src/transport/xqc_conn.c
 +++ b/src/transport/xqc_conn.c
-@@ -4500,6 +4500,18 @@ xqc_conn_get_stats_internal(xqc_connection_t *conn, xqc_conn_stats_t *conn_stats
+@@ -4502,6 +4502,30 @@ xqc_conn_get_stats_internal(xqc_connection_t *conn, xqc_conn_stats_t *conn_stats
      xqc_extern_conn_info_print(conn, conn_stats);
  }
  
@@ -48,6 +59,18 @@ index f14caad..8aff165 100644
 +        return -XQC_ECONN_NFOUND;
 +    }
 +    conn->conn_settings.max_stream_unsent_packets = packets;
++    return XQC_OK;
++}
++
++xqc_int_t
++xqc_conn_set_max_dgram_unsent_packets(xqc_engine_t *engine, const xqc_cid_t *cid,
++                                      uint32_t packets)
++{
++    xqc_connection_t *conn = xqc_engine_conns_hash_find(engine, cid, 's');
++    if (!conn) {
++        return -XQC_ECONN_NFOUND;
++    }
++    conn->conn_settings.max_dgram_unsent_packets = packets;
 +    return XQC_OK;
 +}
 +
