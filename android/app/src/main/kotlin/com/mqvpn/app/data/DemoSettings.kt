@@ -70,6 +70,8 @@ data class DemoSettings(
     val socksPort: Int = 1080,
     val socksUser: String = "",
     val socksPass: String = "",
+    /** Find the packet size each connection carries; the server must enable it too. */
+    val pmtud: Boolean = false,
 ) {
     enum class SchedulerChoice { DEFAULT, MIN_RTT, WLB, FAILOVER }
 
@@ -178,6 +180,7 @@ data class DemoSettings(
             pathHealth = pathHealth,
             idleSleep = idleSleep,
             smallUdpCopies = smallUdpCopies,
+            pmtud = pmtud,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,
             ethernetPathEnabled = pathEthernet,

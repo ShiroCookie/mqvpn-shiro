@@ -69,6 +69,7 @@ class SettingsRepository @Inject constructor(
         val SOCKS_PORT = intPreferencesKey("socks_port")
         val SOCKS_USER = stringPreferencesKey("socks_user")
         val SOCKS_PASS = stringPreferencesKey("socks_pass")
+        val PMTUD = booleanPreferencesKey("pmtud")
         val SCHEMA = intPreferencesKey("settings_schema_version")
     }
 
@@ -141,6 +142,7 @@ class SettingsRepository @Inject constructor(
                 socksPort = prefs[Keys.SOCKS_PORT] ?: defaults.socksPort,
                 socksUser = prefs[Keys.SOCKS_USER] ?: defaults.socksUser,
                 socksPass = prefs[Keys.SOCKS_PASS] ?: defaults.socksPass,
+                pmtud = prefs[Keys.PMTUD] ?: defaults.pmtud,
             )
         }
 
@@ -183,6 +185,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.AUTO_RECONNECT] = newSettings.autoReconnect
             prefs[Keys.SCHEDULER] = newSettings.scheduler
             prefs[Keys.BACKUP_PATHS] = newSettings.backupPaths
+            prefs[Keys.PMTUD] = newSettings.pmtud
         }
     }
 }
