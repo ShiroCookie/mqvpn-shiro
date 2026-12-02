@@ -160,3 +160,9 @@ Zählt die Pakete auf Pfad B (`cb`, steht für Mobilfunk) in 60 s Leerlauf bei
 und „Bildschirm an“. Der Linux-Client hat keinen Bildschirm: `MQVPN_SCREEN_OFF_FILE`
 (Datei vorhanden = aus) und `MQVPN_SLEEPY_IFACE=cb` ersetzen, was die Android-App meldet.
 Ergebnis: 16 → 0 Pakete/min auf B; Download weckt B nach ~1,3 s, Bildschirm an sofort.
+
+## dgram_cap_test.sh – Rückstau für UDP (upstream #447)
+
+UDP-Flut (`iperf3 -u -R`, `UDP=…`) durch den Tunnel und daneben ein Ping mit 50 Hz; vergleicht
+die feste Grenze 256 (`CAPS="256"`) mit der zeitbasierten (`CAPS="0"`, 20 ms der Rate).
+`MQVPN_DGRAM_CAP` gilt für Client und Server. Ergebnisse siehe CLAUDE.md.

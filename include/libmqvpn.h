@@ -791,7 +791,7 @@ MQVPN_API int mqvpn_config_set_ack_any_path(mqvpn_config_t *cfg, int enable);
 MQVPN_API int mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable);
 
 /* Client only. 1 = battery saver: while the screen is off
- * (mqvpn_client_set_screen_on), the connection has been nearly idle for 30 s
+ * (mqvpn_client_set_screen_on), the connection has been nearly idle for 2 min
  * and a path without MQVPN_PATH_FLAG_SLEEPY works, SLEEPY paths are closed so
  * neither keep-alives nor stray packets wake their radio. They come back at
  * once on screen-on, on traffic above ~0.5 Mbit/s, or when the awake path

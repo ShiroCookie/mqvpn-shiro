@@ -28,7 +28,7 @@ run() { # label, IdleSleep true|false
     ip -n lc route replace 10.9.9.9/32 via 192.168.10.254 dev ca metric 100
     ip -n lc route replace 10.9.9.9/32 via 192.168.20.254 dev cb metric 200
     touch $SCREEN
-    ip netns exec lc env MQVPN_SLEEPY_IFACE=cb MQVPN_SCREEN_OFF_FILE=$SCREEN $M --config $cfg >$log 2>&1 &
+    ip netns exec lc env MQVPN_SLEEP_AFTER_S=30 MQVPN_SLEEPY_IFACE=cb MQVPN_SCREEN_OFF_FILE=$SCREEN $M --config $cfg >$log 2>&1 &
     for i in $(seq 1 30); do ip -n lc link show mqvpn0 >/dev/null 2>&1 && break; sleep 0.5; done
     ip -n lc route replace 45.10.0.0/24 dev mqvpn0
     sleep 40 # Bildschirm aus + 30 s ruhig

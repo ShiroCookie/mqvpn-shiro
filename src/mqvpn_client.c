@@ -68,6 +68,11 @@
  * this window, so a dead first-listed path triggers reconnect (and primary_path_idx
  * rotation, issue #46) rather than waiting for xquic's idle_time_out (120s). */
 #define HANDSHAKE_STALL_TIMEOUT_MS 5000
+/* How long path creation may keep failing for want of a path ID before the
+ * client takes it that the server grants no more on this connection (see
+ * activate_via_xquic_classify): the second retry of a new path (5 s, then
+ * 10 s later), well within its retry budget (about two minutes). */
+#define PATH_ID_GRANT_TIMEOUT_US (15ULL * 1000000)
 /* PATH_RECREATE_* and PATH_STABLE_THRESHOLD_US relocated to path_state_machine.h
  * for PR4 — shared with path_state_machine.c. */
 
@@ -176,6 +181,18 @@ struct cli_conn_s {
     /* Test seam: NULL in production (the real xquic sends). */
     mqvpn_test_send_fn test_send;
     void *test_send_ud;
+
+    /* Path IDs (draft-21 §3.2.1): when xqc_conn_create_path first failed
+     * with -XQC_EMP_NO_AVAIL_PATH_ID since the last path it created (xquic
+     * then sends PATHS_BLOCKED), and whether the server has since let
+     * PATH_ID_GRANT_TIMEOUT_US pass without granting one: 0 no, 1 yes (for
+     * tick_path_id_watchdog), 2 reported with auto-reconnect off, 3 closing
+     * to reconnect. */
+    uint64_t path_id_blocked_since_us;
+    int path_ids_exhausted;
+    /* paths created on this connection (each takes a path ID for good);
+     * idle sleep stops once MQVPN_SLEEP_PATH_ID_BUDGET are used */
+    uint32_t path_ids_used;
 
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     /* H2: lwIP TCP-lane stack. Created at tunnel-ready (needs the resolved
@@ -3210,7 +3227,31 @@ create_xquic_path(mqvpn_client_t *c, const path_entry_t *p, uint64_t *out_path_i
 {
     int path_status = client_path_is_backup(c, p, 0) ? 1 : 0;
     *out_path_id = 0;
-    return xqc_conn_create_path(c->engine, &c->conn->cid, out_path_id, path_status);
+    xqc_int_t ret =
+        xqc_conn_create_path(c->engine, &c->conn->cid, out_path_id, path_status);
+    if (ret == 0) {
+        c->conn->path_id_blocked_since_us = 0;
+        if (c->conn->path_ids_exhausted == 1) c->conn->path_ids_exhausted = 0;
+        c->conn->path_ids_used++;
+    } else if (ret == -XQC_EMP_NO_AVAIL_PATH_ID) {
+        /* Transient while the server's grant is on its way. A grant takes
+         * two round trips (MAX_PATH_ID, then the new path IDs' connection
+         * IDs both ways), and each frame lost on the way waits for a
+         * retransmission, so a lossy link or a short outage can hold it up
+         * for seconds. No frame says that a server grants no more (an mqvpn
+         * server stops at max_path_id_grant_max_value, its lifetime cap), so
+         * only PATH_ID_GRANT_TIMEOUT_US of refusals is taken to mean that it
+         * will not on this connection: tick_path_id_watchdog reconnects.
+         * (upstream PR #383) */
+        uint64_t now = client_now_us(c);
+        if (c->conn->path_id_blocked_since_us == 0) {
+            c->conn->path_id_blocked_since_us = now;
+        } else if (now - c->conn->path_id_blocked_since_us >= PATH_ID_GRANT_TIMEOUT_US &&
+                   c->conn->path_ids_exhausted == 0) {
+            c->conn->path_ids_exhausted = 1;
+        }
+    }
+    return ret;
 }
 
 /* Classify an xqc_conn_create_path() result per spec §6.6. */
@@ -5363,7 +5404,7 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
  * Battery: every packet on a cellular path, keep-alive included, keeps the
  * radio in its high-power state for seconds afterwards, and xquic sends a
  * PING on every path every 15 s. While the screen is off, the connection is
- * nearly idle and a path without MQVPN_PATH_FLAG_SLEEPY works, the SLEEPY
+ * nearly idle (2 min) and a path without MQVPN_PATH_FLAG_SLEEPY works, the SLEEPY
  * paths are closed (like a path-health park, with a hold that only a wake
  * ends) so neither keep-alives nor stray downlink reach that radio. A wake
  * (screen on, traffic, the awake path stalling or going away) ends the hold:
@@ -5371,7 +5412,11 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
  * rather than STANDBY, takes the path out of both directions with any
  * server. Sampled once a second. */
 #define SLEEP_SAMPLE_US       1000000ULL
-#define SLEEP_AFTER_US        30000000ULL      /* screen off and quiet this long */
+#define SLEEP_AFTER_US        120000000ULL     /* screen off and quiet this long */
+/* Every sleep/wake costs a path ID for good, and a server grants about 128
+ * per connection (then upstream #383 reconnects the whole tunnel): sleep
+ * only while plenty are left for real network changes and health parks. */
+#define MQVPN_SLEEP_PATH_ID_BUDGET 80
 #define SLEEP_IDLE_BYTES      (6 * 1024)       /* per second, both directions */
 #define SLEEP_WAKE_BYTES      (64 * 1024)      /* per second: ~0.5 Mbit/s */
 #define SLEEP_STALL_SAMPLES   2
@@ -5451,8 +5496,13 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
     }
 
     if (!c->screen_off || !sleepy_live || !awake_ok || awake_stalled) return;
-    if (now - c->screen_off_since_us < SLEEP_AFTER_US || now - c->sleep_busy_us < SLEEP_AFTER_US)
-        return;
+    if (c->conn->path_ids_used >= MQVPN_SLEEP_PATH_ID_BUDGET) return;
+    static uint64_t after_us;
+    if (!after_us) { /* lab: MQVPN_SLEEP_AFTER_S shortens the wait */
+        const char *e = getenv("MQVPN_SLEEP_AFTER_S");
+        after_us = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000000ULL : SLEEP_AFTER_US;
+    }
+    if (now - c->screen_off_since_us < after_us || now - c->sleep_busy_us < after_us) return;
     for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
         path_entry_t *p = &c->paths[i];
         if (!(p->flags & MQVPN_PATH_FLAG_SLEEPY) || p->state != PATH_LC_ACTIVE ||
@@ -5507,7 +5557,9 @@ tick_backlog(mqvpn_client_t *c)
     c->backlog_next_us = now + MQVPN_BACKLOG_PERIOD_US;
     uint32_t cap = mqvpn_backlog_tune(c->engine, &c->conn->cid, c->backlog_cap);
     if (cap != c->backlog_cap && getenv("MQVPN_BACKLOG_DEBUG"))
-        LOG_I(c, "stream backlog cap %u -> %u packets", c->backlog_cap, cap);
+        LOG_I(c, "backlog caps stream %u -> %u, datagram %u -> %u packets",
+              MQVPN_BACKLOG_STREAM(c->backlog_cap), MQVPN_BACKLOG_STREAM(cap),
+              MQVPN_BACKLOG_DGRAM(c->backlog_cap), MQVPN_BACKLOG_DGRAM(cap));
     c->backlog_cap = cap;
 }
 
@@ -5600,6 +5652,52 @@ tick_handshake_watchdog(mqvpn_client_t *c)
     }
 }
 
+/* ─── Tick: path ID watchdog ─── */
+
+/* A server grants new path IDs only up to its lifetime cap for the
+ * connection (an mqvpn server: max_path_id_grant_max_value = 128), and a
+ * closed path keeps its ID until the connection ends, so every remove/add of
+ * a path (a WAN that failed and came back) uses one up. Past the cap a path
+ * can no longer be added to this connection; reconnect so it can join a new
+ * one (the slots are re-added as after any reconnect). */
+static void
+tick_path_id_watchdog(mqvpn_client_t *c)
+{
+    if (c->shutting_down || !c->engine || !c->conn) return;
+    /* A PENDING slot refused for want of a path ID is not retried: it waits
+     * for ready_to_create_path, which never comes once the server stopped
+     * granting. So the timeout is checked here too, not only on a retry. */
+    cli_conn_t *conn = c->conn;
+    uint64_t now = client_now_us(c);
+    if (conn->path_ids_exhausted == 0 && conn->path_id_blocked_since_us &&
+        now - conn->path_id_blocked_since_us >= PATH_ID_GRANT_TIMEOUT_US) {
+        int waiting = 0;
+        for (int i = 0; i < c->n_paths; i++) {
+            const path_entry_t *p = &c->paths[i];
+            if (p->state == PATH_LC_PENDING || p->state == PATH_LC_CREATE_WAIT ||
+                (p->state == PATH_LC_DEGRADED && p->recreate_after_us <= now))
+                waiting = 1;
+        }
+        if (waiting) conn->path_ids_exhausted = 1;
+        else conn->path_id_blocked_since_us = 0; /* nobody waits any more */
+    }
+    if (conn->path_ids_exhausted != 1) return;
+
+    if (!c->config.reconnect_enable) {
+        c->conn->path_ids_exhausted = 2;
+        LOG_W(c, "no path ID left on this connection (PATHS_BLOCKED unanswered); "
+                 "new paths cannot join until it is rebuilt");
+        return;
+    }
+
+    c->conn->path_ids_exhausted = 3; /* closing: once per connection */
+    LOG_W(c, "no path ID left on this connection (PATHS_BLOCKED unanswered); "
+             "reconnecting so new paths can join");
+    /* As in tick_handshake_watchdog: the main_logic call below drains the
+     * close and fires cb_h3_conn_close, which arms the reconnect timer. */
+    xqc_h3_conn_close(c->engine, &c->conn->cid);
+}
+
 /* ─── Tick ─── */
 
 /* Redundant mode, every 100 ms: re-sync the tracker's slot bindings; while some
@@ -5646,6 +5744,7 @@ mqvpn_client_tick(mqvpn_client_t *c)
     ASSERT_TICK_THREAD(c);
 
     tick_handshake_watchdog(c);
+    tick_path_id_watchdog(c);
     /* normally drained from dgram_write_notify; this only keeps a queue that
      * missed one from waiting forever */
     if (c->conn) cli_fq_drain(c, c->conn);
