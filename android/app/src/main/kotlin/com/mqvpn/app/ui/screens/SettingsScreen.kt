@@ -114,7 +114,7 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        if (!editable) Text("Disconnect to change settings.", color = c.t2, fontSize = 12.5.sp, lineHeight = 19.sp)
+        if (!editable) Text("Connecting… settings unlock in a moment.", color = c.t2, fontSize = 12.5.sp, lineHeight = 19.sp)
         saveError?.let { Text(it, color = c.red, fontSize = 12.sp) }
 
         // One tap to the lab-measured best setup (DemoSettings.recommended).
@@ -262,6 +262,11 @@ fun SettingsScreen(
                         "Carry TCP over its own lane — " + s.hybridTcpModeEnum().name.lowercase().replaceFirstChar(Char::uppercase),
                         s.hybridEnabled, editable, last = false, onOpen = { onNavigate("hybridDetail") },
                     ) { v -> settingsVm.update { it.copy(hybridEnabled = v) } }
+                    ToggleRow(
+                        "Apply changes automatically",
+                        "During a session, changed settings take effect on their own a moment after your last edit (a short reconnect). Off: use Apply.",
+                        s.autoApply, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(autoApply = v) } }
                     ToggleRow(
                         "Park a misbehaving connection",
                         "If one connection turns much slower than the others or stops delivering (e.g. hotel Wi-Fi in the evening), take it out for 10–60 s, then try it again",

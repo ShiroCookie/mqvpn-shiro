@@ -100,7 +100,7 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                 card.active -> "Active" to c.green
                 else -> "Ready" to c.t2
             }
-            MqCard(Modifier.alpha(if (card.available) 1f else 0.55f), PaddingValues14) {
+            MqCard(Modifier.alpha(if (card.available) 1f else 0.75f), PaddingValues14) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Icon(card.type.icon(), contentDescription = null, tint = if (on && card.available) c.accent else c.t2, modifier = Modifier.size(22.dp))
@@ -121,10 +121,14 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                             Text("${fmtMbps(card.rateBps)} Mbps", color = c.t2, fontSize = 11.sp, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
                         }
                     }
-                    if (card.available && backupMode) {
+                    // also for a connection that is not there now: the choice applies when it appears
+                    if (backupMode) {
                         Segmented(ROLE_OPTIONS, s.roleOf(t.type, on), editable) { want -> apply { it.withRole(t.type, want, t.set) } }
-                    } else if (card.available) {
+                    } else {
                         UseOffSegmented(on, editable) { want -> apply { t.set(it, want) } }
+                    }
+                    if (!card.available && on) {
+                        Text("Used as soon as it is available", color = c.t2, fontSize = 11.sp)
                     }
                 }
             }

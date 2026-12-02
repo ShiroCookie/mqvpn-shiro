@@ -56,6 +56,35 @@ class MqvpnManager(private val context: Context) {
         )
     }
 
+    /**
+     * Apply [config] to the running session: the service ends it and starts
+     * a new one with [config] (a reconnect, a few seconds). Without a running
+     * service this is [connect]. [vpnState] passes Disconnected briefly;
+     * [MqvpnVpnService.isRestarting] tells the service it is not the end.
+     */
+    @MainThread
+    fun restart(config: MqvpnConfig, serviceClass: Class<out MqvpnVpnService>) {
+        config.hostIdentifierError()?.let { throw IllegalArgumentException(it) }
+        context.startForegroundService(
+            Intent(context, serviceClass)
+                .setAction(ACTION_RESTART)
+                .putExtra(EXTRA_CONFIG_JSON, config.toJson()),
+        )
+    }
+
+    /**
+     * Hand [config] to the running service under an app-defined [action]
+     * (e.g. settings the service applies without a reconnect). No-op without
+     * a running service.
+     */
+    @MainThread
+    fun deliver(config: MqvpnConfig, serviceClass: Class<out MqvpnVpnService>, action: String) {
+        if (SessionStore.service == null) return
+        context.startService(
+            Intent(context, serviceClass).setAction(action).putExtra(EXTRA_CONFIG_JSON, config.toJson()),
+        )
+    }
+
     /** Disconnect the VPN; [vpnState] turns Disconnected once the session is torn down. */
     @MainThread
     fun disconnect() {
@@ -69,6 +98,7 @@ class MqvpnManager(private val context: Context) {
     fun generateKey(): String = MqvpnSdk.generateKey()
 
     companion object {
-        internal const val EXTRA_CONFIG_JSON = "mqvpn_config_json"
+        const val EXTRA_CONFIG_JSON = "mqvpn_config_json"
+        const val ACTION_RESTART = "com.mqvpn.sdk.RESTART"
     }
 }

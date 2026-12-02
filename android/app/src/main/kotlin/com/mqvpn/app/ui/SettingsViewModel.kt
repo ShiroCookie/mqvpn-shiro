@@ -7,6 +7,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.mqvpn.app.data.ConnectGate
+import com.mqvpn.app.data.applyKind
+import com.mqvpn.app.data.ApplyKind
 import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.app.data.LinkParser
 import com.mqvpn.app.data.ServerAddressField
@@ -44,15 +46,15 @@ class SettingsViewModel @Inject constructor(
     private val _loadError = MutableStateFlow<String?>(null)
     val loadError: StateFlow<String?> = _loadError.asStateFlow()
 
-    /** False while a session is live (Connecting/Connected/Reconnecting) or a connect is under way: the settings are locked. */
-    val isEditable: StateFlow<Boolean> = combine(manager.vpnState, gate.requested) { s, r -> s.isEditableState() && !r }
-        .stateIn(
-            viewModelScope, SharingStarted.Eagerly,
-            manager.vpnState.value.isEditableState() && !gate.requested.value,
-        )
+    /**
+     * False only while a connect is being handed over: settings stay editable
+     * during a session; changes reach it through [pendingApply] (apply bar).
+     */
+    val isEditable: StateFlow<Boolean> = gate.requested.map { r -> !r }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, !gate.requested.value)
 
-    // The guard for edits: reads the sources, since a stateIn cache can lag them by a dispatch.
-    private fun canEdit() = manager.vpnState.value.isEditableState() && !gate.requested.value
+    // The guard for edits: reads the source, since a stateIn cache can lag it by a dispatch.
+    private fun canEdit() = !gate.requested.value
 
     private val _saveError = MutableStateFlow<String?>(null)
     /** A failed DataStore write; the draft keeps the edit. */
@@ -178,6 +180,22 @@ class SettingsViewModel @Inject constructor(
         return true
     }
 
+    /**
+     * What the draft would change in the running session (NONE without one).
+     * A session started before this process (app restarted while the VPN ran)
+     * adopts the saved settings as its config.
+     */
+    val pendingApply: StateFlow<ApplyKind> = combine(_draft, gate.active, manager.vpnState) { d, active, st ->
+        val live = st is MqvpnState.Connected || st is MqvpnState.Reconnecting
+        if (!live || d == null || !d.isValid()) return@combine ApplyKind.NONE
+        val wanted = runCatching { d.toMqvpnConfig() }.getOrNull() ?: return@combine ApplyKind.NONE
+        if (active == null) {
+            gate.setActive(wanted)
+            return@combine ApplyKind.NONE
+        }
+        applyKind(active, wanted)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, ApplyKind.NONE)
+
     private val _linkPrompt = MutableStateFlow<LinkPrompt?>(null)
     val linkPrompt: StateFlow<LinkPrompt?> = _linkPrompt.asStateFlow()
 
@@ -218,7 +236,7 @@ class SettingsViewModel @Inject constructor(
         val draft = _draft.value ?: return
         if (shown.busy) return
         if (!canEdit()) {
-            _linkPrompt.value = shown.copy(error = "Disconnect first")
+            _linkPrompt.value = shown.copy(error = "Connecting – try again in a moment")
             return
         }
         val next = draft.withLink(link)
@@ -230,7 +248,7 @@ class SettingsViewModel @Inject constructor(
         val beforeAddressText = addressText.value
         val beforeUnsaved = requestedGen != landedGen.value
         if (!update { next }) {
-            _linkPrompt.value = shown.copy(error = "Disconnect first")
+            _linkPrompt.value = shown.copy(error = "Connecting – try again in a moment")
             return
         }
         _keyShown.value = false
@@ -283,10 +301,6 @@ private fun DemoSettings.fieldErrors(): Map<String, String> = buildMap {
     if (!pathPolicyValid()) put("paths", "Turn on at least one connection type")
 }
 
-private fun MqvpnState.isEditableState(): Boolean = when (this) {
-    MqvpnState.Disconnected, is MqvpnState.Error -> true
-    MqvpnState.Connecting, is MqvpnState.Reconnecting, is MqvpnState.Connected -> false
-}
 
 sealed interface LinkPrompt {
     /** [server] is "host:port" via ServerAddressField.format. [error] is set when apply was refused or the save failed. */

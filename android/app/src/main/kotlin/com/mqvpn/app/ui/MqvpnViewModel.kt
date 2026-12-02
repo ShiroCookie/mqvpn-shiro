@@ -6,7 +6,9 @@ package com.mqvpn.app.ui
 import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mqvpn.app.data.ApplyKind
 import com.mqvpn.app.data.ConnectGate
+import com.mqvpn.app.data.applyKind
 import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.app.service.MyVpnService
 import com.mqvpn.sdk.core.MqvpnManager
@@ -111,6 +113,7 @@ class MqvpnViewModel(
                 publishEvents()
                 when (it) {
                     is MqvpnState.Connected, is MqvpnState.Reconnecting -> {
+                        if (it is MqvpnState.Connected) gate.restartPending = false
                         if (it is MqvpnState.Connected) {
                             // Prefer the service's timestamp: a re-attached UI
                             // (activity recreated, task swiped away) then shows
@@ -128,6 +131,11 @@ class MqvpnViewModel(
                         }
                     }
                     is MqvpnState.Disconnected, is MqvpnState.Error -> {
+                        // a settings apply passes Disconnected on its way to the new session
+                        if (!(gate.restartPending && it is MqvpnState.Disconnected)) {
+                            gate.restartPending = false
+                            gate.setActive(null)
+                        }
                         tickerJob?.cancel()
                         tickerJob = null
                         bandwidth.clear()
@@ -190,6 +198,7 @@ class MqvpnViewModel(
             try {
                 val cfg = settings.toMqvpnConfig()
                 manager.connect(cfg, MyVpnService::class.java)
+                gate.setActive(cfg)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -202,7 +211,33 @@ class MqvpnViewModel(
     }
 
     fun disconnect() {
+        gate.restartPending = false
         manager.disconnect()
+    }
+
+    /**
+     * Apply [settings] to the running session: only the proxy changed → the
+     * service restarts the SOCKS server; otherwise a reconnect with the new
+     * config. Returns false when there is nothing to apply.
+     */
+    fun apply(settings: DemoSettings): Boolean {
+        if (!settings.isValid()) return false
+        val cfg = runCatching { settings.toMqvpnConfig() }.getOrNull() ?: return false
+        return when (applyKind(gate.active.value, cfg)) {
+            ApplyKind.NONE -> false
+            ApplyKind.PROXY -> {
+                manager.deliver(cfg, MyVpnService::class.java, MyVpnService.ACTION_UPDATE_PROXY)
+                gate.setActive(cfg)
+                true
+            }
+            ApplyKind.RECONNECT -> {
+                gate.restartPending = true
+                runCatching { manager.restart(cfg, MyVpnService::class.java) }
+                    .onFailure { gate.restartPending = false; _connectError.value = "Apply failed: ${it.message}" }
+                gate.setActive(cfg)
+                true
+            }
+        }
     }
 
     fun prepareVpn(): Intent? = manager.prepareVpn()
