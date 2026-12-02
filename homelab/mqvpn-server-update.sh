@@ -35,6 +35,9 @@ BACKUP="$BIN.previous"
 info "Server-Programm: $BIN"
 
 restart_or_restore() {
+    # Drop-ins (z. B. wait-route.conf) oder ein neuer Installer können die Unit
+    # geändert haben – sonst warnt systemd und startet mit der alten Definition.
+    systemctl daemon-reload || true
     systemctl restart "$UNIT" || true
     sleep 2
     if systemctl is-active --quiet "$UNIT"; then
