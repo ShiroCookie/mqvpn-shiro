@@ -282,6 +282,11 @@ fun SettingsScreen(
                         "Saves battery: with the screen off and nothing going on for 30 s, mobile data rests while Wi-Fi works. Back at once on screen-on, traffic or a Wi-Fi problem",
                         s.idleSleep, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(idleSleep = v) } }
+                    ToggleRow(
+                        "Adjust packet size automatically",
+                        "For networks that drop large packets. The server must have PMTUD on too.",
+                        s.pmtud, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(pmtud = v) } }
                     ToggleRow("Bluetooth connections", "Allow a paired phone's internet as an extra path", s.bluetoothPathEnabled, editable, last = true) { v ->
                         // Same rule as Paths: never leave zero enabled connections.
                         if (v || s.copy(bluetoothPathEnabled = false).pathPolicyValid()) {
