@@ -43,6 +43,19 @@ class SessionHistoryTest {
     }
 
     @Test
+    fun tcpBoostTrafficCountsViaPathCounters() {
+        // TCP boost downloads never reach VpnStats.bytesRx (DATAGRAM only)
+        val a = SessionAccumulator(0, "", "")
+        a.onTick(0, VpnStats(bytesRx = 0, bytesTx = 0), listOf(path("wlan0", 0, 0)))
+        a.onTick(sec, VpnStats(bytesRx = 10_000, bytesTx = 5_000), listOf(path("wlan0", 4_000_000, 6_000)))
+        val r = a.snapshot(endMs = 2000, reason = EndReason.DISCONNECTED)
+        assertEquals(4_000_000, r.bytesRx)
+        assertEquals(6_000, r.bytesTx)
+        assertEquals(32_000_000, r.peakDlBps)
+        assertEquals(32_000_000, r.avgDlBps)
+    }
+
+    @Test
     fun counterResetOnReconnectKeepsEarlierBytes() {
         val a = SessionAccumulator(0, "", "")
         a.onTick(0, VpnStats(bytesRx = 0), emptyList())

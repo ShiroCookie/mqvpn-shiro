@@ -64,14 +64,21 @@ class SessionAccumulator(
     fun onTick(nowNanos: Long, stats: VpnStats, paths: List<PathInfo>) {
         val prevNanos = lastNanos
         lastNanos = nowNanos
-        val dRx = rx.update(stats.bytesRx)
-        val dTx = tx.update(stats.bytesTx)
+        // VpnStats.bytesRx/Tx count only DATAGRAM traffic: TCP boost (streams)
+        // is missing there, but not in the path counters. Rates and peaks take
+        // whichever saw more.
+        var dRx = rx.update(stats.bytesRx)
+        var dTx = tx.update(stats.bytesTx)
         sent.update(stats.dgramSent)
         lost.update(stats.dgramLost)
+        var pRx = 0L
+        var pTx = 0L
         paths.groupBy { it.iface }.forEach { (iface, ps) ->
-            pathRx.getOrPut(iface) { Counter() }.update(ps.sumOf { it.bytesRx })
-            pathTx.getOrPut(iface) { Counter() }.update(ps.sumOf { it.bytesTx })
+            pRx += pathRx.getOrPut(iface) { Counter() }.update(ps.sumOf { it.bytesRx })
+            pTx += pathTx.getOrPut(iface) { Counter() }.update(ps.sumOf { it.bytesTx })
         }
+        dRx = maxOf(dRx, pRx)
+        dTx = maxOf(dTx, pTx)
         if (stats.srttMs > 0) {
             srttSum += stats.srttMs
             srttCount++
@@ -114,8 +121,9 @@ class SessionAccumulator(
             server = server,
             mode = mode,
             connectedMs = connectedMs,
-            bytesRx = rx.total,
-            bytesTx = tx.total,
+            // see onTick: the path counters include TCP boost
+            bytesRx = maxOf(rx.total, pathRx.values.sumOf { it.total }),
+            bytesTx = maxOf(tx.total, pathTx.values.sumOf { it.total }),
             paths = pathRx.keys.map {
                 PathTotal(it, pathRx.getValue(it).total, pathTx.getValue(it).total, pathActiveMs[it] ?: 0L)
             }.filter { it.bytesRx > 0 || it.bytesTx > 0 || it.activeMs > 0 },

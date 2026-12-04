@@ -77,7 +77,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | UDP 443 statt 8443 | verworfen: Caddy belegt 443, und L4-Passthrough nach SNI geht nicht – nur das erste Paket der Verbindung trägt SNI, weitere Multipath-Pfade nicht |
 | DATAGRAM-Grenze fest 256 (upstream #447) vs zeitbasiert (`lab/dgram_cap_test.sh`, UDP-Flut runter + 50-Hz-Ping) | **AdaptiveBacklog** stellt jetzt auch `max_dgram_unsent_packets` nach (20 ms der Rate, 64–1024; xquic-Patch 0001 `xqc_conn_set_max_dgram_unsent_packets`; `MQVPN_DGRAM_CAP=<n>` pinnt im Labor). 300+200 Mbit: 214 → 360 Mbit/s, Ping-Verlust 51 → 15 %; 100+60: gleich, Ping 38 → 40 ms, Verlust 0,4 → 0 %; 50+20: Ping p50 63 → 50 ms. 30 ms war bei 160 Mbit schlechter (Ping 50 ms) |
 | Pfad-IDs | jede Neuanlage eines Pfads (Netzwechsel, PathHealth-Park, IdleSleep) kostet eine ID für immer, Server gibt ~128 je Verbindung → danach kam der Pfad nie wieder. #383-Port: nach 15 s ohne Grant Reconnect. IdleSleep schläft nur bis 80 benutzte IDs (`MQVPN_SLEEP_PATH_ID_BUDGET`) und erst nach **2 min** Ruhe (Labor: `MQVPN_SLEEP_AFTER_S`) |
-| `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen |
+| `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen. exp18: Sitzungs-Historie (Summen, Schnitt, Spitze) und Stats-Seite nehmen das Maximum aus Tunnel- und Pfadzählern |
 
 SOCKS5 (exp9): `SocksServer` lauscht nur auf Tethering-Adressen (Interfaces, die kein eigenes Netz sind; Android 15: LOCAL_NETWORK-Netz zählt als Tethering), Listener + angenommene Sockets per `VpnService.protect()` am VPN vorbei, ausgehende Sockets normal → Tunnel/TCP boost. UDP ASSOCIATE über `UdpRelay`. Stufe 2 (exp10): mit TCP boost übergibt `SocksServer` jede CONNECT-Anfrage (nach Login + DNS in Kotlin) per `MqvpnVpnService.attachProxyStream` an den C-Kern: `mqvpn_client_stream_attach()` (libmqvpn.h, „Socket stream lane“, `MQVPN_SOCK_LANE` in mqvpn_client.c) öffnet einen mqvpn-tcp-Stream wie der TCP-Lane und relayt Socket ↔ Stream selbst; der Android-Reactor pollt die Sockets (`mqvpn_client_stream_pollfds/_on_ready`). Ohne TCP boost/Tunnel → Kotlin-Fallback. Labor: `lab/socks_lane_probe.c`, 85 Mbit/s von 92. Server bleibt unverändert (nur IP-Ziele, DNS macht das Handy).
 
@@ -112,7 +112,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp17`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp18`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

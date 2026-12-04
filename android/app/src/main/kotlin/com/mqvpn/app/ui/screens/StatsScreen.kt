@@ -79,8 +79,9 @@ fun StatsScreen(
                 Column {
                     // elapsed is null while Reconnecting (it restarts on the new session)
                     KvRow("Session time", elapsed?.let(::fmtElapsed) ?: "—", c, false)
-                    KvRow("Data received", fmtBytes(stats.bytesRx), c, false)
-                    KvRow("Data sent", fmtBytes(stats.bytesTx), c, false)
+                    // stats.bytesRx/Tx miss TCP boost; the path counters have it
+                    KvRow("Data received", fmtBytes(maxOf(stats.bytesRx, livePaths.sumOf { it.bytesRx })), c, false)
+                    KvRow("Data sent", fmtBytes(maxOf(stats.bytesTx, livePaths.sumOf { it.bytesTx })), c, false)
                     KvRow("Latency", "${stats.srttMs} ms", c, false)
                     // lossPct is a fraction (0.02 = 2%)
                     KvRow("Packet loss", loss?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", c, true)
