@@ -8,6 +8,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.IpPrefix
 import android.os.Build
@@ -118,6 +119,14 @@ class MyVpnService : MqvpnVpnService() {
         }
 
         config.dnsServers.forEach { builder.addDnsServer(it) }
+        for (pkg in config.excludedApps) {
+            if (pkg == packageName) continue
+            try {
+                builder.addDisallowedApplication(pkg)
+            } catch (e: PackageManager.NameNotFoundException) {
+                Log.w(TAG, "excluded app $pkg not installed")
+            }
+        }
         if (Build.VERSION.SDK_INT >= 33 && config.excludedRoutes.isNotEmpty()) {
             applyExcludedRoutes(builder, info, config.excludedRoutes)
         }

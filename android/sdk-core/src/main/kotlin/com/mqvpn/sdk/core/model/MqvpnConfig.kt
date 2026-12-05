@@ -159,6 +159,12 @@ data class MqvpnConfig(
      */
     val excludedRoutes: List<String> = emptyList(),
     /**
+     * Apps (package names) that bypass the VPN and use the phone's own network
+     * directly, e.g. Android Auto. Applied by the app's VpnService.Builder
+     * (addDisallowedApplication); unknown packages are skipped.
+     */
+    val excludedApps: List<String> = emptyList(),
+    /**
      * App feature carried to the VPN service: a SOCKS5 proxy for tethered
      * devices on this port (0 = off), with username/password.
      */
