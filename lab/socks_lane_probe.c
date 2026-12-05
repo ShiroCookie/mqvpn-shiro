@@ -7,6 +7,8 @@
 // Build: see lab/README (socks_lane_probe). Run inside netns lc:
 //   socks_lane_probe <server-ip> <port> <key> <listen-port> <iface> [iface2 ...]
 // then e.g.  curl --socks5 127.0.0.1:<listen-port> http://45.10.0.10:8080/big
+// Also: HTTP CONNECT on the same port (curl -p -x http://127.0.0.1:<port> …)
+// and UDP ASSOCIATE (mqvpn_client_udp_assoc_attach; lab/socks_udp_client.py).
 
 #include "reactor.h"
 #include "libmqvpn.h"
@@ -68,15 +70,68 @@ read_n(int fd, uint8_t *b, size_t n)
     return 0;
 }
 
+/* HTTP proxy CONNECT (first byte not 5): header up to the empty line. */
+static int
+http_accept(int cfd)
+{
+    char h[4096];
+    size_t n = 0;
+    while (n + 1 < sizeof(h)) {
+        if (recv(cfd, h + n, 1, 0) != 1) return -1;
+        n++;
+        if (n >= 4 && memcmp(h + n - 4, "\r\n\r\n", 4) == 0) break;
+    }
+    h[n] = 0;
+    char host[256];
+    int port;
+    if (sscanf(h, "CONNECT %255[^:]:%d ", host, &port) != 2) return -1;
+    struct addrinfo hint = {.ai_family = AF_INET}, *res = NULL;
+    if (getaddrinfo(host, NULL, &hint, &res) || !res) return -1;
+    uint8_t ip[4];
+    memcpy(ip, &((struct sockaddr_in *)res->ai_addr)->sin_addr, 4);
+    freeaddrinfo(res);
+    return mqvpn_client_stream_attach(g_client, cfd, ip, 4, (uint16_t)port, MQVPN_STREAM_HTTP_REPLY) ==
+                   MQVPN_OK
+               ? 0
+               : -1;
+}
+
+/* UDP ASSOCIATE: socket on 127.0.0.1, handed to the C core; the control
+ * connection stays open (leaked here: the probe never ends it). */
+static int
+udp_assoc(int cfd)
+{
+    int u = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in a = {.sin_family = AF_INET};
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t al = sizeof(a);
+    if (bind(u, (struct sockaddr *)&a, sizeof(a)) || getsockname(u, (struct sockaddr *)&a, &al)) return -1;
+    uint8_t lo[4] = {127, 0, 0, 1};
+    int id = mqvpn_client_udp_assoc_attach(g_client, u, lo, 0);
+    if (id < 0) {
+        printf("udp assoc failed: %d\n", id);
+        return -1;
+    }
+    uint8_t r[10] = {5, 0, 0, 1, 127, 0, 0, 1, 0, 0};
+    memcpy(r + 8, &a.sin_port, 2);
+    send(cfd, r, sizeof(r), MSG_NOSIGNAL);
+    printf("udp assoc %d on port %d\n", id, ntohs(a.sin_port));
+    fflush(stdout);
+    return 0;
+}
+
 /* Blocking SOCKS5 greeting + request (local client, quick). 0 = attached. */
 static int
 socks_accept(int cfd)
 {
     uint8_t b[300];
+    if (recv(cfd, b, 1, MSG_PEEK) != 1) return -1;
+    if (b[0] != 5) return http_accept(cfd);
     if (read_n(cfd, b, 2) || b[0] != 5 || read_n(cfd, b + 2, b[1])) return -1;
     uint8_t m[2] = {5, 0};
     if (send(cfd, m, 2, MSG_NOSIGNAL) != 2) return -1;
-    if (read_n(cfd, b, 4) || b[0] != 5 || b[1] != 1) return -1;
+    if (read_n(cfd, b, 4) || b[0] != 5 || (b[1] != 1 && b[1] != 3)) return -1;
+    int udp = b[1] == 3;
     uint8_t ip[16];
     int ip_len;
     if (b[3] == 1) {
@@ -101,6 +156,7 @@ socks_accept(int cfd)
     uint8_t pb[2];
     if (read_n(cfd, pb, 2)) return -1;
     uint16_t port = (uint16_t)(pb[0] << 8 | pb[1]);
+    if (udp) return udp_assoc(cfd);
     int one = 1;
     setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     int rc = mqvpn_client_stream_attach(g_client, cfd, ip, ip_len, port, MQVPN_STREAM_SOCKS5_REPLY);

@@ -172,6 +172,12 @@ object NativeBridge {
     /** mqvpn_client_wg_start: WireGuard gateway on [fd] (taken over); engine thread. */
     external fun clientWgStart(client: Long, fd: Int, priv: ByteArray, pubs: ByteArray, netHost: Int): Int
 
+    /** mqvpn_client_udp_assoc_attach: SOCKS UDP association socket → C; id ≥ 0 or error (fd closed). */
+    external fun clientUdpAssocAttach(client: Long, fd: Int, clientIp: ByteArray, blockPort: Int): Int
+
+    /** mqvpn_client_udp_assoc_close; engine thread. */
+    external fun clientUdpAssocClose(client: Long, id: Int): Int
+
     /** mqvpn_client_wg_stop; engine thread. */
     external fun clientWgStop(client: Long): Int
 
@@ -185,6 +191,9 @@ object NativeBridge {
     external fun clientSetScreenOn(client: Long, on: Boolean): Int
 
     const val STREAM_SOCKS5_REPLY = 1
+
+    /** [clientStreamAttach] flag: HTTP CONNECT reply (MQVPN_STREAM_HTTP_REPLY). */
+    const val STREAM_HTTP_REPLY = 2
 
     /**
      * mqvpn_client_set_server_addr(client, host, port).

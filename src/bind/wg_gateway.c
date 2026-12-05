@@ -37,7 +37,7 @@ int64_t mqvpn_wgc_handshake_age_s(const void *t);
 enum { OP_DONE = 0, OP_NET = 1, OP_ERR = 2, OP_V4 = 4, OP_V6 = 6 };
 
 #  define WG_NAT_LO      61000
-#  define WG_NAT_N       4536 /* 61000..65535 */
+#  define WG_NAT_N       4000 /* 61000..64999; 65000+ = SOCKS UDP (socks_udp.h) */
 #  define WG_NAT_PROBE   64
 #  define WG_TICK_US     1000000ULL
 #  define T_UDP_US       (180ULL * 1000000)

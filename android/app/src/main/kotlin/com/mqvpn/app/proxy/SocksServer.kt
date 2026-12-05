@@ -45,9 +45,12 @@ class SocksServer(
      * through the callback when it cannot. Null = every CONNECT is relayed
      * here (outbound socket through the VPN).
      */
-    private val fastLane: ((fd: Int, ip: ByteArray, port: Int, onRejected: (Int) -> Unit) -> Unit)? = null,
+    /** Native lane; http = answer like an HTTP proxy (CONNECT) instead of SOCKS5. */
+    private val fastLane: ((fd: Int, ip: ByteArray, port: Int, http: Boolean, onRejected: (Int) -> Unit) -> Unit)? = null,
     /** Drop proxied UDP to 443 so QUIC falls back to TCP (the fast lane). */
     private val blockQuic: Boolean = false,
+    /** SOCKS UDP associations relayed by the C core (null = Kotlin relay). */
+    private val nativeUdp: NativeUdp? = null,
 ) {
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "socks").apply { isDaemon = true } }
     private val scanner: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
@@ -62,6 +65,9 @@ class SocksServer(
     val activeSessions: Int get() = sessions.get()
     /** CONNECTs handed to the native stream lane since start. */
     val laneConnections: Int get() = laneTotal.get()
+    private val httpTotal = AtomicInteger()
+    /** Connections that spoke HTTP proxy instead of SOCKS5. */
+    val httpConnections: Int get() = httpTotal.get()
 
     fun start() {
         scanner.scheduleWithFixedDelay({ runCatching { rescan() } }, 0, 4, TimeUnit.SECONDS)
@@ -156,26 +162,42 @@ class SocksServer(
             try {
                 protectFd(cfd)
                 runCatching { Os.setsockoptInt(cfd, OsConstants.IPPROTO_TCP, OsConstants.TCP_NODELAY, 1) }
+                // SOCKS5 starts with 0x05; anything else is an HTTP proxy request
+                val inp = java.io.PushbackInputStream(FileInputStream(cfd), 1)
+                val first = inp.read()
+                if (first < 0) return
+                inp.unread(first)
+                fun lane(http: Boolean) = fastLane?.let { lane ->
+                    { a: InetAddress, p: Int ->
+                        // the native side gets its own descriptor; ours is closed below as usual
+                        val dupFd = ParcelFileDescriptor.dup(cfd).detachFd()
+                        laneTotal.incrementAndGet()
+                        lane(dupFd, a.address, p, http) { back -> pool.submit { fallback(back, a, p, http) } }
+                        true
+                    }
+                }
+                if (first != Socks5Session.VER) {
+                    httpTotal.incrementAndGet()
+                    HttpProxySession(
+                        inp, FileOutputStream(cfd), user, pass,
+                        connect = ::connectOut, pool = pool,
+                        shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
+                        handOff = lane(http = true),
+                    ).run()
+                    return
+                }
                 Socks5Session(
-                    FileInputStream(cfd), FileOutputStream(cfd), user, pass,
+                    inp, FileOutputStream(cfd), user, pass,
                     connect = ::connectOut,
                     udpAssociate = { ip ->
                         UdpRelay(addr, ip, { ds ->
                             ParcelFileDescriptor.fromDatagramSocket(ds).use { pfd -> vpn.protect(pfd.fd) }
-                        }, pool, blockedPorts = if (blockQuic) setOf(443) else emptySet())
+                        }, pool, blockedPorts = if (blockQuic) setOf(443) else emptySet(), nativeUdp = nativeUdp)
                     },
                     clientIp = clientIp,
                     pool = pool,
                     shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
-                    handOff = fastLane?.let { lane ->
-                        { a: InetAddress, p: Int ->
-                            // the native side gets its own descriptor; ours is closed below as usual
-                            val dupFd = ParcelFileDescriptor.dup(cfd).detachFd()
-                            laneTotal.incrementAndGet()
-                            lane(dupFd, a.address, p) { back -> pool.submit { fallback(back, a, p) } }
-                            true
-                        }
-                    },
+                    handOff = lane(http = false),
                 ).run()
             } catch (e: Exception) {
                 Log.d(TAG, "session: ${e.message}")
@@ -193,7 +215,7 @@ class SocksServer(
     }
 
     /** The native lane refused (no tunnel / TCP boost off): relay here instead. */
-    private fun fallback(fd: Int, addr: InetAddress, port: Int) {
+    private fun fallback(fd: Int, addr: InetAddress, port: Int, http: Boolean = false) {
         val pfd = ParcelFileDescriptor.adoptFd(fd)
         sessions.incrementAndGet()
         try {
@@ -203,11 +225,13 @@ class SocksServer(
             val remote = try {
                 connectOut(addr.hostAddress!!, port)
             } catch (e: Exception) {
-                out.write(Socks5Session.replyBytes(Socks5Session.replyFor(e)))
+                out.write(if (http) "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n".toByteArray()
+                          else Socks5Session.replyBytes(Socks5Session.replyFor(e)))
                 return
             }
             remote.use { r ->
-                out.write(Socks5Session.replyBytes(Socks5Session.REP_OK))
+                out.write(if (http) "HTTP/1.1 200 Connection established\r\n\r\n".toByteArray()
+                          else Socks5Session.replyBytes(Socks5Session.REP_OK))
                 Socks5Session.relay(inp, out, r, pool) { Os.shutdown(cfd, OsConstants.SHUT_WR) }
             }
         } catch (e: Exception) {

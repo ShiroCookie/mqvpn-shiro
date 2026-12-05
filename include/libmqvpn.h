@@ -1207,6 +1207,15 @@ MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 MQVPN_API int mqvpn_client_wg_start(mqvpn_client_t *client, int udp_fd, const uint8_t *priv,
                                     const uint8_t *peer_pubs, int n_peers, uint32_t net_be);
 MQVPN_API int mqvpn_client_wg_stop(mqvpn_client_t *client);
+/* SOCKS5 UDP ASSOCIATE in C: the app answers ASSOCIATE itself and hands over
+ * the association's bound UDP socket (taken over, closed on close). Only
+ * datagrams from client_ip (4 bytes, network order) count; IPv4 destinations
+ * only (SOCKS ATYP 1). block_port: destination port dropped (0 = none).
+ * Returns the association id (≥ 0) for mqvpn_client_udp_assoc_close, or an
+ * error. Polled with the stream lane fds. Tick thread. */
+MQVPN_API int mqvpn_client_udp_assoc_attach(mqvpn_client_t *client, int fd,
+                                            const uint8_t *client_ip, uint16_t block_port);
+MQVPN_API int mqvpn_client_udp_assoc_close(mqvpn_client_t *client, int id);
 /* X25519 public key (32 bytes) of a 32-byte private key. */
 MQVPN_API int mqvpn_wg_public_key(const uint8_t *priv, uint8_t *pub);
 MQVPN_API int mqvpn_client_wg_fd(const mqvpn_client_t *client);
@@ -1231,6 +1240,9 @@ MQVPN_API int mqvpn_client_wg_peer_info(const mqvpn_client_t *client, int i,
  * pollfds: the platform polls these fds (events are POLLIN/POLLOUT bits) and
  * reports every non-zero revents through on_ready, then ticks the client. */
 #define MQVPN_STREAM_SOCKS5_REPLY 0x1u
+/* Like MQVPN_STREAM_SOCKS5_REPLY for an HTTP proxy's CONNECT: "HTTP/1.1 200
+ * Connection established" once open, 403/502 when refused. */
+#define MQVPN_STREAM_HTTP_REPLY 0x2u
 typedef struct {
     int fd;
     short events;

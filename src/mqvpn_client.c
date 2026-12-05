@@ -52,6 +52,7 @@
 #include "mqvpn_pin.h"
 #include "path_state_machine.h"
 #include "bind/wg_gateway.h"
+#include "bind/socks_udp.h"
 #include "reorder.h"
 #include "reorder_gate.h"
 #include "reorder_rx.h"
@@ -347,6 +348,8 @@ struct mqvpn_client_s {
     uint64_t health_next_us;
     /* WireGuard gateway (mqvpn_client_wg_start), NULL = off */
     wg_gw_t *wg;
+    /* SOCKS5 UDP associations handed over by the app (lazily created) */
+    socks_udp_t *socks_udp;
     /* Idle sleep (config.idle_sleep), see tick_idle_sleep */
     int screen_off;               /* mqvpn_client_set_screen_on(0) */
     uint64_t screen_off_since_us;
@@ -475,8 +478,9 @@ cli_lwip_clock_wrapper(void *clock_ctx)
 static int
 wg_gateway_takes(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
 {
-    return c->wg && c->state == MQVPN_STATE_ESTABLISHED &&
-           wg_gw_take(c->wg, c->assigned_ip, pkt, len, client_now_us(c));
+    if (c->state != MQVPN_STATE_ESTABLISHED) return 0;
+    if (c->socks_udp && socks_udp_take(c->socks_udp, c->assigned_ip, pkt, len)) return 1;
+    return c->wg && wg_gw_take(c->wg, c->assigned_ip, pkt, len, client_now_us(c));
 }
 
 /* lwIP-generated packets (SYN-ACK, ACKs, downlink data) are locally
@@ -2620,6 +2624,17 @@ cli_sock_socks_reply_now(int fd, uint8_t rep)
     (void)n;
 }
 
+/* Best-effort HTTP CONNECT error reply (MQVPN_STREAM_HTTP_REPLY). */
+static void
+cli_sock_http_reply_now(int fd, int forbidden)
+{
+    static const char e403[] = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n";
+    static const char e502[] = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+    const char *r = forbidden ? e403 : e502;
+    ssize_t n = send(fd, r, strlen(r), MSG_NOSIGNAL);
+    (void)n;
+}
+
 static void cli_sock_pump_down(cli_sock_flow_t *f);
 
 static void
@@ -2736,6 +2751,11 @@ cli_sock_on_headers(cli_stream_t *stream, xqc_h3_request_t *h3_request)
             memcpy(f->dn, ok, sizeof(ok));
             f->dn_off = 0;
             f->dn_len = sizeof(ok);
+        } else if (f->flags & MQVPN_STREAM_HTTP_REPLY) {
+            static const char ok[] = "HTTP/1.1 200 Connection established\r\n\r\n";
+            memcpy(f->dn, ok, sizeof(ok) - 1);
+            f->dn_off = 0;
+            f->dn_len = sizeof(ok) - 1;
         }
         cli_sock_pump_down(f);
         cli_sock_pump_up(f);
@@ -2743,6 +2763,8 @@ cli_sock_on_headers(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         LOG_D(f->c, "sock-lane: fd %d rejected by server (status %d)", f->fd, status);
         if (f->flags & MQVPN_STREAM_SOCKS5_REPLY)
             cli_sock_socks_reply_now(f->fd, status == 403 ? 2 /* not allowed */ : 5 /* refused */);
+        else if (f->flags & MQVPN_STREAM_HTTP_REPLY)
+            cli_sock_http_reply_now(f->fd, status == 403);
         cli_sock_kill(f, 1);
     }
 }
@@ -2757,6 +2779,8 @@ cli_sock_on_stream_gone(cli_stream_t *stream)
     f->stream = NULL;
     if (!f->established && (f->flags & MQVPN_STREAM_SOCKS5_REPLY) && f->fd >= 0)
         cli_sock_socks_reply_now(f->fd, 1);
+    else if (!f->established && (f->flags & MQVPN_STREAM_HTTP_REPLY) && f->fd >= 0)
+        cli_sock_http_reply_now(f->fd, 0);
     cli_sock_kill(f, 0);
 }
 
@@ -2889,6 +2913,7 @@ mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_pollfd_t *out, 
     if (!client || (!out && cap > 0)) return 0;
     cli_sock_reap(client);
     int n = 0;
+    if (client->socks_udp) n += socks_udp_pollfds(client->socks_udp, out + n, cap - n);
     if (client->wg && n < cap) { /* the WireGuard gateway's socket */
         out[n].fd = wg_gw_fd(client->wg);
         out[n].events = POLLIN;
@@ -2912,6 +2937,9 @@ mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_pollfd_t *out, 
 #endif
 }
 
+static int wg_inject(void *ctx, const uint8_t *pkt, size_t len);
+static void cli_flush_deferred_sends(mqvpn_client_t *c);
+
 int
 mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents)
 {
@@ -2919,6 +2947,13 @@ mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents)
     if (!client || fd < 0 || !revents) return 0;
     if (client->wg && fd == wg_gw_fd(client->wg)) {
         mqvpn_client_wg_on_readable(client);
+        return 1;
+    }
+    if (client->socks_udp &&
+        socks_udp_on_readable(client->socks_udp, fd,
+                              client->state == MQVPN_STATE_ESTABLISHED ? client->assigned_ip : NULL,
+                              wg_inject, client)) {
+        cli_flush_deferred_sends(client);
         return 1;
     }
     for (cli_sock_flow_t *f = client->sock_flows; f; f = f->next) {
@@ -4073,6 +4108,8 @@ mqvpn_client_destroy(mqvpn_client_t *client)
     if (!client) return;
     wg_gw_free(client->wg);
     client->wg = NULL;
+    socks_udp_free(client->socks_udp);
+    client->socks_udp = NULL;
 
     /* The flush below can close the connection (send error, timer).
      * shutting_down suppresses the reconnect branch of cb_h3_conn_close —
@@ -5564,6 +5601,26 @@ mqvpn_client_wg_start(mqvpn_client_t *c, int udp_fd, const uint8_t *priv, const 
     c->wg = wg_gw_new(udp_fd, priv, (const uint8_t(*)[32])peer_pubs, NULL, n_peers, net_be);
     if (!c->wg) return MQVPN_ERR_INVALID_ARG;
     LOG_I(c, "wireguard gateway: %d device(s)", n_peers);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_udp_assoc_attach(mqvpn_client_t *c, int fd, const uint8_t *client_ip,
+                              uint16_t block_port)
+{
+    if (!c || fd < 0 || !client_ip) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    if (!c->socks_udp && !(c->socks_udp = socks_udp_new())) return MQVPN_ERR_NO_MEMORY;
+    int id = socks_udp_add(c->socks_udp, fd, client_ip, block_port);
+    return id >= 0 ? id : MQVPN_ERR_NO_MEMORY;
+}
+
+int
+mqvpn_client_udp_assoc_close(mqvpn_client_t *c, int id)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    socks_udp_del(c->socks_udp, id);
     return MQVPN_OK;
 }
 

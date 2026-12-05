@@ -173,3 +173,9 @@ netns `lt` („Tablet“) hängt per veth als „Hotspot“ an `lc`; dort läuft
 WireGuard-App (MTU 1280), der Client in `lc` ist das Gateway (Lab-Hook `MQVPN_WG_LISTEN/_KEY/_PEERS`).
 Misst Ping, TCP runter/hoch und UDP für Handy und Tablet. Vorher global
 `sysctl -w net.core.rmem_default=4194304`, sonst läuft boringtun-cli im Tablet-netns über.
+
+Seit exp21 kann `socks_lane_probe` auch HTTP-CONNECT (gleicher Port: `curl -p -x http://127.0.0.1:1080 …`)
+und UDP ASSOCIATE (in C über `mqvpn_client_udp_assoc_attach`). UDP-Test mit Echo in li:
+`ip netns exec li python3 lab/socks_udp_client.py echo 9000 &` und
+`ip netns exec lc python3 lab/socks_udp_client.py 127.0.0.1 1080 45.10.0.10 9000 20000 1200 6000`
+→ 57,6 Mbit/s hin und zurück, 0 % Verlust (80+50 Mbit/s).
