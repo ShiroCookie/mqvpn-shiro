@@ -491,7 +491,8 @@ wg_gateway_takes(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
     if (c->socks_udp && socks_udp_take(c->socks_udp, c->assigned_ip,
                                        c->has_v6 ? c->assigned_ip6 : NULL, pkt, len))
         return 1;
-    return c->wg && wg_gw_take(c->wg, c->assigned_ip, pkt, len, client_now_us(c));
+    return c->wg && wg_gw_take(c->wg, c->assigned_ip, c->has_v6 ? c->assigned_ip6 : NULL, pkt, len,
+                               client_now_us(c));
 }
 
 /* lwIP-generated packets (SYN-ACK, ACKs, downlink data) are locally
@@ -5754,8 +5755,9 @@ mqvpn_client_wg_on_readable(mqvpn_client_t *c)
 {
     if (!c || !c->wg) return MQVPN_ERR_INVALID_ARG;
     ASSERT_TICK_THREAD(c);
-    const uint8_t *tun_ip = c->state == MQVPN_STATE_ESTABLISHED ? c->assigned_ip : NULL;
-    wg_gw_on_readable(c->wg, tun_ip, wg_inject, c, client_now_us(c));
+    int up = c->state == MQVPN_STATE_ESTABLISHED;
+    wg_gw_on_readable(c->wg, up ? c->assigned_ip : NULL, up && c->has_v6 ? c->assigned_ip6 : NULL,
+                      wg_inject, c, client_now_us(c));
     cli_flush_deferred_sends(c);
     return MQVPN_OK;
 }

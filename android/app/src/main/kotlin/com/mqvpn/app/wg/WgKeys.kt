@@ -24,18 +24,18 @@ object WgKeys {
 
     fun deviceAddress(i: Int): String = "10.66.66.${2 + i}"
 
+    fun deviceAddress6(i: Int): String = "2001:db8:66:66::${Integer.toHexString(2 + i)}"
+
     /** wg-quick config for device [i], to paste or scan in the WireGuard app. */
     fun deviceConfig(i: Int, devicePriv: String, gatewayPub: String, endpointHost: String, port: Int, dns: List<String>): String =
         buildString {
             append("[Interface]\n")
             append("PrivateKey = $devicePriv\n")
-            // ULA + ::/0 below: the device's IPv6 goes into WireGuard (and is
-            // dropped by the gateway) instead of straight out over the hotspot,
-            // which Android tethering may give IPv6 – no leak past the tunnel.
-            // With only a ULA address Android does not use IPv6 at all (no AAAA).
-            append("Address = ${deviceAddress(i)}/32, fd66:66::${2 + i}/128\n")
-            val dns4 = dns.filter { ':' !in it }
-            if (dns4.isNotEmpty()) append("DNS = ${dns4.joinToString(", ")}\n")
+            // IPv6 too: a global-looking address (2001:db8:66:66::/64, NATed
+            // by the gateway onto the phone's tunnel IPv6) so Android uses it;
+            // ::/0 below keeps the hotspot's own IPv6 from bypassing the tunnel
+            append("Address = ${deviceAddress(i)}/32, ${deviceAddress6(i)}/128\n")
+            if (dns.isNotEmpty()) append("DNS = ${dns.joinToString(", ")}\n")
             append("MTU = $MTU\n\n")
             append("[Peer]\n")
             append("PublicKey = $gatewayPub\n")

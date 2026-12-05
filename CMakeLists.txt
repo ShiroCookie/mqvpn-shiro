@@ -247,6 +247,7 @@ set(MQVPN_LIB_SOURCES
     src/redundant_tx.c
     src/dgram_fq.c
     src/bind/wg_gateway.c
+    src/bind/nat_gw.c
     src/bind/socks_udp.c
     src/addr_pool.c
     src/auth.c
@@ -979,6 +980,8 @@ if(BUILD_TESTING)
     add_executable(test_redundant_tx tests/test_redundant_tx.c src/redundant_tx.c)
     add_executable(test_dgram_fq tests/test_dgram_fq.c src/dgram_fq.c)
     add_executable(test_socks_udp tests/test_socks_udp.c src/bind/socks_udp.c)
+    add_executable(test_nat_gw tests/test_nat_gw.c src/bind/nat_gw.c)
+    target_include_directories(test_nat_gw PRIVATE src)
     target_include_directories(test_socks_udp PRIVATE src include)
     add_executable(test_status tests/test_status.c third_party/yyjson/yyjson.c)
     add_executable(test_path_state_machine
@@ -1024,7 +1027,7 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dgram_fq test_socks_udp test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dgram_fq test_socks_udp test_nat_gw test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of

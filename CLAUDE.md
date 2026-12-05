@@ -142,6 +142,12 @@ Android-Tethering kann Hotspot-Geräten IPv6 geben → deren IPv6 lief sonst am 
 Android kein IPv6 (keine AAAA), was doch kommt, landet im WireGuard und das Gateway verwirft es. Echtes IPv6 fürs
 Tablet ginge nur per NAT66 auf die globale Tunnel-v6 des Handys (Android braucht eine globale Adresse) – offen.
 
+exp24: **IPv6 fürs Tablet über WireGuard.** NAT aus `wg_gateway.c` herausgelöst nach `src/bind/nat_gw.c` (reiner
+Paketcode, IPv4 + IPv6: TCP/UDP/ICMP(v6)-Echo, ICMP-Fehler inkl. Packet Too Big zurückübersetzt, Gateway beantwortet Ping
+auf .1 bzw. ::1); Unit-Test `tests/test_nat_gw.c` (Prüfsummen inkl. Pseudo-Header) – geht ohne Kernel-IPv6. Gerät i bekommt
+`2001:db8:66:66::(2+i)/128` (global aussehend, damit Android IPv6 nutzt; Doku-Präfix wie im Projekt-Beispiel `Subnet6`),
+NAT auf die Tunnel-IPv6 des Handys; Konfig wieder mit v6-DNS. WireGuard-Labor (IPv4) danach unverändert 121/119 Mbit/s.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -160,7 +166,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp23`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp24`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

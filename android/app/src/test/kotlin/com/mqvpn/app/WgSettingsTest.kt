@@ -39,7 +39,8 @@ class WgSettingsTest {
         assertTrue(c.contains("Address = 10.66.66.2/32"))
         assertTrue(c.contains("Endpoint = 192.168.43.1:51820"))
         assertTrue(c.contains("AllowedIPs = 0.0.0.0/0, ::/0"))
-        assertTrue(c.contains("DNS = 1.1.1.1\n"))
+        assertTrue(c.contains("Address = 10.66.66.2/32, 2001:db8:66:66::2/128"))
+        assertTrue(c.contains("DNS = 1.1.1.1, 2606:4700:4700::1111\n"))
         assertTrue(c.contains("MTU = 1280"))
     }
 }
