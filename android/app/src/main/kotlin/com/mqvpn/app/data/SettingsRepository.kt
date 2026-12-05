@@ -66,6 +66,11 @@ class SettingsRepository @Inject constructor(
         val PATH_MTU = intPreferencesKey("path_mtu")
         val EXCLUDED_ROUTES = stringPreferencesKey("excluded_routes")
         val EXCLUDED_APPS = stringPreferencesKey("excluded_apps")
+        val WG_ENABLED = booleanPreferencesKey("wg_enabled")
+        val WG_PORT = intPreferencesKey("wg_port")
+        val WG_KEY = stringPreferencesKey("wg_key")
+        val WG_PUB = stringPreferencesKey("wg_pub")
+        val WG_DEVICES = stringPreferencesKey("wg_devices")
         val SOCKS_ENABLED = booleanPreferencesKey("socks_enabled")
         val SOCKS_PORT = intPreferencesKey("socks_port")
         val SOCKS_USER = stringPreferencesKey("socks_user")
@@ -140,6 +145,11 @@ class SettingsRepository @Inject constructor(
                 pathMtu = prefs[Keys.PATH_MTU] ?: defaults.pathMtu,
                 excludedRoutes = prefs[Keys.EXCLUDED_ROUTES] ?: defaults.excludedRoutes,
                 excludedApps = prefs[Keys.EXCLUDED_APPS] ?: defaults.excludedApps,
+                wgEnabled = prefs[Keys.WG_ENABLED] ?: defaults.wgEnabled,
+                wgPort = prefs[Keys.WG_PORT] ?: defaults.wgPort,
+                wgKey = prefs[Keys.WG_KEY] ?: defaults.wgKey,
+                wgPub = prefs[Keys.WG_PUB] ?: defaults.wgPub,
+                wgDevices = prefs[Keys.WG_DEVICES] ?: defaults.wgDevices,
                 socksEnabled = prefs[Keys.SOCKS_ENABLED] ?: defaults.socksEnabled,
                 socksPort = prefs[Keys.SOCKS_PORT] ?: defaults.socksPort,
                 socksUser = prefs[Keys.SOCKS_USER] ?: defaults.socksUser,
@@ -158,6 +168,11 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.PATH_MTU] = newSettings.pathMtu
             prefs[Keys.EXCLUDED_ROUTES] = newSettings.excludedRoutes
             prefs[Keys.EXCLUDED_APPS] = newSettings.excludedApps
+            prefs[Keys.WG_ENABLED] = newSettings.wgEnabled
+            prefs[Keys.WG_PORT] = newSettings.wgPort
+            prefs[Keys.WG_KEY] = newSettings.wgKey
+            prefs[Keys.WG_PUB] = newSettings.wgPub
+            prefs[Keys.WG_DEVICES] = newSettings.wgDevices
             prefs[Keys.SOCKS_ENABLED] = newSettings.socksEnabled
             prefs[Keys.SOCKS_PORT] = newSettings.socksPort
             prefs[Keys.SOCKS_USER] = newSettings.socksUser

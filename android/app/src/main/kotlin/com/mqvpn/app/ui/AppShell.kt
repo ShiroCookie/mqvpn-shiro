@@ -50,6 +50,7 @@ import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.app.data.ServerAddressField
 import com.mqvpn.app.ui.screens.HomeScreen
 import com.mqvpn.app.ui.screens.AppsBypassScreen
+import com.mqvpn.app.ui.screens.WgGatewayScreen
 import com.mqvpn.app.ui.screens.HybridDetailScreen
 import com.mqvpn.app.ui.screens.RedundantDetailScreen
 import com.mqvpn.app.ui.screens.ReorderDetailScreen
@@ -92,6 +93,7 @@ fun AppShell(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostCont
         composable("main") { MainTabs(vm, settingsVm, nav) }
         composable("reorderDetail") { ReorderDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
         composable("redundantDetail") { RedundantDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
+        composable("wgGateway") { WgGatewayScreen(settingsVm, onBack = { nav.popBackStack() }) }
         composable("appsBypass") { AppsBypassScreen(settingsVm, onBack = { nav.popBackStack() }) }
         composable("hybridDetail") { HybridDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
     }

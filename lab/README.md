@@ -166,3 +166,10 @@ Ergebnis: 16 → 0 Pakete/min auf B; Download weckt B nach ~1,3 s, Bildschirm an
 UDP-Flut (`iperf3 -u -R`, `UDP=…`) durch den Tunnel und daneben ein Ping mit 50 Hz; vergleicht
 die feste Grenze 256 (`CAPS="256"`) mit der zeitbasierten (`CAPS="0"`, 20 ms der Rate).
 `MQVPN_DGRAM_CAP` gilt für Client und Server. Ergebnisse siehe CLAUDE.md.
+
+## wg_gateway_test.sh – Tablet über WireGuard am Handy
+
+netns `lt` („Tablet“) hängt per veth als „Hotspot“ an `lc`; dort läuft `boringtun-cli` wie die
+WireGuard-App (MTU 1280), der Client in `lc` ist das Gateway (Lab-Hook `MQVPN_WG_LISTEN/_KEY/_PEERS`).
+Misst Ping, TCP runter/hoch und UDP für Handy und Tablet. Vorher global
+`sysctl -w net.core.rmem_default=4194304`, sonst läuft boringtun-cli im Tablet-netns über.

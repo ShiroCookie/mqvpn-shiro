@@ -169,6 +169,18 @@ object NativeBridge {
     /** Live socket-lane flows of [client]. Engine thread only. */
     external fun clientStreamCount(client: Long): Int
 
+    /** mqvpn_client_wg_start: WireGuard gateway on [fd] (taken over); engine thread. */
+    external fun clientWgStart(client: Long, fd: Int, priv: ByteArray, pubs: ByteArray, netHost: Int): Int
+
+    /** mqvpn_client_wg_stop; engine thread. */
+    external fun clientWgStop(client: Long): Int
+
+    /** {handshake age s (-1 never), rx bytes, tx bytes} of gateway device [i], or null. */
+    external fun clientWgPeerInfo(client: Long, i: Int): LongArray?
+
+    /** X25519 public key of a 32-byte private key; null without WireGuard support. */
+    external fun wgPublicKey(priv: ByteArray): ByteArray?
+
     /** mqvpn_client_set_screen_on; engine thread only. */
     external fun clientSetScreenOn(client: Long, on: Boolean): Int
 

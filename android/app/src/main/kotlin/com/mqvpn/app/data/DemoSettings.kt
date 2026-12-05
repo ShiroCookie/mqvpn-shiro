@@ -68,6 +68,14 @@ data class DemoSettings(
     /** Apps that bypass the VPN: package names, comma separated. */
     val excludedApps: String = "",
     /** SOCKS5 proxy for hotspot / USB tethered devices while the tunnel is up. */
+    /** WireGuard gateway for hotspot devices (stock WireGuard app on a tablet). */
+    val wgEnabled: Boolean = false,
+    val wgPort: Int = 51820,
+    /** Gateway key pair, base64; created when the first device is added. */
+    val wgKey: String = "",
+    val wgPub: String = "",
+    /** Devices: "name|privateKey|publicKey" entries separated by ';'. */
+    val wgDevices: String = "",
     val socksEnabled: Boolean = false,
     val socksPort: Int = 1080,
     val socksUser: String = "",
@@ -120,6 +128,18 @@ data class DemoSettings(
 
     private fun excludedTokens(): List<String> =
         excludedRoutes.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
+
+    data class WgDevice(val name: String, val priv: String, val pub: String)
+
+    fun wgDeviceList(): List<WgDevice> = wgDevices.split(';').mapNotNull { e ->
+        val f = e.split('|')
+        if (f.size == 3 && f[1].isNotBlank() && f[2].isNotBlank()) WgDevice(f[0], f[1], f[2]) else null
+    }
+
+    fun withWgDevices(list: List<WgDevice>): DemoSettings =
+        copy(wgDevices = list.joinToString(";") { "${it.name.replace('|', ' ').replace(';', ' ')}|${it.priv}|${it.pub}" })
+
+    fun wgValid(): Boolean = !wgEnabled || wgPort in 1024..65535
 
     fun excludedAppSet(): Set<String> =
         excludedApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -181,6 +201,9 @@ data class DemoSettings(
             pathMtu = pathMtu,
             excludedRoutes = parsedExcludedRoutes(),
             excludedApps = excludedAppSet().sorted(),
+            wgPort = if (wgEnabled && wgDeviceList().isNotEmpty() && wgKey.isNotEmpty() && wgValid()) wgPort else 0,
+            wgPrivateKey = if (wgEnabled) wgKey else "",
+            wgPeers = if (wgEnabled) wgDeviceList().map { it.pub } else emptyList(),
             socksPort = if (socksEnabled) socksPort else 0,
             socksUser = socksUser.trim(),
             socksPass = socksPass,
@@ -222,7 +245,7 @@ data class DemoSettings(
     fun pathPolicyValid(): Boolean = pathWifi || pathCellular || pathEthernet || bluetoothPathEnabled
 
     fun isValid(): Boolean = hostValid() && portValid() && reorderPortsValid() &&
-        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid() && excludedRoutesValid() && socksValid()
+        (!redundantEnabled || redundantPortsValid()) && pathPolicyValid() && dnsValid() && pathMtuValid() && excludedRoutesValid() && socksValid() && wgValid()
 
     companion object {
         /** Typical hotspot/tethering ranges (Android picks a random /24 in them); 192.168/16 stays in the VPN for home LANs. */

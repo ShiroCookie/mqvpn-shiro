@@ -62,7 +62,7 @@ android {
         // (own id, own settings, own VPN profile).
         debug {
             applicationIdSuffix = ".exp"
-            versionNameSuffix = "-exp19"
+            versionNameSuffix = "-exp20"
         }
         release {
             isMinifyEnabled = false
@@ -103,6 +103,8 @@ dependencies {
 
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.3.0")
+    // QR codes for the WireGuard gateway's device setup
+    implementation("com.google.zxing:core:3.5.3")
 
     // Test
     testImplementation("junit:junit:4.13.2")

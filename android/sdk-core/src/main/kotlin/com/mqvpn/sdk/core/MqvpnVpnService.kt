@@ -203,6 +203,49 @@ abstract class MqvpnVpnService : VpnService() {
     }
 
     /**
+     * WireGuard gateway: devices with the given public keys (32 bytes each)
+     * may use this tunnel via a stock WireGuard app, as .(2+i) of [net] (a
+     * /24 in host order, e.g. 0x0A424200 = 10.66.66.0). [openFd] runs on the
+     * engine thread after any previous gateway is stopped (so its port is
+     * free) and returns a bound, protected UDP socket the gateway takes over,
+     * or -1. [onResult] gets 0 or an error. Call again after a new session.
+     */
+    fun startWgGateway(openFd: () -> Int, priv: ByteArray, pubs: List<ByteArray>, net: Int, onResult: (Int) -> Unit) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            if (c == 0L || pubs.isEmpty()) {
+                onResult(-1)
+                return@enqueue
+            }
+            NativeBridge.clientWgStop(c)
+            val fd = runCatching { openFd() }.getOrDefault(-1)
+            if (fd < 0) {
+                onResult(-2)
+                return@enqueue
+            }
+            val all = ByteArray(pubs.size * 32).also { a -> pubs.forEachIndexed { i, k -> k.copyInto(a, i * 32) } }
+            val rc = NativeBridge.clientWgStart(c, fd, priv, all, net)
+            if (rc != 0) runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            onResult(rc)
+        }
+    }
+
+    fun stopWgGateway() {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            if (c != 0L) NativeBridge.clientWgStop(c)
+        }
+    }
+
+    /** Per device {handshake age s (-1 never), rx, tx}; null entries = unknown. */
+    fun wgPeerInfo(count: Int, onResult: (List<LongArray?>) -> Unit) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            onResult((0 until count).map { if (c == 0L) null else NativeBridge.clientWgPeerInfo(c, it) })
+        }
+    }
+
+    /**
      * Stop VPN tunnel. Called by [MqvpnManager.disconnect].
      * Do NOT call from onDestroy — cleanup runs automatically.
      */

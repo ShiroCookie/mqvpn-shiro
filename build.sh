@@ -136,6 +136,17 @@ make -C "$XQUIC_BUILD" -j"$NPROC"
 
 # ---------- 3. mqvpn ----------
 
+# WireGuard gateway (wg/, Rust): built when cargo is there, else compiled out
+WG_LIB=""
+if command -v cargo >/dev/null 2>&1 && [ -f "$SCRIPT_DIR/wg/Cargo.toml" ]; then
+    echo "=== Building wg (WireGuard gateway) ==="
+    if (cd "$SCRIPT_DIR/wg" && cargo build --release --quiet); then
+        WG_LIB="$SCRIPT_DIR/wg/target/release/libmqvpn_wg.a"
+    else
+        echo "  wg build failed — WireGuard gateway compiled out"
+    fi
+fi
+
 echo "=== Building mqvpn ==="
 mkdir -p "$SCRIPT_DIR/build"
 if [ ! -f "$SCRIPT_DIR/build/CMakeCache.txt" ]; then
@@ -143,6 +154,7 @@ if [ ! -f "$SCRIPT_DIR/build/CMakeCache.txt" ]; then
         -DCMAKE_BUILD_TYPE=Release \
         -DXQUIC_BUILD_DIR="$XQUIC_BUILD"
 fi
+cmake "$SCRIPT_DIR/build" -DMQVPN_WG_LIB="$WG_LIB" >/dev/null
 make -C "$SCRIPT_DIR/build" -j"$NPROC"
 
 # ---------- Done ----------

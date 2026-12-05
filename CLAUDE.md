@@ -16,6 +16,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
+| `wg/` | Rust-Staticlib (boringtun) für das WireGuard-Gateway der Android-App (exp20), C-ABI `mqvpn_wgc_*` |
 | `android/tabproxy/` | Tablet-App „mqvpn Proxy“ (`org.mqvpn.tabproxy`): VpnService + tun2proxy (Rust, `rust/`), schickt das ganze Gerät über den SOCKS5-Proxy der Handy-App; Proxy = WLAN-Gateway automatisch, Login-Vorabprüfung, Live-Rate – siehe README dort |
 | `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client: Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Reiter Übersicht/Statistik/Einstellungen (Statuskarte mit 60-s-Verlauf, Leitungskarten mit Schalter, Sitzungen, Spitze, Verteilung pro Leitung), Akzentfarbe Indigo, Lucide-Icons über eigenes `AssetSource`, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
@@ -77,6 +78,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | UDP 443 statt 8443 | verworfen: Caddy belegt 443, und L4-Passthrough nach SNI geht nicht – nur das erste Paket der Verbindung trägt SNI, weitere Multipath-Pfade nicht |
 | DATAGRAM-Grenze fest 256 (upstream #447) vs zeitbasiert (`lab/dgram_cap_test.sh`, UDP-Flut runter + 50-Hz-Ping) | **AdaptiveBacklog** stellt jetzt auch `max_dgram_unsent_packets` nach (20 ms der Rate, 64–1024; xquic-Patch 0001 `xqc_conn_set_max_dgram_unsent_packets`; `MQVPN_DGRAM_CAP=<n>` pinnt im Labor). 300+200 Mbit: 214 → 360 Mbit/s, Ping-Verlust 51 → 15 %; 100+60: gleich, Ping 38 → 40 ms, Verlust 0,4 → 0 %; 50+20: Ping p50 63 → 50 ms. 30 ms war bei 160 Mbit schlechter (Ping 50 ms) |
 | Pfad-IDs | jede Neuanlage eines Pfads (Netzwechsel, PathHealth-Park, IdleSleep) kostet eine ID für immer, Server gibt ~128 je Verbindung → danach kam der Pfad nie wieder. #383-Port: nach 15 s ohne Grant Reconnect. IdleSleep schläft nur bis 80 benutzte IDs (`MQVPN_SLEEP_PATH_ID_BUDGET`) und erst nach **2 min** Ruhe (Labor: `MQVPN_SLEEP_AFTER_S`) |
+| WireGuard-Gateway (`lab/wg_gateway_test.sh`, Tablet = netns `lt` mit boringtun-cli am „Hotspot“ von `lc`) | Tablet über WireGuard = Handy selbst: TCP runter 121/121, hoch 120/121 Mbit/s, Ping gleich, UDP 60/60. Erst 92 (1 Strom 48–64): Labor-Artefakt, boringtun-cli im Tablet-netns lief mit `rmem_default` 208 KB über (`UdpRcvbufErrors`) → global `sysctl net.core.rmem_default=4194304` vor dem Test |
 | `VpnStats.bytesRx/Tx` (Tunnel-Summe) | zählt **nur DATAGRAM-Verkehr** – TCP-boost-Downloads fehlen; für Raten/Mengen die Pfadzähler (`PathInfo`) nehmen. exp18: Sitzungs-Historie (Summen, Schnitt, Spitze) und Stats-Seite nehmen das Maximum aus Tunnel- und Pfadzählern |
 
 SOCKS5 (exp9): `SocksServer` lauscht nur auf Tethering-Adressen (Interfaces, die kein eigenes Netz sind; Android 15: LOCAL_NETWORK-Netz zählt als Tethering), Listener + angenommene Sockets per `VpnService.protect()` am VPN vorbei, ausgehende Sockets normal → Tunnel/TCP boost. UDP ASSOCIATE über `UdpRelay`. Stufe 2 (exp10): mit TCP boost übergibt `SocksServer` jede CONNECT-Anfrage (nach Login + DNS in Kotlin) per `MqvpnVpnService.attachProxyStream` an den C-Kern: `mqvpn_client_stream_attach()` (libmqvpn.h, „Socket stream lane“, `MQVPN_SOCK_LANE` in mqvpn_client.c) öffnet einen mqvpn-tcp-Stream wie der TCP-Lane und relayt Socket ↔ Stream selbst; der Android-Reactor pollt die Sockets (`mqvpn_client_stream_pollfds/_on_ready`). Ohne TCP boost/Tunnel → Kotlin-Fallback. Labor: `lab/socks_lane_probe.c`, 85 Mbit/s von 92. Server bleibt unverändert (nur IP-Ziele, DNS macht das Handy).
@@ -97,6 +99,21 @@ exp16: „Let mobile data sleep“ (`idleSleep`, Mobilfunk-Pfade mit `PATH_FLAG_
 exp19: „Apps that bypass the VPN“ (Network ▸, `AppsBypassScreen`, `DemoSettings.excludedApps` → `MqvpnConfig.excludedApps`
 → `Builder.addDisallowedApplication` in `MyVpnService`; `QUERY_ALL_PACKAGES`, weil Android Auto kein Launcher-Icon hat).
 
+exp20: **WireGuard-Gateway für Hotspot-Geräte** (Tablet mit der normalen WireGuard-App statt SOCKS5).
+`wg/` = Rust-Staticlib (boringtun-Noise, C-ABI `mqvpn_wgc_*`, roher 32-Byte-Schlüssel), `src/bind/wg_gateway.c` =
+UDP-Socket, NAT (endpunktunabhängig je Proto/Adresse/Port → Tunnel-Adresse, Ports 61000–65535 = über Androids
+Ephemeral-Bereich; TCP/UDP/ICMP-Echo, ICMP-Fehler mit Zitat zurückgeNATet; Netz 10.66.66.0/24, Handy .1 antwortet auf
+Ping, Gerät i = .(2+i)), bis 8 Geräte. Kern: `mqvpn_client_wg_start/_stop/_on_readable/_peer_info`, `mqvpn_wg_public_key`;
+Abwärts über `wg_gateway_takes()` vor jedem `tun_output`, aufwärts per `mqvpn_client_on_tun_packet` (TCP boost greift
+wie beim Handy); Socket über `mqvpn_client_stream_pollfds` (Android-Reactor) bzw. libevent (Linux-Lab-Hook
+`MQVPN_WG_LISTEN/_KEY/_PEERS`). Build: build.sh baut `wg/` wenn cargo da (`-DMQVPN_WG_LIB`), build_android.sh mit
+`-Zbuild-std` → `prebuilt/<abi>/libmqvpn_wg.a`, `-DMQVPN_WG=ON`; ohne Rust: Gateway ausgebaut (Start schlägt fehl).
+App: Einstellungen → Hotspot devices → „WireGuard for hotspot devices“ (`WgGatewayScreen`: Schalter, Port 51820,
+Geräte anlegen → QR/Text/Teilen, Status je Gerät aus `MyVpnService.wgStatus`); Felder `MqvpnConfig.wgPort/wgPrivateKey/
+wgPeers` zählen wie SOCKS als PROXY-Änderung (kein Reconnect); Start/Stop mit `startSocks/stopSocks`, Socket
+0.0.0.0:Port per `Os.socket` + `protect()`. Endpoint im QR = aktuelle Hotspot-Adresse des Handys (ändert sie sich,
+Endpoint in der WireGuard-App anpassen). sansio-Lint meckert schon seit exp10 (SOCKS-Lane) über fd-APIs.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -115,7 +132,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp19`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp20`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

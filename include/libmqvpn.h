@@ -1193,6 +1193,28 @@ MQVPN_API int mqvpn_client_next_timer_us(const mqvpn_client_t *client);
  * the tick thread. */
 MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 
+/* ─── WireGuard gateway ───
+ * Lets other devices (a tablet on the hotspot) use this tunnel with a stock
+ * WireGuard app. udp_fd: a bound, non-blocking UDP socket the gateway takes
+ * over (close on stop). priv: 32-byte private key of this gateway;
+ * peer_pubs: n_peers × 32-byte public keys. net_be: a /24 (network order,
+ * x.y.z.0); the gateway is .1 and device i is .(2+i). Their IPv4 traffic
+ * (TCP, UDP, ICMP echo) is NATed onto the tunnel address with ports
+ * 61000–65535 and enters the tunnel like the device's own. The socket is
+ * polled through mqvpn_client_stream_pollfds / _on_ready (Android reactor),
+ * or by the platform calling mqvpn_client_wg_on_readable. Tick thread.
+ * Without WireGuard support compiled in, start fails (MQVPN_ERR_INVALID_ARG). */
+MQVPN_API int mqvpn_client_wg_start(mqvpn_client_t *client, int udp_fd, const uint8_t *priv,
+                                    const uint8_t *peer_pubs, int n_peers, uint32_t net_be);
+MQVPN_API int mqvpn_client_wg_stop(mqvpn_client_t *client);
+/* X25519 public key (32 bytes) of a 32-byte private key. */
+MQVPN_API int mqvpn_wg_public_key(const uint8_t *priv, uint8_t *pub);
+MQVPN_API int mqvpn_client_wg_fd(const mqvpn_client_t *client);
+MQVPN_API int mqvpn_client_wg_on_readable(mqvpn_client_t *client);
+MQVPN_API int mqvpn_client_wg_peer_info(const mqvpn_client_t *client, int i,
+                                        int64_t *handshake_age_s, uint64_t *rx_bytes,
+                                        uint64_t *tx_bytes);
+
 /* ─── Socket stream lane (hybrid TCP lane, POSIX) ───
  *
  * Relay an accepted, connected byte-stream socket (e.g. a SOCKS5 client)
