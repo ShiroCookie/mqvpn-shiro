@@ -51,6 +51,7 @@
 #include "auth.h"
 #include "mqvpn_pin.h"
 #include "path_state_machine.h"
+#include "bind/wg_gateway.h"
 #include "reorder.h"
 #include "reorder_gate.h"
 #include "reorder_rx.h"
@@ -344,6 +345,8 @@ struct mqvpn_client_s {
     uint64_t backlog_next_us;
     void *backlog_conn;       /* the cli_conn_t backlog_cap belongs to */
     uint64_t health_next_us;
+    /* WireGuard gateway (mqvpn_client_wg_start), NULL = off */
+    wg_gw_t *wg;
     /* Idle sleep (config.idle_sleep), see tick_idle_sleep */
     int screen_off;               /* mqvpn_client_set_screen_on(0) */
     uint64_t screen_off_since_us;
@@ -467,6 +470,15 @@ cli_lwip_clock_wrapper(void *clock_ctx)
     return client_now_us((const mqvpn_client_t *)clock_ctx);
 }
 
+/* Every packet the tunnel delivers to the device passes here first: one
+ * that belongs to a WireGuard gateway peer goes to that peer instead. */
+static int
+wg_gateway_takes(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
+{
+    return c->wg && c->state == MQVPN_STATE_ESTABLISHED &&
+           wg_gw_take(c->wg, c->assigned_ip, pkt, len, client_now_us(c));
+}
+
 /* lwIP-generated packets (SYN-ACK, ACKs, downlink data) are locally
  * originated by the stack, not tunnel-forwarded — hand them straight to
  * cbs.tun_output (the same sink every other lane's TUN delivery ends at)
@@ -477,6 +489,7 @@ cli_lwip_output_wrapper(const uint8_t *pkt, size_t len, void *output_ctx)
 {
     mqvpn_client_t *c = (mqvpn_client_t *)output_ctx;
     if (!c->tun_active) return;
+    if (wg_gateway_takes(c, pkt, len)) return;
     c->cbs.tun_output(pkt, len, c->user_ctx);
 }
 #endif /* MQVPN_HYBRID_TCP_LANE_ENABLED */
@@ -2876,6 +2889,12 @@ mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_pollfd_t *out, 
     if (!client || (!out && cap > 0)) return 0;
     cli_sock_reap(client);
     int n = 0;
+    if (client->wg && n < cap) { /* the WireGuard gateway's socket */
+        out[n].fd = wg_gw_fd(client->wg);
+        out[n].events = POLLIN;
+        out[n].revents = 0;
+        n++;
+    }
     for (cli_sock_flow_t *f = client->sock_flows; f && n < cap; f = f->next) {
         if (f->dead || f->fd < 0) continue;
         short ev = 0;
@@ -2898,6 +2917,10 @@ mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents)
 {
 #ifdef MQVPN_SOCK_LANE
     if (!client || fd < 0 || !revents) return 0;
+    if (client->wg && fd == wg_gw_fd(client->wg)) {
+        mqvpn_client_wg_on_readable(client);
+        return 1;
+    }
     for (cli_sock_flow_t *f = client->sock_flows; f; f = f->next) {
         if (f->dead || f->fd != fd) continue;
         if (revents & (POLLERR | POLLNVAL)) {
@@ -3072,7 +3095,7 @@ forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
 
     c->dgram_recv++;
     c->bytes_rx += len;
-    c->cbs.tun_output(fwd_pkt, len, c->user_ctx);
+    if (!wg_gateway_takes(c, fwd_pkt, len)) c->cbs.tun_output(fwd_pkt, len, c->user_ctx);
     if (fwd_pkt != stack_buf) free(fwd_pkt);
 }
 
@@ -4048,6 +4071,8 @@ void
 mqvpn_client_destroy(mqvpn_client_t *client)
 {
     if (!client) return;
+    wg_gw_free(client->wg);
+    client->wg = NULL;
 
     /* The flush below can close the connection (send error, timer).
      * shutting_down suppresses the reconnect branch of cb_h3_conn_close —
@@ -5519,6 +5544,73 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
     }
 }
 
+/* ─── WireGuard gateway (wg_gateway.c) ─── */
+
+static void cli_flush_deferred_sends(mqvpn_client_t *c);
+
+static int
+wg_inject(void *ctx, const uint8_t *pkt, size_t len)
+{
+    return mqvpn_client_on_tun_packet((mqvpn_client_t *)ctx, pkt, len);
+}
+
+int
+mqvpn_client_wg_start(mqvpn_client_t *c, int udp_fd, const uint8_t *priv, const uint8_t *peer_pubs,
+                      int n_peers, uint32_t net_be)
+{
+    if (!c || udp_fd < 0 || !priv || !peer_pubs || n_peers < 1) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    wg_gw_free(c->wg);
+    c->wg = wg_gw_new(udp_fd, priv, (const uint8_t(*)[32])peer_pubs, NULL, n_peers, net_be);
+    if (!c->wg) return MQVPN_ERR_INVALID_ARG;
+    LOG_I(c, "wireguard gateway: %d device(s)", n_peers);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_wg_public_key(const uint8_t *priv, uint8_t *pub)
+{
+    if (!priv || !pub) return MQVPN_ERR_INVALID_ARG;
+    return wg_gw_public_key(priv, pub) == 0 ? MQVPN_OK : MQVPN_ERR_INVALID_ARG;
+}
+
+int
+mqvpn_client_wg_stop(mqvpn_client_t *c)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    wg_gw_free(c->wg);
+    c->wg = NULL;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_wg_fd(const mqvpn_client_t *c)
+{
+    return c && c->wg ? wg_gw_fd(c->wg) : -1;
+}
+
+int
+mqvpn_client_wg_on_readable(mqvpn_client_t *c)
+{
+    if (!c || !c->wg) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    const uint8_t *tun_ip = c->state == MQVPN_STATE_ESTABLISHED ? c->assigned_ip : NULL;
+    wg_gw_on_readable(c->wg, tun_ip, wg_inject, c, client_now_us(c));
+    cli_flush_deferred_sends(c);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_wg_peer_info(const mqvpn_client_t *c, int i, int64_t *handshake_age_s,
+                          uint64_t *rx_bytes, uint64_t *tx_bytes)
+{
+    if (!c || !c->wg) return MQVPN_ERR_INVALID_ARG;
+    return wg_gw_peer_info(c->wg, i, handshake_age_s, rx_bytes, tx_bytes) == 0
+               ? MQVPN_OK
+               : MQVPN_ERR_INVALID_ARG;
+}
+
 int
 mqvpn_client_set_screen_on(mqvpn_client_t *c, int on)
 {
@@ -5745,6 +5837,7 @@ mqvpn_client_tick(mqvpn_client_t *c)
 
     tick_handshake_watchdog(c);
     tick_path_id_watchdog(c);
+    if (c->wg) wg_gw_tick(c->wg, client_now_us(c));
     /* normally drained from dgram_write_notify; this only keeps a queue that
      * missed one from waiting forever */
     if (c->conn) cli_fq_drain(c, c->conn);
@@ -5886,6 +5979,9 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
      * wake at the reconnect / handshake-stall deadline or the FSM stalls.
      * The Recovery / Stability blocks further down are different — there
      * the tunnel is live and extending `ms` would starve BBR pacing. */
+
+    /* WireGuard gateway timers (handshake, rekey) run about once a second */
+    if (c->wg && (ms <= 0 || ms > 1000)) ms = 1000;
 
     /* During reconnect, wake up for the reconnect timer */
     if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0) {

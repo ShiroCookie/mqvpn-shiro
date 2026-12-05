@@ -43,6 +43,9 @@ enum class ApplyKind { NONE, PROXY, RECONNECT }
  */
 fun applyKind(active: MqvpnConfig?, wanted: MqvpnConfig?): ApplyKind {
     if (active == null || wanted == null || active == wanted) return ApplyKind.NONE
-    fun noProxy(c: MqvpnConfig) = c.copy(socksPort = 0, socksUser = "", socksPass = "", socksBlockQuic = false)
+    fun noProxy(c: MqvpnConfig) = c.copy(
+        socksPort = 0, socksUser = "", socksPass = "", socksBlockQuic = false,
+        wgPort = 0, wgPrivateKey = "", wgPeers = emptyList(),
+    )
     return if (noProxy(active) == noProxy(wanted)) ApplyKind.PROXY else ApplyKind.RECONNECT
 }

@@ -46,8 +46,17 @@ add_library(mqvpn_jni SHARED
     ${MQVPN_ROOT}/src/platform/android/reactor.c)
 set_target_properties(mqvpn_jni PROPERTIES LINKER_LANGUAGE CXX)
 
+# WireGuard gateway (wg/, Rust): present when build_android.sh could build it
+set(MQVPN_WG_ARCHIVE ${PREBUILT_DIR}/libmqvpn_wg.a)
+if(EXISTS ${MQVPN_WG_ARCHIVE})
+    add_library(mqvpn_wg STATIC IMPORTED)
+    set_target_properties(mqvpn_wg PROPERTIES IMPORTED_LOCATION ${MQVPN_WG_ARCHIVE})
+    set(MQVPN_WG_LINK mqvpn_wg)
+endif()
+
 target_link_libraries(mqvpn_jni
     mqvpn
+    ${MQVPN_WG_LINK}
     lwip_core
     xquic-static
     ssl

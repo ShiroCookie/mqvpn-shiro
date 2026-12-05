@@ -246,6 +246,7 @@ set(MQVPN_LIB_SOURCES
     src/flow_sched.c
     src/redundant_tx.c
     src/dgram_fq.c
+    src/bind/wg_gateway.c
     src/addr_pool.c
     src/auth.c
     src/log.c
@@ -473,6 +474,17 @@ endif()
 if(MQVPN_HYBRID_TCP_LANE_BUILD)
     target_link_libraries(mqvpn_lib lwip_core)
     target_compile_definitions(mqvpn_lib PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+endif()
+# WireGuard gateway (src/bind/wg_gateway.c): needs wg/ (Rust, boringtun) built
+# as a static library. MQVPN_WG_LIB = its path; empty = gateway compiled out.
+# Android links the archive into libmqvpn_jni itself (prebuilt dir).
+set(MQVPN_WG_LIB "" CACHE FILEPATH "Path to libmqvpn_wg.a (wg/); empty = no WireGuard gateway")
+option(MQVPN_WG "Compile the WireGuard gateway (link libmqvpn_wg.a yourself)" OFF)
+if(MQVPN_WG_LIB OR MQVPN_WG)
+    target_compile_definitions(mqvpn_lib PRIVATE MQVPN_WITH_WG)
+endif()
+if(MQVPN_WG_LIB)
+    target_link_libraries(mqvpn_lib ${MQVPN_WG_LIB} dl m)
 endif()
 if(MQVPN_HYBRID_TCP_EGRESS_BUILD)
     target_compile_definitions(mqvpn_lib PRIVATE MQVPN_HYBRID_TCP_EGRESS_ENABLED)

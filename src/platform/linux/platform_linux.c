@@ -43,6 +43,7 @@ static void status_log_cb(evutil_socket_t fd, short what, void *arg);
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 
 /* ================================================================
  *  Socket pinning to a specific egress interface
@@ -384,6 +385,88 @@ schedule_next_tick(platform_ctx_t *p)
     }
 }
 
+/* Lab hook for the WireGuard gateway (the Android app configures it in its
+ * settings): MQVPN_WG_LISTEN=ip:port, MQVPN_WG_KEY=<base64 private key>,
+ * MQVPN_WG_PEERS=<base64 public key>[,<…>], optional MQVPN_WG_NET=10.66.66.0.
+ * Devices get .2, .3, … of that /24 in peer order. */
+static int
+b64_key(const char *s, size_t n, uint8_t out[32])
+{
+    static const char *A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint32_t acc = 0;
+    int bits = 0, o = 0;
+    for (size_t i = 0; i < n && s[i] != '='; i++) {
+        const char *q = strchr(A, s[i]);
+        if (!q || !s[i]) return -1;
+        acc = acc << 6 | (uint32_t)(q - A);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (o >= 32) return -1;
+            out[o++] = (uint8_t)(acc >> bits);
+        }
+    }
+    return o == 32 ? 0 : -1;
+}
+
+static void
+on_wg_read(evutil_socket_t fd, short what, void *arg)
+{
+    (void)fd;
+    (void)what;
+    platform_ctx_t *p = (platform_ctx_t *)arg;
+    mqvpn_client_wg_on_readable(p->client);
+    schedule_next_tick(p);
+}
+
+static void
+lab_wg_start(platform_ctx_t *p)
+{
+    const char *listen = getenv("MQVPN_WG_LISTEN"), *key = getenv("MQVPN_WG_KEY"),
+               *peers = getenv("MQVPN_WG_PEERS"), *net = getenv("MQVPN_WG_NET");
+    if (!listen || !key || !peers) return;
+    uint8_t priv[32], pubs[8][32];
+    int n = 0;
+    if (b64_key(key, strlen(key), priv) != 0) {
+        LOG_ERR("wireguard gateway: bad MQVPN_WG_KEY");
+        return;
+    }
+    for (const char *s = peers; *s && n < 8;) {
+        const char *e = strchr(s, ',');
+        size_t len = e ? (size_t)(e - s) : strlen(s);
+        if (b64_key(s, len, pubs[n]) != 0) {
+            LOG_ERR("wireguard gateway: bad peer key %d", n);
+            return;
+        }
+        n++;
+        s = e ? e + 1 : s + len;
+    }
+    char host[64];
+    const char *colon = strrchr(listen, ':');
+    if (!colon || (size_t)(colon - listen) >= sizeof(host)) return;
+    memcpy(host, listen, (size_t)(colon - listen));
+    host[colon - listen] = 0;
+    struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons((uint16_t)atoi(colon + 1))};
+    struct in_addr na;
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1 ||
+        inet_pton(AF_INET, net ? net : "10.66.66.0", &na) != 1)
+        return;
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        LOG_ERR("wireguard gateway: bind %s: %s", listen, strerror(errno));
+        if (fd >= 0) close(fd);
+        return;
+    }
+    if (mqvpn_client_wg_start(p->client, fd, priv, &pubs[0][0], n, na.s_addr) != MQVPN_OK) {
+        LOG_ERR("wireguard gateway: not available in this build");
+        close(fd);
+        return;
+    }
+    struct event *ev = event_new(p->eb, fd, EV_READ | EV_PERSIST, on_wg_read, p);
+    if (ev) event_add(ev, NULL);
+    LOG_INF("wireguard gateway listening on %s, %d device(s)", listen, n);
+}
+
 /* Lab hook for IdleSleep (Linux has no screen): with MQVPN_SCREEN_OFF_FILE
  * set, the screen counts as off while that file exists (checked once a
  * second). */
@@ -669,6 +752,7 @@ linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
 
     /* Tick timer */
     ctx.ev_tick = event_new(ctx.eb, -1, 0, on_tick_timer, &ctx);
+    lab_wg_start(&ctx);
 
     /* Connect */
     if (mqvpn_client_connect(ctx.client) != MQVPN_OK) {

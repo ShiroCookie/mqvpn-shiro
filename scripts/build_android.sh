@@ -147,6 +147,37 @@ for ABI in $ABIS; do
 
     # ── 3. libmqvpn ──
     MQ_BUILD="${BUILD_DIR}/mqvpn"
+    # WireGuard gateway (wg/, Rust + boringtun) → libmqvpn_wg.a. Without a
+    # Rust toolchain the gateway is compiled out (mqvpn_client_wg_start fails).
+    WG_ON=OFF
+    case "$ABI" in
+        arm64-v8a) RT=aarch64-linux-android; CCB=aarch64-linux-android ;;
+        armeabi-v7a) RT=armv7-linux-androideabi; CCB=armv7a-linux-androideabi ;;
+        x86_64) RT=x86_64-linux-android; CCB=x86_64-linux-android ;;
+        x86) RT=i686-linux-android; CCB=i686-linux-android ;;
+        *) RT="" ;;
+    esac
+    if [[ -n "$RT" ]] && command -v cargo >/dev/null 2>&1; then
+        echo "  [wg] Building WireGuard gateway ($RT)..."
+        NDK_BIN="${NDK_ROOT}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        RT_ENV=$(echo "$RT" | tr 'a-z-' 'A-Z_')
+        if (cd "$PROJECT_ROOT/wg" && \
+            env "CARGO_TARGET_${RT_ENV}_LINKER=${NDK_BIN}/${CCB}${API_LEVEL}-clang" \
+                "CC_${RT//-/_}=${NDK_BIN}/${CCB}${API_LEVEL}-clang" \
+                "AR_${RT//-/_}=${NDK_BIN}/llvm-ar" \
+            bash -c "if rustup target list --installed 2>/dev/null | grep -q $RT; then
+                         cargo build --release --quiet --target $RT
+                     else
+                         RUSTC_BOOTSTRAP=1 cargo build --release --quiet --target $RT -Zbuild-std=std,panic_abort
+                     fi"); then
+            cp "$PROJECT_ROOT/wg/target/$RT/release/libmqvpn_wg.a" "$PREBUILT_DIR/"
+            WG_ON=ON
+        else
+            echo "  WARNING: wg build failed for $ABI — WireGuard gateway compiled out"
+            rm -f "$PREBUILT_DIR/libmqvpn_wg.a"
+        fi
+    fi
+
     echo "  [3/3] Building libmqvpn..."
     mkdir -p "$MQ_BUILD"
     cmake -S "$PROJECT_ROOT" -B "$MQ_BUILD" \
@@ -158,6 +189,7 @@ for ABI in $ABIS; do
         -DXQUIC_BUILD_DIR="$XQC_BUILD" \
         -DBORINGSSL_BUILD_DIR="$BSSL_BUILD" \
         -DANDROID_CROSS_COMPILE=ON \
+        -DMQVPN_WG="$WG_ON" \
         -G "$CMAKE_GEN" \
         > /dev/null 2>&1
     cmake --build "$MQ_BUILD" --target mqvpn_lib --target lwip_core -j"$JOBS" > /dev/null 2>&1

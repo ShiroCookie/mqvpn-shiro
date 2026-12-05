@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import com.mqvpn.app.R
 import com.mqvpn.app.proxy.SocksServer
+import com.mqvpn.app.wg.WgKeys
 import com.mqvpn.sdk.core.MqvpnManager
 import com.mqvpn.sdk.core.MqvpnVpnService
 import com.mqvpn.sdk.core.model.MqvpnConfig
@@ -224,6 +225,7 @@ class MyVpnService : MqvpnVpnService() {
     /** Any thread; idempotent. Runs while connected (also across reconnects). */
     private fun startSocks() {
         val cfg = lastConfig ?: return
+        startWg(cfg)
         synchronized(liveLock) {
             if (socks != null || cfg.socksPort <= 0) return
             // TCP boost on: CONNECTs go straight into the C core's stream lane
@@ -239,9 +241,47 @@ class MyVpnService : MqvpnVpnService() {
         attachProxyStream(fd, ip, port, socksReply = true, onRejected = onRejected)
 
     private fun stopSocks() {
+        stopWg()
         val s = synchronized(liveLock) { socks.also { socks = null } } ?: return
         s.stop()
         Log.i(TAG, "SOCKS5 proxy stopped")
+    }
+
+    // --- WireGuard gateway for hotspot devices (runs in the C core) ---
+
+    @Volatile private var wgDevices = 0
+
+    private fun startWg(cfg: MqvpnConfig) {
+        if (cfg.wgPort <= 0 || cfg.wgPeers.isEmpty()) return
+        val priv = WgKeys.decode(cfg.wgPrivateKey) ?: return
+        val pubs = cfg.wgPeers.mapNotNull { WgKeys.decode(it) }
+        if (pubs.isEmpty()) return
+        val port = cfg.wgPort
+        startWgGateway({ openWgSocket(port) }, priv, pubs, WgKeys.NET) { rc ->
+            wgDevices = if (rc == 0) pubs.size else 0
+            if (rc == 0) Log.i(TAG, "WireGuard gateway on UDP $port, ${pubs.size} device(s)")
+            else Log.w(TAG, "WireGuard gateway failed to start ($rc)")
+        }
+    }
+
+    private fun stopWg() {
+        if (wgDevices == 0) return
+        wgDevices = 0
+        wgStatus.value = emptyList()
+        stopWgGateway()
+    }
+
+    /** Engine thread: UDP socket on [port] (all addresses), kept out of the VPN. */
+    private fun openWgSocket(port: Int): Int {
+        val fd = android.system.Os.socket(android.system.OsConstants.AF_INET, android.system.OsConstants.SOCK_DGRAM, 0)
+        try {
+            ParcelFileDescriptor.dup(fd).use { if (!protect(it.fd)) Log.w(TAG, "WireGuard socket: protect failed") }
+            android.system.Os.setsockoptInt(fd, android.system.OsConstants.SOL_SOCKET, android.system.OsConstants.SO_REUSEADDR, 1)
+            android.system.Os.bind(fd, java.net.Inet4Address.getByName("0.0.0.0"), port)
+            return ParcelFileDescriptor.dup(fd).detachFd()
+        } finally {
+            runCatching { android.system.Os.close(fd) }
+        }
     }
 
     // --- Live stats in the notification ---
@@ -258,14 +298,20 @@ class MyVpnService : MqvpnVpnService() {
                 while (true) {
                     val paths = manager.paths.value
                     val rates = meter.sample(SystemClock.elapsedRealtimeNanos(), paths)
+                    val nWg = wgDevices
+                    if (nWg > 0) wgPeerInfo(nWg) { wgStatus.value = it }
                     if (power?.isInteractive != false) {
                         val text = notificationText(rates, meter.totals)
                         val proxy = socks?.addresses?.takeIf { it.isNotEmpty() }
                             ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") +
                                 (socks?.laneConnections?.takeIf { n -> n > 0 }?.let { n -> " · $n via C lane" } ?: "") }
                             ?: ""
+                        val wg = if (nWg > 0) {
+                            val up = wgStatus.value.count { it != null && it[0] in 0..180 }
+                            "\nWireGuard: $up of $nWg device(s) connected"
+                        } else ""
                         synchronized(liveLock) {
-                            if (liveOn) updateNotification(connectedTitle, text.short, text.expanded + proxy, connectedAtMs)
+                            if (liveOn) updateNotification(connectedTitle, text.short, text.expanded + proxy + wg, connectedAtMs)
                         }
                     }
                     delay(LIVE_INTERVAL_MS)
@@ -333,6 +379,9 @@ class MyVpnService : MqvpnVpnService() {
         private const val ACTION_DISCONNECT = "com.mqvpn.app.action.DISCONNECT"
         /** Proxy settings changed during a session: restart only the SOCKS server. */
         const val ACTION_UPDATE_PROXY = "com.mqvpn.app.action.UPDATE_PROXY"
+
+        /** WireGuard gateway devices: {handshake age s (-1 never), rx, tx} each, for the UI. */
+        val wgStatus = kotlinx.coroutines.flow.MutableStateFlow<List<LongArray?>>(emptyList())
         private const val REQUEST_DISCONNECT = 1
         private const val REQUEST_OPEN = 2
         private const val LIVE_INTERVAL_MS = 2_000L

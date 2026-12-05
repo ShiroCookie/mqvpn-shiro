@@ -29,6 +29,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 #include <time.h>
 #include <errno.h>
@@ -1162,6 +1163,68 @@ JNI_FN(clientStreamCount)(JNIEnv *env, jobject thiz, jlong client)
     (void)env;
     (void)thiz;
     return mqvpn_client_stream_count((mqvpn_client_t *)(intptr_t)client);
+}
+
+/* clientWgStart(client, fd, priv[32], pubs[n*32], net) → int; engine thread.
+ * net: the /24 in host order (0x0A424200 = 10.66.66.0). The gateway owns fd
+ * from now on (closes it on stop). */
+JNIEXPORT jint JNICALL
+JNI_FN(clientWgStart)(JNIEnv *env, jobject thiz, jlong client, jint fd, jbyteArray priv,
+                      jbyteArray pubs, jint net_host)
+{
+    (void)thiz;
+    mqvpn_client_t *c = (mqvpn_client_t *)(intptr_t)client;
+    if (!c || !priv || !pubs) return MQVPN_ERR_INVALID_ARG;
+    jsize pn = (*env)->GetArrayLength(env, pubs);
+    if ((*env)->GetArrayLength(env, priv) != 32 || pn < 32 || pn % 32 || pn > 8 * 32)
+        return MQVPN_ERR_INVALID_ARG;
+    uint8_t k[32], p[8 * 32];
+    (*env)->GetByteArrayRegion(env, priv, 0, 32, (jbyte *)k);
+    (*env)->GetByteArrayRegion(env, pubs, 0, pn, (jbyte *)p);
+    int rc = mqvpn_client_wg_start(c, fd, k, p, pn / 32, htonl((uint32_t)net_host));
+    memset(k, 0, sizeof(k));
+    return rc;
+}
+
+/* clientWgStop(client) → int; engine thread. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientWgStop)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_wg_stop((mqvpn_client_t *)(intptr_t)client);
+}
+
+/* clientWgPeerInfo(client, i) → long[3] {handshake age s (-1 never), rx, tx} or null */
+JNIEXPORT jlongArray JNICALL
+JNI_FN(clientWgPeerInfo)(JNIEnv *env, jobject thiz, jlong client, jint i)
+{
+    (void)thiz;
+    int64_t age = -1;
+    uint64_t rx = 0, tx = 0;
+    if (mqvpn_client_wg_peer_info((mqvpn_client_t *)(intptr_t)client, i, &age, &rx, &tx) !=
+        MQVPN_OK)
+        return NULL;
+    jlong v[3] = {(jlong)age, (jlong)rx, (jlong)tx};
+    jlongArray a = (*env)->NewLongArray(env, 3);
+    if (a) (*env)->SetLongArrayRegion(env, a, 0, 3, v);
+    return a;
+}
+
+/* wgPublicKey(priv[32]) → byte[32] or null (no WireGuard support) */
+JNIEXPORT jbyteArray JNICALL
+JNI_FN(wgPublicKey)(JNIEnv *env, jobject thiz, jbyteArray priv)
+{
+    (void)thiz;
+    if (!priv || (*env)->GetArrayLength(env, priv) != 32) return NULL;
+    uint8_t k[32], pub[32];
+    (*env)->GetByteArrayRegion(env, priv, 0, 32, (jbyte *)k);
+    int rc = mqvpn_wg_public_key(k, pub);
+    memset(k, 0, sizeof(k));
+    if (rc != MQVPN_OK) return NULL;
+    jbyteArray a = (*env)->NewByteArray(env, 32);
+    if (a) (*env)->SetByteArrayRegion(env, a, 0, 32, (const jbyte *)pub);
+    return a;
 }
 
 /* clientSetScreenOn(client, on) → int; tick (engine) thread only. */

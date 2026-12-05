@@ -177,6 +177,14 @@ data class MqvpnConfig(
      * per-datagram Kotlin UDP relay.
      */
     val socksBlockQuic: Boolean = false,
+    /**
+     * App feature carried to the VPN service: WireGuard gateway for hotspot
+     * devices on this UDP port (0 = off). [wgPrivateKey]: the gateway's key,
+     * [wgPeers]: the devices' public keys (base64), device i = 10.66.66.(2+i).
+     */
+    val wgPort: Int = 0,
+    val wgPrivateKey: String = "",
+    val wgPeers: List<String> = emptyList(),
 ) : Parcelable {
 
     @Serializable

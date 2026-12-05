@@ -300,9 +300,25 @@ fun SettingsScreen(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            SectionLabel("Hotspot proxy")
+            SectionLabel("Hotspot devices")
             MqCard(padding = PaddingValuesRows) {
                 Column {
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onNavigate("wgGateway") }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("WireGuard for hotspot devices", color = c.text, fontSize = 14.sp)
+                            val n = s.wgDeviceList().size
+                            Text(
+                                if (!s.wgEnabled) "Off – a tablet uses the tunnel with the WireGuard app, calls and all"
+                                else "On · $n device" + (if (n == 1) "" else "s") + " · UDP ${s.wgPort}",
+                                color = c.t2, fontSize = 12.sp,
+                            )
+                        }
+                        Text("›", color = c.t2, fontSize = 18.sp)
+                    }
+                    Hairline()
                     ToggleRow(
                         "SOCKS5 proxy for hotspot devices",
                         "Tablet & co. on this phone's hotspot / USB tethering use the tunnel through this proxy. Listens only there, never on the Wi-Fi this phone joined.",
