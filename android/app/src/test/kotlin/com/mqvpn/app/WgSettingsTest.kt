@@ -35,10 +35,11 @@ class WgSettingsTest {
 
     @Test
     fun deviceConfigLooksLikeWgQuick() {
-        val c = WgKeys.deviceConfig(0, "PRIV", "PUB", "192.168.43.1", 51820, listOf("1.1.1.1"))
+        val c = WgKeys.deviceConfig(0, "PRIV", "PUB", "192.168.43.1", 51820, listOf("1.1.1.1", "2606:4700:4700::1111"))
         assertTrue(c.contains("Address = 10.66.66.2/32"))
         assertTrue(c.contains("Endpoint = 192.168.43.1:51820"))
-        assertTrue(c.contains("AllowedIPs = 0.0.0.0/0"))
+        assertTrue(c.contains("AllowedIPs = 0.0.0.0/0, ::/0"))
+        assertTrue(c.contains("DNS = 1.1.1.1\n"))
         assertTrue(c.contains("MTU = 1280"))
     }
 }

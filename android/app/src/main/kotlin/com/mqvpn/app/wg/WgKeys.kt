@@ -29,13 +29,18 @@ object WgKeys {
         buildString {
             append("[Interface]\n")
             append("PrivateKey = $devicePriv\n")
-            append("Address = ${deviceAddress(i)}/32\n")
-            if (dns.isNotEmpty()) append("DNS = ${dns.joinToString(", ")}\n")
+            // ULA + ::/0 below: the device's IPv6 goes into WireGuard (and is
+            // dropped by the gateway) instead of straight out over the hotspot,
+            // which Android tethering may give IPv6 – no leak past the tunnel.
+            // With only a ULA address Android does not use IPv6 at all (no AAAA).
+            append("Address = ${deviceAddress(i)}/32, fd66:66::${2 + i}/128\n")
+            val dns4 = dns.filter { ':' !in it }
+            if (dns4.isNotEmpty()) append("DNS = ${dns4.joinToString(", ")}\n")
             append("MTU = $MTU\n\n")
             append("[Peer]\n")
             append("PublicKey = $gatewayPub\n")
             append("Endpoint = $endpointHost:$port\n")
-            append("AllowedIPs = 0.0.0.0/0\n")
+            append("AllowedIPs = 0.0.0.0/0, ::/0\n")
             append("PersistentKeepalive = $KEEPALIVE_S\n")
         }
 }
