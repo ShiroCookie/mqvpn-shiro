@@ -1186,6 +1186,33 @@ JNI_FN(clientWgStart)(JNIEnv *env, jobject thiz, jlong client, jint fd, jbyteArr
     return rc;
 }
 
+/* clientUdpAssocAttach(client, fd, clientIp[4], blockPort) → id ≥ 0 or error;
+ * engine thread. On error fd is closed here. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientUdpAssocAttach)(JNIEnv *env, jobject thiz, jlong client, jint fd, jbyteArray ip,
+                             jint block_port)
+{
+    (void)thiz;
+    uint8_t a[4];
+    int rc = MQVPN_ERR_INVALID_ARG;
+    if (ip && (*env)->GetArrayLength(env, ip) == 4) {
+        (*env)->GetByteArrayRegion(env, ip, 0, 4, (jbyte *)a);
+        rc = mqvpn_client_udp_assoc_attach((mqvpn_client_t *)(intptr_t)client, fd, a,
+                                           (uint16_t)block_port);
+    }
+    if (rc < 0 && fd >= 0) close(fd);
+    return rc;
+}
+
+/* clientUdpAssocClose(client, id) → int; engine thread. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientUdpAssocClose)(JNIEnv *env, jobject thiz, jlong client, jint id)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_udp_assoc_close((mqvpn_client_t *)(intptr_t)client, id);
+}
+
 /* clientWgStop(client) → int; engine thread. */
 JNIEXPORT jint JNICALL
 JNI_FN(clientWgStop)(JNIEnv *env, jobject thiz, jlong client)

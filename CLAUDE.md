@@ -114,6 +114,16 @@ wgPeers` zählen wie SOCKS als PROXY-Änderung (kein Reconnect); Start/Stop mit 
 0.0.0.0:Port per `Os.socket` + `protect()`. Endpoint im QR = aktuelle Hotspot-Adresse des Handys (ändert sie sich,
 Endpoint in der WireGuard-App anpassen). sansio-Lint meckert schon seit exp10 (SOCKS-Lane) über fd-APIs.
 
+exp21: **HTTP-Proxy + SOCKS-UDP in C.** Der Proxy-Port spricht SOCKS5 *und* HTTP (erstes Byte ≠ 0x05 →
+`HttpProxySession`: Basic-Auth mit denselben Zugangsdaten, `CONNECT` → C-Lane mit Flag `MQVPN_STREAM_HTTP_REPLY`
+(„200 Connection established“ bzw. 403/502 aus dem Kern), Fallback in Kotlin; `GET http://…` → Origin-Form,
+`Connection: close`). SOCKS UDP ASSOCIATE: `UdpRelay` gibt den gebundenen UDP-Socket per `NativeUdp` →
+`MqvpnVpnService.attachUdpAssoc` → `mqvpn_client_udp_assoc_attach` an `src/bind/socks_udp.c` (nur IPv4-Ziele, eigener Port
+65000+Slot je Assoziation, Antworten per `wg_gateway_takes()`-Haken vor `tun_output`), sonst Kotlin wie bisher.
+WireGuard-NAT dafür auf 61000–64999 verkleinert. Labor (`lab/socks_lane_probe.c` kann jetzt HTTP CONNECT + UDP ASSOCIATE,
+`lab/socks_udp_client.py`): UDP-Echo 57,6 Mbit/s ohne Verlust, HTTP CONNECT ~97 Mbit/s auf 80+50.
+Browser schicken über Proxys kein UDP (QUIC aus) – SOCKS-UDP nützt v. a. der Tablet-App.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -132,7 +142,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp20`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp21`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

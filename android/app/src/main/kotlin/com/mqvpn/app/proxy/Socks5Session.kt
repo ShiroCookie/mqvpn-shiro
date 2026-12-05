@@ -222,7 +222,7 @@ class Socks5Session(
             }
         }
 
-        private fun constantTimeEquals(a: String, b: String): Boolean {
+        internal fun constantTimeEquals(a: String, b: String): Boolean {
             val x = a.toByteArray()
             val y = b.toByteArray()
             var d = x.size xor y.size

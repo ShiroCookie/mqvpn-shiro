@@ -232,13 +232,18 @@ class MyVpnService : MqvpnVpnService() {
             val lane = cfg.hybridEnabled && cfg.hybridTcpMode != MqvpnConfig.HybridTcpMode.RAW
             socks = SocksServer(this, cfg.socksPort, cfg.socksUser, cfg.socksPass,
                 fastLane = if (lane) ::attachSocksClient else null,
-                blockQuic = cfg.socksBlockQuic).also { it.start() }
-            Log.i(TAG, "SOCKS5 proxy on port ${cfg.socksPort} (tethering interfaces only, native lane=$lane)")
+                blockQuic = cfg.socksBlockQuic,
+                nativeUdp = object : com.mqvpn.app.proxy.NativeUdp {
+                    override fun attach(fd: Int, clientIp: ByteArray, blockPort: Int, onResult: (Int) -> Unit) =
+                        attachUdpAssoc(fd, clientIp, blockPort, onResult)
+                    override fun close(id: Int) = closeUdpAssoc(id)
+                }).also { it.start() }
+            Log.i(TAG, "SOCKS5 + HTTP proxy on port ${cfg.socksPort} (tethering interfaces only, native lane=$lane, native UDP)")
         }
     }
 
-    private fun attachSocksClient(fd: Int, ip: ByteArray, port: Int, onRejected: (Int) -> Unit) =
-        attachProxyStream(fd, ip, port, socksReply = true, onRejected = onRejected)
+    private fun attachSocksClient(fd: Int, ip: ByteArray, port: Int, http: Boolean, onRejected: (Int) -> Unit) =
+        attachProxyStream(fd, ip, port, socksReply = !http, onRejected = onRejected, httpReply = http)
 
     private fun stopSocks() {
         stopWg()
@@ -304,7 +309,8 @@ class MyVpnService : MqvpnVpnService() {
                         val text = notificationText(rates, meter.totals)
                         val proxy = socks?.addresses?.takeIf { it.isNotEmpty() }
                             ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") +
-                                (socks?.laneConnections?.takeIf { n -> n > 0 }?.let { n -> " · $n via C lane" } ?: "") }
+                                (socks?.laneConnections?.takeIf { n -> n > 0 }?.let { n -> " · $n via C lane" } ?: "") +
+                                (socks?.httpConnections?.takeIf { n -> n > 0 }?.let { n -> " · $n HTTP" } ?: "") }
                             ?: ""
                         val wg = if (nWg > 0) {
                             val up = wgStatus.value.count { it != null && it[0] in 0..180 }

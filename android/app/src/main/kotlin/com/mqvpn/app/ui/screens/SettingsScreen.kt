@@ -320,8 +320,8 @@ fun SettingsScreen(
                     }
                     Hairline()
                     ToggleRow(
-                        "SOCKS5 proxy for hotspot devices",
-                        "Tablet & co. on this phone's hotspot / USB tethering use the tunnel through this proxy. Listens only there, never on the Wi-Fi this phone joined.",
+                        "Proxy for hotspot devices (SOCKS5 + HTTP)",
+                        "Devices on this phone's hotspot / USB tethering use the tunnel through this proxy – SOCKS5 or HTTP on the same port and login, for devices that only have a browser or Wi-Fi proxy setting. Listens only there, never on the Wi-Fi this phone joined.",
                         s.socksEnabled, editable, last = !s.socksEnabled,
                     ) { v -> settingsVm.update { it.copy(socksEnabled = v) } }
                     if (s.socksEnabled) {

@@ -193,11 +193,18 @@ abstract class MqvpnVpnService : VpnService() {
      * engine thread — hand it to a blocking fallback elsewhere, never relay
      * on that thread.
      */
-    fun attachProxyStream(fd: Int, ip: ByteArray, port: Int, socksReply: Boolean, onRejected: (Int) -> Unit) {
+    fun attachProxyStream(
+        fd: Int, ip: ByteArray, port: Int, socksReply: Boolean, onRejected: (Int) -> Unit,
+        httpReply: Boolean = false,
+    ) {
         executor.enqueue {
             val c = session?.clientHandle ?: 0L
-            val rc = if (c == 0L) -1 else NativeBridge.clientStreamAttach(
-                c, fd, ip, port, if (socksReply) NativeBridge.STREAM_SOCKS5_REPLY else 0)
+            val flags = when {
+                socksReply -> NativeBridge.STREAM_SOCKS5_REPLY
+                httpReply -> NativeBridge.STREAM_HTTP_REPLY
+                else -> 0
+            }
+            val rc = if (c == 0L) -1 else NativeBridge.clientStreamAttach(c, fd, ip, port, flags)
             if (rc != 0) onRejected(fd)
         }
     }
@@ -227,6 +234,31 @@ abstract class MqvpnVpnService : VpnService() {
             val rc = NativeBridge.clientWgStart(c, fd, priv, all, net)
             if (rc != 0) runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
             onResult(rc)
+        }
+    }
+
+    /**
+     * SOCKS5 UDP association in C: [fd] (bound, protected UDP socket; taken
+     * over) relays datagrams from [clientIp] (4 bytes) into the tunnel.
+     * [onResult]: the association id (≥ 0), or < 0 (fd closed; relay it in
+     * Kotlin instead).
+     */
+    fun attachUdpAssoc(fd: Int, clientIp: ByteArray, blockPort: Int, onResult: (Int) -> Unit) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            if (c == 0L) {
+                runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+                onResult(-1)
+            } else {
+                onResult(NativeBridge.clientUdpAssocAttach(c, fd, clientIp, blockPort))
+            }
+        }
+    }
+
+    fun closeUdpAssoc(id: Int) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            if (c != 0L) NativeBridge.clientUdpAssocClose(c, id)
         }
     }
 
