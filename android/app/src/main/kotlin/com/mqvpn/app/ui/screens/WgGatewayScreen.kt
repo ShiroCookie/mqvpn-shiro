@@ -87,7 +87,7 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
     DetailScreen("WireGuard for hotspot devices", onBack) {
         Text(
             "A tablet or laptop on this phone's hotspot installs the normal WireGuard app and scans a code below. " +
-                "Everything it sends – calls, games, QUIC, ping – then goes through this phone's bonded tunnel, " +
+                "Everything it sends – IPv4 and IPv6, calls, games, QUIC, ping – then goes through this phone's bonded tunnel, " +
                 "no proxy settings needed.",
             color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
         )
@@ -132,7 +132,7 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(dev.name, color = c.text, fontSize = 14.sp)
-                        Text("${WgKeys.deviceAddress(i)} · $state", color = c.t2, fontSize = 12.sp)
+                        Text("${WgKeys.deviceAddress(i)} · ${WgKeys.deviceAddress6(i)} · $state", color = c.t2, fontSize = 12.sp)
                     }
                     TextButton({ open = if (open == i) -1 else i }) { Text(if (open == i) "Hide" else "Set up", color = c.accent) }
                     TextButton({
