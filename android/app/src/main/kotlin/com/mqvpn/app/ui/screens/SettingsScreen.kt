@@ -405,6 +405,18 @@ fun SettingsScreen(
                         }
                     }
                     Hairline()
+                    Row(
+                        Modifier.fillMaxWidth().clickable { onNavigate("appsBypass") }.padding(vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Apps that bypass the VPN", color = c.text, fontSize = 13.sp)
+                            val n = s.excludedAppSet().size
+                            Text(if (n == 0) "None – e.g. Android Auto" else "$n app" + (if (n == 1) "" else "s"), color = c.t2, fontSize = 12.sp)
+                        }
+                        Text("›", color = c.t2, fontSize = 18.sp)
+                    }
+                    Hairline()
                     Column(Modifier.padding(vertical = 11.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Packet size (MTU)", color = c.text, fontSize = 13.sp)
                         for ((mtu, label, dim) in MTU_OPTIONS) {

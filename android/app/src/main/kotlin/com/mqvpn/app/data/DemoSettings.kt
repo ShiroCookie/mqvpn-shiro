@@ -65,6 +65,8 @@ data class DemoSettings(
     val pathMtu: Int = 0,
     /** Networks that bypass the VPN (comma separated CIDRs), e.g. the hotspot subnet. */
     val excludedRoutes: String = "",
+    /** Apps that bypass the VPN: package names, comma separated. */
+    val excludedApps: String = "",
     /** SOCKS5 proxy for hotspot / USB tethered devices while the tunnel is up. */
     val socksEnabled: Boolean = false,
     val socksPort: Int = 1080,
@@ -119,6 +121,15 @@ data class DemoSettings(
     private fun excludedTokens(): List<String> =
         excludedRoutes.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
+    fun excludedAppSet(): Set<String> =
+        excludedApps.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
+    fun withExcludedApp(pkg: String, excluded: Boolean): DemoSettings {
+        val set = excludedAppSet().toMutableSet()
+        if (excluded) set.add(pkg) else set.remove(pkg)
+        return copy(excludedApps = set.sorted().joinToString(","))
+    }
+
     /** Every entry is "ip/prefix" (or a bare IP); call only when [excludedRoutesValid]. */
     fun parsedExcludedRoutes(): List<String> = excludedTokens().map { t ->
         if ('/' in t) t else if (':' in t) "$t/128" else "$t/32"
@@ -169,6 +180,7 @@ data class DemoSettings(
             dnsServers = parsedDnsServers().ifEmpty { MqvpnConfig.DEFAULT_DNS },
             pathMtu = pathMtu,
             excludedRoutes = parsedExcludedRoutes(),
+            excludedApps = excludedAppSet().sorted(),
             socksPort = if (socksEnabled) socksPort else 0,
             socksUser = socksUser.trim(),
             socksPass = socksPass,

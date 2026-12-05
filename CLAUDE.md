@@ -94,6 +94,9 @@ exp16: „Let mobile data sleep“ (`idleSleep`, Mobilfunk-Pfade mit `PATH_FLAG_
 `MqvpnVpnService` → `clientSetScreenOn`) und „Copy call and DNS packets“ (`smallUdpCopies`), beide Standard an und in
 `recommended()`.
 
+exp19: „Apps that bypass the VPN“ (Network ▸, `AppsBypassScreen`, `DemoSettings.excludedApps` → `MqvpnConfig.excludedApps`
+→ `Builder.addDisallowedApplication` in `MyVpnService`; `QUERY_ALL_PACKAGES`, weil Android Auto kein Launcher-Icon hat).
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -112,7 +115,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp18`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp19`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
