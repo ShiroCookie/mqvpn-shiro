@@ -137,6 +137,11 @@ Netz die echte AAAA (`nativeIpv6`: keine 64:ff9b::/96, kein eingebettetes A-Reco
 `tests/test_socks_udp.c`. Feld offen: Server-Antworten kommen von der Quelladresse, die der Kernel wählt (kein
 `IPV6_PKTINFO`) – mit nur einer stabilen v6-Adresse im CT ist das die AAAA.
 
+exp23: WireGuard-Gerätekonfig mit `Address = …/32, fd66:66::x/128`, `AllowedIPs = 0.0.0.0/0, ::/0`, nur IPv4-DNS:
+Android-Tethering kann Hotspot-Geräten IPv6 geben → deren IPv6 lief sonst am Tunnel vorbei. Mit nur einer ULA nutzt
+Android kein IPv6 (keine AAAA), was doch kommt, landet im WireGuard und das Gateway verwirft es. Echtes IPv6 fürs
+Tablet ginge nur per NAT66 auf die globale Tunnel-v6 des Handys (Android braucht eine globale Adresse) – offen.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -155,7 +160,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp22`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp23`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
