@@ -1193,6 +1193,16 @@ MQVPN_API int mqvpn_client_next_timer_us(const mqvpn_client_t *client);
  * the tick thread. */
 MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 
+/* Per-path server address: path sends to addr instead of the connection's
+ * server address (mqvpn_client_set_server_addr), e.g. the server's IPv6
+ * address on a network with native IPv6 while the connection uses IPv4
+ * (the server must listen dual-stack: Listen = [::]:port). If the path is
+ * not ACTIVE within 6 s it falls back to the connection's address (IPv4-
+ * mapped when addr is IPv6, so the path socket must be a dual-stack IPv6
+ * socket then). addr NULL / len 0 clears. Tick thread. */
+MQVPN_API int mqvpn_client_set_path_peer(mqvpn_client_t *client, mqvpn_path_handle_t path,
+                                         const struct sockaddr *addr, socklen_t len);
+
 /* ─── WireGuard gateway ───
  * Lets other devices (a tablet on the hotspot) use this tunnel with a stock
  * WireGuard app. udp_fd: a bound, non-blocking UDP socket the gateway takes
@@ -1209,8 +1219,8 @@ MQVPN_API int mqvpn_client_wg_start(mqvpn_client_t *client, int udp_fd, const ui
 MQVPN_API int mqvpn_client_wg_stop(mqvpn_client_t *client);
 /* SOCKS5 UDP ASSOCIATE in C: the app answers ASSOCIATE itself and hands over
  * the association's bound UDP socket (taken over, closed on close). Only
- * datagrams from client_ip (4 bytes, network order) count; IPv4 destinations
- * only (SOCKS ATYP 1). block_port: destination port dropped (0 = none).
+ * datagrams from client_ip (4 bytes, network order) count; IPv4 destinations,
+ * and IPv6 ones when the tunnel has IPv6 (SOCKS ATYP 1 / 4). block_port: destination port dropped (0 = none).
  * Returns the association id (≥ 0) for mqvpn_client_udp_assoc_close, or an
  * error. Polled with the stream lane fds. Tick thread. */
 MQVPN_API int mqvpn_client_udp_assoc_attach(mqvpn_client_t *client, int fd,

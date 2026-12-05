@@ -187,6 +187,9 @@ object NativeBridge {
     /** X25519 public key of a 32-byte private key; null without WireGuard support. */
     external fun wgPublicKey(priv: ByteArray): ByteArray?
 
+    /** mqvpn_client_set_path_peer with a 4- or 16-byte address; engine thread only. */
+    external fun clientSetPathPeer(client: Long, handle: Long, addr: ByteArray, port: Int): Int
+
     /** mqvpn_client_set_screen_on; engine thread only. */
     external fun clientSetScreenOn(client: Long, on: Boolean): Int
 

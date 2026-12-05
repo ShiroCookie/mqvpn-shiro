@@ -736,6 +736,28 @@ linux_platform_run_client(const mqvpn_client_cfg_t *cfg)
             goto cleanup;
         }
         s->bind_ctx = tctx; /* library-owned from here */
+        {
+            /* lab hook: MQVPN_PATH_PEER_<iface>=ip:port — this path sends to
+             * its own server address (mqvpn_client_set_path_peer) */
+            char key[64];
+            snprintf(key, sizeof(key), "MQVPN_PATH_PEER_%s", s->iface);
+            const char *v = getenv(key);
+            const char *colon = v ? strrchr(v, ':') : NULL;
+            if (colon) {
+                char host[64];
+                size_t hl = (size_t)(colon - v);
+                if (hl < sizeof(host)) {
+                    memcpy(host, v, hl);
+                    host[hl] = 0;
+                    struct sockaddr_in pa = {.sin_family = AF_INET,
+                                             .sin_port = htons((uint16_t)atoi(colon + 1))};
+                    if (inet_pton(AF_INET, host, &pa.sin_addr) == 1 &&
+                        mqvpn_client_set_path_peer(ctx.client, s->handle, (struct sockaddr *)&pa,
+                                                   sizeof(pa)) == MQVPN_OK)
+                        LOG_INF("lab: path %s → server %s", s->iface, v);
+                }
+            }
+        }
 
         if (platform_path_arm(s) < 0) {
             LOG_ERR("path[%d] read event setup failed on %s", i,
@@ -1194,8 +1216,13 @@ svr_create_udp_socket(const char *addr, int port, struct sockaddr_storage *out_a
 
     memset(out_addr, 0, sizeof(*out_addr));
     if (af == AF_INET6) {
-        int v6only = 1;
+        /* Listen = [::]:port → dual-stack: IPv4 clients arrive as
+         * ::ffff:a.b.c.d on the same socket, so one connection may have
+         * paths over IPv4 and IPv6 (the Android client takes IPv6 where a
+         * network has it natively). A specific IPv6 address stays IPv6-only. */
+        int v6only = IN6_IS_ADDR_UNSPECIFIED(&addr6) ? 0 : 1;
         setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
+        if (!v6only) LOG_INF("listening dual-stack (IPv4 and IPv6)");
         struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)out_addr;
         sin6->sin6_family = AF_INET6;
         sin6->sin6_port = htons((uint16_t)port);

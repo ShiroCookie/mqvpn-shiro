@@ -55,6 +55,8 @@ data class DemoSettings(
     val idleSleep: Boolean = true,
     /** Small call/DNS packets on every connection (MqvpnConfig.smallUdpCopies). */
     val smallUdpCopies: Boolean = true,
+    /** IPv6 to the server where a network has it natively (MqvpnConfig.ipv6Transport). */
+    val ipv6Transport: Boolean = false,
     /** During a session: apply setting changes on their own (reconnect) a moment after the last edit. */
     val autoApply: Boolean = true,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
@@ -215,6 +217,7 @@ data class DemoSettings(
             pathHealth = pathHealth,
             idleSleep = idleSleep,
             smallUdpCopies = smallUdpCopies,
+            ipv6Transport = ipv6Transport,
             pmtud = pmtud,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,

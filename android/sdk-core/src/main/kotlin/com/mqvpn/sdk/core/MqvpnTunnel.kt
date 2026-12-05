@@ -71,6 +71,10 @@ class MqvpnTunnel internal constructor(
         )
     }
 
+    /** Per-path server address (mqvpn_client_set_path_peer); engine thread only. */
+    fun setPathPeer(handle: Long, addr: java.net.InetAddress, port: Int): Int =
+        live(ERR_INVALID_STATE) { NativeBridge.clientSetPathPeer(it, handle, addr.address, port) }
+
     /** Screen on/off for idle sleep and the wake-up probe; engine thread only. */
     fun setScreenOn(on: Boolean): Int = live(ERR_INVALID_STATE) { NativeBridge.clientSetScreenOn(it, on) }
 
@@ -231,6 +235,7 @@ class MqvpnTunnel internal constructor(
             NativeBridge.configSetPathHealth(cfg, config.pathHealth)
             NativeBridge.configSetIdleSleep(cfg, config.idleSleep)
             NativeBridge.configSetSmallUdpCopies(cfg, config.smallUdpCopies)
+            // ipv6Transport is applied per path by PathManager (setPathPeer)
             NativeBridge.configSetHybridEnabled(cfg, config.hybridEnabled)
             NativeBridge.configSetHybridTcpMode(cfg, config.hybridTcpMode.native)
             NativeBridge.configSetAndroidClock(cfg)

@@ -53,3 +53,18 @@ pct exec 112 -- bash -c 'tar -xzf /root/mqvpn-server.tar.gz -C /root && bash /ro
 betrifft; `--no-config` lässt die Konfig in Ruhe) und startet neu – startet der Dienst
 nicht, kommt automatisch das alte Programm zurück. Ein späterer Lauf des offiziellen
 Installers setzt wieder die offizielle Version ein.
+
+## IPv6 als Transport (ab exp22)
+
+Die App kann pro Leitung IPv6 zum Server nehmen (Mobilfunk meist reines IPv6 → keine Carrier-NAT dazwischen).
+Dafür am Server:
+
+1. `Listen = [::]:8443` in `/etc/mqvpn/server.conf` (statt `0.0.0.0:8443`) → ein Socket für IPv4 und IPv6;
+   IPv4-Clients laufen unverändert weiter. Neustart: `systemctl restart mqvpn-server`, im Log
+   „listening dual-stack“.
+2. Firewall/Router: UDP 8443 auf die IPv6-Adresse des CT 112 erlauben (bei IPv6 gibt es kein Port-Forwarding,
+   nur eine Freigabe für genau diese Adresse).
+3. DNS: AAAA-Eintrag für den Servernamen auf die **stabile** IPv6-Adresse des CT (die, von der er auch antwortet;
+   keine Privacy-Adresse).
+4. App: Einstellungen → Network → „Prefer IPv6 to the server“. Kommt über IPv6 keine Antwort, nimmt die Leitung
+   nach 6 s wieder IPv4.
