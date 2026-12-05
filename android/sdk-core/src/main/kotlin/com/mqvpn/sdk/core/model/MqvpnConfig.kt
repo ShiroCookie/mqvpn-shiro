@@ -142,6 +142,13 @@ data class MqvpnConfig(
      */
     val smallUdpCopies: Boolean = false,
     /**
+     * Talk IPv6 to the server on networks that reach it natively (an AAAA
+     * record, no NAT64), IPv4 elsewhere – per path. Needs the server to listen
+     * dual-stack (Listen = [::]:port); a path that gets no answer over IPv6
+     * falls back to IPv4 after 6 s.
+     */
+    val ipv6Transport: Boolean = false,
+    /**
      * Experimental: run the engine thread at audio priority (-16) so it wakes
      * faster and stays on fast cores; may cost some battery.
      */

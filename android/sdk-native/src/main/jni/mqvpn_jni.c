@@ -1254,6 +1254,36 @@ JNI_FN(wgPublicKey)(JNIEnv *env, jobject thiz, jbyteArray priv)
     return a;
 }
 
+/* clientSetPathPeer(client, handle, addr[4|16], port) → int; engine thread. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientSetPathPeer)(JNIEnv *env, jobject thiz, jlong client, jlong handle, jbyteArray addr,
+                          jint port)
+{
+    (void)thiz;
+    if (!addr) return MQVPN_ERR_INVALID_ARG;
+    jsize n = (*env)->GetArrayLength(env, addr);
+    struct sockaddr_storage ss;
+    socklen_t len;
+    memset(&ss, 0, sizeof(ss));
+    if (n == 4) {
+        struct sockaddr_in *s4 = (struct sockaddr_in *)&ss;
+        s4->sin_family = AF_INET;
+        s4->sin_port = htons((uint16_t)port);
+        (*env)->GetByteArrayRegion(env, addr, 0, 4, (jbyte *)&s4->sin_addr);
+        len = sizeof(*s4);
+    } else if (n == 16) {
+        struct sockaddr_in6 *s6 = (struct sockaddr_in6 *)&ss;
+        s6->sin6_family = AF_INET6;
+        s6->sin6_port = htons((uint16_t)port);
+        (*env)->GetByteArrayRegion(env, addr, 0, 16, (jbyte *)&s6->sin6_addr);
+        len = sizeof(*s6);
+    } else {
+        return MQVPN_ERR_INVALID_ARG;
+    }
+    return mqvpn_client_set_path_peer((mqvpn_client_t *)(intptr_t)client,
+                                      (mqvpn_path_handle_t)handle, (struct sockaddr *)&ss, len);
+}
+
 /* clientSetScreenOn(client, on) → int; tick (engine) thread only. */
 JNIEXPORT jint JNICALL
 JNI_FN(clientSetScreenOn)(JNIEnv *env, jobject thiz, jlong client, jboolean on)

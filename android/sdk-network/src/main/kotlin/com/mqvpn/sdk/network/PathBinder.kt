@@ -32,6 +32,54 @@ object PathBinder {
 
     private const val TAG = "PathBinder"
 
+    /** A bound path socket and, when it should talk IPv6, the server's IPv6 address. */
+    data class Bound(val fd: Int, val ipv6Peer: Inet6Address?)
+
+    /**
+     * The server's native IPv6 address as seen on this network, or null: no
+     * AAAA, or only a DNS64-synthesized one (64:ff9b::/96, or the A record
+     * embedded in the last 32 bits) – going there would be NAT64, no better
+     * than IPv4 via CLAT.
+     */
+    fun nativeIpv6(addrs: List<InetAddress>): Inet6Address? {
+        val v4 = addrs.filterIsInstance<Inet4Address>().map { it.address.toList() }
+        return addrs.filterIsInstance<Inet6Address>().firstOrNull { a ->
+            val b = a.address
+            val wellKnown = b[0] == 0.toByte() && b[1] == 0x64.toByte() && b[2] == 0xff.toByte() && b[3] == 0x9b.toByte()
+            !a.isLinkLocalAddress && !a.isSiteLocalAddress && !a.isLoopbackAddress && !wellKnown &&
+                b.copyOfRange(12, 16).toList() !in v4
+        }
+    }
+
+    /**
+     * Like [bindAndDetachUdp], but on a network that reaches the server over
+     * native IPv6 the socket is a dual-stack IPv6 one and [Bound.ipv6Peer]
+     * says where to send (the core falls back to the IPv4 address, mapped,
+     * if that path does not come up). Otherwise exactly [bindAndDetachUdp].
+     */
+    fun bindAndDetachUdpPreferV6(
+        network: Network,
+        remoteHost: String,
+        protector: ((Int) -> Boolean)? = null,
+    ): Bound = try {
+        val v6 = nativeIpv6(network.getAllByName(remoteHost).toList())
+        if (v6 == null) {
+            Bound(doBindAndDetach(network, remoteHost, protector), null)
+        } else {
+            val sock = DatagramSocket(null as SocketAddress?)
+            network.bindSocket(sock)
+            sock.bind(InetSocketAddress(Inet6Address.getByName("::"), 0)) // dual-stack (V6ONLY off)
+            val pfd = ParcelFileDescriptor.fromDatagramSocket(sock)
+            val rawFd = pfd.dup().detachFd()
+            pfd.close()
+            sock.close()
+            Bound(rawFd, v6)
+        }
+    } catch (e: Exception) {
+        Log.e(TAG, "bindAndDetachUdpPreferV6 failed: ${e.message}", e)
+        Bound(-1, null)
+    }
+
     /** The first IPv4 address, else the first address (IPv6-only server). */
     fun preferIpv4(addrs: List<InetAddress>): InetAddress =
         addrs.firstOrNull { it is Inet4Address } ?: addrs.first()

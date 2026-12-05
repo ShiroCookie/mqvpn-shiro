@@ -54,6 +54,7 @@ class SettingsRepository @Inject constructor(
         val PATH_HEALTH = booleanPreferencesKey("path_health")
         val IDLE_SLEEP = booleanPreferencesKey("idle_sleep")
         val SMALL_UDP_COPIES = booleanPreferencesKey("small_udp_copies")
+        val IPV6_TRANSPORT = booleanPreferencesKey("ipv6_transport")
         val AUTO_APPLY = booleanPreferencesKey("auto_apply")
         val PATH_WIFI = booleanPreferencesKey("path_wifi")
         val PATH_CELLULAR = booleanPreferencesKey("path_cellular")
@@ -133,6 +134,7 @@ class SettingsRepository @Inject constructor(
                 pathHealth = prefs[Keys.PATH_HEALTH] ?: defaults.pathHealth,
                 idleSleep = prefs[Keys.IDLE_SLEEP] ?: defaults.idleSleep,
                 smallUdpCopies = prefs[Keys.SMALL_UDP_COPIES] ?: defaults.smallUdpCopies,
+                ipv6Transport = prefs[Keys.IPV6_TRANSPORT] ?: defaults.ipv6Transport,
                 autoApply = prefs[Keys.AUTO_APPLY] ?: defaults.autoApply,
                 pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
                 pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
@@ -196,6 +198,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.PATH_HEALTH] = newSettings.pathHealth
             prefs[Keys.IDLE_SLEEP] = newSettings.idleSleep
             prefs[Keys.SMALL_UDP_COPIES] = newSettings.smallUdpCopies
+            prefs[Keys.IPV6_TRANSPORT] = newSettings.ipv6Transport
             prefs[Keys.AUTO_APPLY] = newSettings.autoApply
             prefs[Keys.PATH_WIFI] = newSettings.pathWifi
             prefs[Keys.PATH_CELLULAR] = newSettings.pathCellular

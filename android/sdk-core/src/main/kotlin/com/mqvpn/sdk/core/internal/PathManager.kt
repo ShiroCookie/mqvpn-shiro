@@ -60,6 +60,11 @@ internal class PathManager(
     private val isBackup: (NetworkPath) -> Boolean = { false },
     /** Whether a network may sleep while idle (MQVPN_PATH_FLAG_SLEEPY). */
     private val isSleepy: (NetworkPath) -> Boolean = { false },
+    /**
+     * IPv6 to the server where a network has it natively
+     * (MqvpnConfig.ipv6Transport): socket + per-path server address.
+     */
+    private val bindPreferV6: ((Network, String, (Int) -> Boolean) -> com.mqvpn.sdk.network.PathBinder.Bound)? = null,
 ) {
     private var connected = false
     private val pathHandles = mutableMapOf<Network, Long>()  // network → pathHandle
@@ -83,7 +88,9 @@ internal class PathManager(
         val name = event.path.name
 
         // Step 1: Create socket (blocking I/O, runs on IO thread)
-        val fd = bindUdp(network, serverHost, serverPort, protector)
+        val bound = bindPreferV6?.invoke(network, serverHost, protector)
+        val fd = bound?.fd ?: bindUdp(network, serverHost, serverPort, protector)
+        val v6Peer = bound?.ipv6Peer
         if (fd < 0) {
             Log.e(TAG, "Failed to bind socket for $name, will retry on next event")
             networkMonitor.removeNetwork(network)
@@ -109,8 +116,14 @@ internal class PathManager(
             pathHandles[network] = h
             pathFds[h] = fd
 
+            // the connection's address first (the per-path one falls back to
+            // it), the path's own before the handshake leaves on it
+            if (!connected) tunnel.setServerAddr(serverHost, serverPort)
+            if (v6Peer != null) {
+                val rc = tunnel.setPathPeer(h, v6Peer, serverPort)
+                Log.i(TAG, "Path $name talks IPv6 to ${v6Peer.hostAddress} ($rc)")
+            }
             if (!connected) {
-                tunnel.setServerAddr(serverHost, serverPort)
                 tunnel.connect()
                 connected = true
             }

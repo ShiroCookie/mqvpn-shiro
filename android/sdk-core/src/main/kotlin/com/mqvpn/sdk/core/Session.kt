@@ -91,6 +91,9 @@ internal class Session(
                 },
                 isBackup = { path -> isBackupPath(config, path) },
                 isSleepy = { path -> config.idleSleep && path.type == com.mqvpn.sdk.network.PathType.CELLULAR },
+                bindPreferV6 = if (!config.ipv6Transport) null else { net, host, prot ->
+                    com.mqvpn.sdk.network.PathBinder.bindAndDetachUdpPreferV6(net, host, prot)
+                },
             )
             pathManager = pm
             // a refused network request throws here

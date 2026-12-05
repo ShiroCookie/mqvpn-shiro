@@ -124,6 +124,19 @@ WireGuard-NAT dafür auf 61000–64999 verkleinert. Labor (`lab/socks_lane_probe
 `lab/socks_udp_client.py`): UDP-Echo 57,6 Mbit/s ohne Verlust, HTTP CONNECT ~97 Mbit/s auf 80+50.
 Browser schicken über Proxys kein UDP (QUIC aus) – SOCKS-UDP nützt v. a. der Tablet-App.
 
+exp22: **IPv6 als Transport pro Leitung + SOCKS-UDP mit IPv6-Zielen.** Kern: `mqvpn_client_set_path_peer(handle, addr)`
+(eigene Server-Adresse je Pfad; xquic sieht weiter die Verbindungsadresse – beim Empfang wird der Absender durch
+`c->server_addr` ersetzt; nach 6 s ohne ACTIVE Rückfall auf die Verbindungsadresse, bei IPv6-Socket als ::ffff:v4;
+`path_peer[]` je Slot im Client-Struct, nicht in `path_entry_t`). Labor ohne IPv6 (Sandbox-Kernel `ipv6.disable=1`):
+Mechanik mit zweiter v4-Adresse geprüft (Lab-Hook `MQVPN_PATH_PEER_<iface>=ip:port`; eigene Adresse → „works“, 119 Mbit/s
+gebündelt; tote Adresse → nach 6 s Rückfall, 118 Mbit/s). Server: `Listen = [::]:8443` → dual-stack (`IPV6_V6ONLY` 0;
+IPv4-Clients als ::ffff:…, Dashboard entpackt das schon), konkrete v6-Adresse bleibt v6-only. Android: Schalter
+„Prefer IPv6 to the server“ (Network ▸, `ipv6Transport`, Standard aus): `PathBinder.bindAndDetachUdpPreferV6` nimmt pro
+Netz die echte AAAA (`nativeIpv6`: keine 64:ff9b::/96, kein eingebettetes A-Record = DNS64), Dual-Stack-Socket,
+`PathManager` setzt die Pfad-Adresse vor `connect`. SOCKS-UDP: ATYP 4 ↔ IPv6/UDP (Pseudo-Header-Prüfsumme),
+`tests/test_socks_udp.c`. Feld offen: Server-Antworten kommen von der Quelladresse, die der Kernel wählt (kein
+`IPV6_PKTINFO`) – mit nur einer stabilen v6-Adresse im CT ist das die AAAA.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -142,7 +155,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp21`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp22`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
