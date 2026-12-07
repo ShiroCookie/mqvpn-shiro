@@ -147,7 +147,10 @@ top-level keys in JSON: `mtu` (`MTU`), `path_mtu` (`PathMTU`), `pmtud`
 (`Reinjection`), `reinjection_srtt_factor_pct` (`ReinjectionSrttFactorPct`),
 `reinjection_hard_deadline_ms` (`ReinjectionHardDeadlineMs`),
 `reinjection_deadline_lower_bound_ms` (`ReinjectionDeadlineLowerBoundMs`),
-`redundant` (`Redundant`) and `redundant_ports` (`RedundantPorts`).
+`redundant` (`Redundant`), `redundant_ports` (`RedundantPorts`) and
+`redundant_dedup` (`RedundantDedup`); private fork: `ack_any_path` (`AckAnyPath`),
+`path_health` (`PathHealth`), `adaptive_backlog` (`AdaptiveBacklog`),
+`idle_sleep` (`IdleSleep`) and `small_udp_copies` (`SmallUdpCopies`).
 
 ## Multi-User Authentication
 
@@ -193,10 +196,10 @@ sudo mqvpn --config /etc/mqvpn/server.json
 | `Listen` | Listen address (`HOST:PORT`, server only) | `0.0.0.0:443` |
 | `Subnet` | Client IPv4 pool (server only) | `10.0.0.0/24` |
 | `Subnet6` | Client IPv6 pool (server only). Each client gets the same position in it as in `Subnet`, so it must have room for as many addresses: a prefix length of `/120` or shorter for a `/24`. | — |
-| `TunName` | TUN device name | `mqvpn0` |
-| `DNS` | DNS servers (comma-separated) | — |
+| `TunName` | TUN device name. On Windows a name containing `"` is refused | `mqvpn0` |
+| `DNS` | DNS servers, as IPv4 or IPv6 addresses (comma-separated). With a host name, the client does not start | — |
 | `LogLevel` | Log level (`debug`, `info`, `warn`, `error`) | `info` |
-| `KillSwitch` | Block traffic outside the VPN tunnel (client only). Also stops applications that bind to a specific network adapter from bypassing the tunnel. | `false` |
+| `KillSwitch` | Block traffic outside the VPN tunnel (client only). Also stops applications that bind to a specific network adapter from bypassing the tunnel. On Linux the block starts before the first connection and lasts until the client exits, so it also holds while the client is connecting or reconnecting, and it covers IPv6 even when the tunnel carries only IPv4. It blocks only this computer's own outgoing traffic, not traffic it passes on for other devices, so it is not meant for a router. For as long as the client runs, the computer also stops answering connections from its own network, such as SSH from the LAN. If another program rewrites the firewall (for example a firewall reload), the block is gone until the client next connects or reconnects. With `[ClientManagement] Persistent`, the block ends with each connection and nothing is blocked while the client is not connected. The Linux client needs both `iptables` and `ip6tables` and does not start if it cannot set up the block (`ip6tables` is not needed on a system whose kernel has no IPv6 support). | `false` |
 | `Reconnect` | Enable automatic reconnection (client only) | `true` |
 | `ReconnectInterval` | Seconds between reconnection attempts | `5` |
 | `ManageRoutes` | Manage the host routing table (VPN routes and server pin route). Set to `false` (or pass `--no-manage-routes`) to handle routing yourself. Routing alone does not stop applications that bind their sockets to a specific adapter — see the note below. | `true` |
@@ -223,7 +226,7 @@ sudo mqvpn --config /etc/mqvpn/server.json
 |-----|-------------|---------|
 | `Key` | Pre-shared key (base64, generate with `mqvpn --genkey`) | Required unless `User` is set |
 | `User` | Per-user PSK in `NAME:KEY` or `NAME:KEY:IP` format (repeatable). IP gives the user a fixed VPN address. | — |
-| `MaxClients` | Maximum concurrent clients (server only) | `64` |
+| `MaxClients` | Maximum concurrent clients (server only), from `1` to `254`. Another value gives a warning and the default is used. `Subnet` also limits it: a /24 has addresses for 253 clients. | `64` |
 
 In JSON, use `auth_key` on both client and server (as in the examples above).
 
@@ -246,6 +249,12 @@ In JSON, use `auth_key` on both client and server (as in the examples above).
 | `ReinjectionDeadlineLowerBoundMs` | `deadline` mode: lower clamp; values above the hard deadline are clamped down to it (`1`–`60000`) | `20` |
 | `Redundant` | Client only. When `true`, copies of outgoing UDP packets are sent over more than one path at once, which helps live streams keep going when a path drops. That traffic uses up to twice the data with two paths, three times with three. Every connection should be fast enough to carry that traffic on its own (recommended); if your connections are often slower, leave it off. See [Redundant mode](./multipath#redundant-mode). | `false` |
 | `RedundantPorts` | Client only. Comma-separated destination ports (at most 16 entries) to duplicate when `Redundant = true`; empty duplicates all UDP. With `Redundant = true`, an invalid list stops the client at startup. | empty |
+| `RedundantDedup` | With `Redundant = true`, the server forwards only the first copy of each packet. Needs this version on both ends; otherwise copies reach the application as before. Set `false` on either end to let copies through. | `true` |
+| `AckAnyPath` | Private fork. Client only. Send ACKs on the fastest path instead of the path the data came on. Measured worse in the lab; keep it off. | `false` |
+| `PathHealth` | Private fork. Client only. Parks a path that has stopped working (closes it), and tries it again after 10/20/40/60 s, so a dead Wi-Fi stops eating packets. | `false` |
+| `AdaptiveBacklog` | Private fork. Client and server. Sizes the stream and DATAGRAM send backlogs to the measured rate (about 20 ms for DATAGRAMs, 64–1024 packets) instead of fixed limits, so a download does not delay a call. | `true` |
+| `IdleSleep` | Private fork. Client only. With the screen off and almost no traffic for 2 min, closes paths marked sleepy (Android: mobile data) to save battery; they come back on screen on or traffic. | `false` |
+| `SmallUdpCopies` | Private fork. Client only. Sends small UDP packets (≤ 320 bytes, DNS of any size, up to 100 per second per flow) on all paths, for calls. | `false` |
 
 A server of this version tells each connected client which scheduler it uses for that client, even when `AllowClientScheduler` is `false`. A client that sets `RequestServerScheduler` logs `server scheduler: <name> (requested <name>)` after it connects.
 
@@ -260,7 +269,7 @@ See [Multipath](./multipath) for scheduler details and
 
 ### `[Reorder]`
 
-A flow-aware reorder buffer for inner UDP traffic. It targets a single inner connection (e.g. inner QUIC) that is itself spread across multiple paths by mqvpn's multipath aggregation: by holding briefly out-of-order datagrams and delivering them in order, it reduces the reordering the inner endpoint sees. Disabled by default (`Enabled = false`); when off the section has no effect and packets are forwarded unchanged. It only takes effect when both the server and the client set `Enabled = true`; the client log then shows `peer advertised mqvpn-reorder`.
+A flow-aware reorder buffer for inner UDP traffic. It targets a single inner connection (e.g. inner QUIC) that is itself spread across multiple paths by mqvpn's multipath aggregation: by holding briefly out-of-order datagrams and delivering them in order, it reduces the reordering the inner endpoint sees. Disabled by default (`Enabled = false`); when off the section has no effect and packets are forwarded unchanged. It only takes effect when both the server and the client set `Enabled = true`; the client log then shows `peer advertised mqvpn-reorder`. Both ends must also run a version that uses the same Reorder format; when they differ, the tunnel still works, without reordering.
 
 > **Scope:** the reorder buffer applies to **inner UDP flows only. Inner TCP is not handled by the reorder buffer.** For inner TCP, enable hybrid mode ([`[Hybrid]`](#hybrid) below) instead — the QUIC stream layer restores ordering.
 
@@ -268,7 +277,7 @@ A flow-aware reorder buffer for inner UDP traffic. It targets a single inner con
 |-----|-------------|---------|
 | `Enabled` | Master switch (`true` / `false`) | `false` |
 | `MaxWaitMs` | How long to hold a gap before skipping the missing datagram (ms) | `30` |
-| `CapPackets` | Max buffered datagrams per flow (power of two) | `1024` |
+| `CapPackets` | Max buffered datagrams per flow (power of two). It must cover the flow's packets per second multiplied by how long a missing datagram is waited for (up to twice `MaxWaitMs`): 10,000 packets per second with `MaxWaitMs = 60` needs more than 1,200, so 2048. `MaxBytesPerFlow` must hold that many datagrams too: the default holds about 1,100 full-size ones, so raise it together with `CapPackets`. When either is too small, the receiver gives up waiting early and datagrams that arrive late are lost. In `get_reorder_stats`, `too_late_drop_count` counts those losses; `window_slide_count` counts datagrams that arrived beyond the window and `gap_overflow_count` counts waits ended by a full buffer. A jump in `window_slide_count` after a link outage is normal; steady growth under load together with `too_late_drop_count` means the buffer is too small | `1024` |
 | `MaxBytesPerFlow` | Max buffered bytes per flow | `1572864` |
 | `ClassifyWindow` | Datagrams observed to classify a flow's direction (`0` disables ACK-direction demotion) | `64` |
 | `AckDemoteMaxLarge` | Large-packet count at or below which a flow is judged ACK-direction | `3` |
@@ -370,12 +379,12 @@ Terminates inner TCP locally and relays it over an HTTP/3 request stream so a si
 | Key | Description | Applies to | Default |
 |-----|-------------|------------|---------|
 | `Enabled` | Master switch | client + server | `false` |
-| `Tcp` | Per-flow TCP lane policy: `stream` (always), `raw` (never — byte-identical to hybrid disabled), or `auto` (TCP lane once ≥2 paths are active at SYN time; latched for the flow's lifetime) | client | `auto` |
+| `Tcp` | Per-flow TCP lane policy: `stream` (every TCP flow except those to the tunnel subnet, to the server address the client connected to, and a few IPv6 forms listed under [known limitations](./hybrid-mode#known-limitations)), `raw` (never — byte-identical to hybrid disabled), or `auto` (TCP lane once ≥2 paths are active at SYN time; latched for the flow's lifetime) | client | `auto` |
 | `TcpMaxFlows` | Concurrent TCP-lane flow cap. **The client and the server enforce it on different machinery and fail differently** — see **Notes on `TcpMaxFlows`** right below this table | client + server | `256` |
 | `TcpIdleTimeoutSec` | Idle-eviction timeout for TCP-lane flows; `0` disables idle eviction | client + server | `300` |
 | `TcpConnectTimeoutSec` | Timeout for the server's egress `connect()`; on expiry the client gets HTTP `504` | server | `10` |
 | `TcpMaxGlobalFlows` | Whole-server cap on concurrent egress TCP flows across all sessions | server | `4096` |
-| `EgressAllow` | CIDR allowed through the default-deny egress ACL for private ranges (repeatable, up to 32) | server | — |
+| `EgressAllow` | CIDR allowed through the default-deny egress ACL (private ranges and the server host's own addresses) (repeatable, up to 32) | server | — |
 | `EgressDeny` | Additional CIDR to block, evaluated after `EgressAllow` (repeatable, up to 32) | server | — |
 
 #### Notes on `TcpMaxFlows`
@@ -412,9 +421,13 @@ counting — TIME_WAIT, LAST_ACK and CLOSING outlive the flow itself.
 
 In JSON, the section is a `"hybrid"` object with snake_case keys (`enabled`, `tcp`, `tcp_max_flows`, `tcp_idle_timeout_sec`, `tcp_connect_timeout_sec`, `tcp_max_global_flows`, `egress_allow`, `egress_deny`).
 
-> The egress ACL default-denies RFC1918, loopback, and link-local targets even
-> with no `EgressAllow`/`EgressDeny` configured — a safety default against a
-> compromised client using the server as an internal-network pivot.
+> The egress ACL default-denies RFC1918, loopback, and link-local targets
+> (also when written as NAT64 `64:ff9b::/96` or 6to4 `2002::/16` addresses;
+> other NAT64 prefixes are not recognised) and the addresses configured
+> on the server host itself, even with no `EgressAllow`/`EgressDeny`
+> configured — a safety default against a compromised client using the server
+> as an internal-network pivot. Details are in
+> [Hybrid Mode → Server-side egress ACL](./hybrid-mode#server-side-egress-acl).
 
 ### `[Advanced]`
 
@@ -427,6 +440,20 @@ In JSON, the section is a `"hybrid"` object with snake_case keys (`enabled`, `tc
 | `TunGro` | Combines consecutive TCP packets, and consecutive UDP datagrams of the same size, headed for the tunnel interface into one larger write, lowering CPU use at high throughput. UDP datagrams are combined only on kernels 6.2 and later; older kernels keep writing them one at a time. No effect when `TunOffload` is `false`. Linux only; no effect elsewhere. Set to `false` to write packets one at a time as before | `true` |
 
 In JSON, the section is an `"advanced"` object with snake_case keys (`recv_rate_limit`, `udp_gso`, `udp_gro`, `tun_offload`, `tun_gro`).
+
+### `[ClientManagement]` (client only)
+
+Lets the `mqvpnctl` tool talk to a running client over a local socket. Off by default; turn it on per deployment. On Windows the socket allows only SYSTEM and Administrators unless `SocketGroup` is set, so without it both `mqvpn` and `mqvpnctl` run from an elevated (Administrator) prompt. To run the client as a service that ordinary users control, see [Desktop service](./desktop-service). The commands are `version`, `status`, `paths`, `stats` and `events`, and with `Persistent` also `connect`, `disconnect` and `reconnect`; see [mqvpnctl](./mqvpnctl).
+
+| Key | Description | Default |
+|---|---|---|
+| `Enabled` | Start the management socket (`client_mgmt_enabled` in JSON) | `false` |
+| `Persistent` | Keep the client running when a connection ends, and start connections with `mqvpnctl connect` (`client_mgmt_persistent`). `[Server] Address` may then be left out. Requires `Enabled`. Anyone who can connect to the socket can start a connection with settings of their own, including the server, DNS servers and routes, so choose `SocketGroup` with care | `false` |
+| `Endpoint` | Socket path (`client_mgmt_endpoint`). Empty means the system default: `/run/mqvpn/client.sock` on Linux, `/var/run/mqvpn/client.sock` on macOS, `%ProgramData%\mqvpn\client.sock` on Windows. The directory must be owned by root (or the user mqvpn runs as) and not writable by group or others; otherwise the socket is not created | empty |
+| `SocketMode` | File mode of the socket, octal (`client_mgmt_socket_mode`). Ignored on Windows | `0660` |
+| `SocketGroup` | Group whose members may connect (`client_mgmt_socket_group`). On Linux and macOS it owns the socket, and with the default mode its members may connect; empty uses the group the client runs as: `root` under systemd, `wheel` under launchd. On Windows it must be a local group of this computer, not a domain group and not a built-in group such as `Users`; for any other group the socket allows only SYSTEM and Administrators and the client logs a warning. Empty on Windows also means SYSTEM and Administrators only | empty |
+
+If the socket cannot be created, the client logs the reason and keeps running without it. With `Persistent = true` it logs `persistent mode needs the management endpoint` and exits instead, because it could not be told to connect.
 
 ## MTU Guidelines
 
@@ -485,13 +512,13 @@ A value below 1500 is also sent to the other end as the largest packet this end 
 
 When an explicit `MTU` exceeds the available inner packet size, the client warns and limits it. The server also warns, but keeps the configured TUN MTU; oversized tunnel packets may be dropped.
 
-IPv6 inside the tunnel requires room for a complete 1280-byte packet. With IPv6 enabled, a nonzero `PathMTU` must be at least **1378**, or **1386** when reorder is enabled. The server rejects a smaller setting at startup; the client closes the connection with an error if its available packet size is too small when IPv6 is assigned. Setting `MTU = 1280` does not increase the available capacity. IPv4-only tunnels can still use smaller values. The default `PathMTU = 0` remains supported.
+IPv6 inside the tunnel requires room for a complete 1280-byte packet. With IPv6 enabled, a nonzero `PathMTU` must be at least **1378**, or **1385** when reorder is enabled. The server rejects a smaller setting at startup; the client closes the connection with an error if its available packet size is too small when IPv6 is assigned. Setting `MTU = 1280` does not increase the available capacity. IPv4-only tunnels can still use smaller values. The default `PathMTU = 0` remains supported.
 
 ### Discovering the path MTU
 
 With `PMTUD = true` on both ends, mqvpn finds the packet size the path carries instead of relying on a fixed one:
 
-- Packets start at the smallest size that still gives a 1280-byte inner MTU (IPv6's minimum): 1358 bytes on the path over IPv4, 1378 over IPv6, and 8 bytes more with `[Reorder]` on, for its header.
+- Packets start at the smallest size that still gives a 1280-byte inner MTU (IPv6's minimum): 1358 bytes on the path over IPv4, 1378 over IPv6, and 7 bytes more with `[Reorder]` on, for its header. With `Redundant = true` and `RedundantDedup` on (and `[Reorder]` off) it is 4 bytes more, for the header that numbers the copies.
 - If the path is smaller than that, mqvpn goes down to QUIC's minimum packet size (1200 bytes) and searches up from there, so an IPv4-only tunnel keeps working with a TUN MTU below 1280. A tunnel that carries IPv6 cannot: the client closes the connection with an error saying IPv6 needs an inner MTU of 1280.
 - Larger probe packets are sent at increasing sizes. A probe that gets through raises the packet size; a lost one only means it does not fit, and does not slow the connection down. The search takes a few round trips per size tried and stops within 4 bytes of the largest size that fits, at most the `PathMTU` size if one is set, or 1436 bytes (TUN MTU 1418).
 - The UDP sockets send with the Don't Fragment bit set, so packets are never fragmented on the way. Discovery does not need ICMP: it works on networks that filter it.
