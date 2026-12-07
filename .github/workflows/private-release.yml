@@ -1,0 +1,138 @@
+# Private fork: build the experimental Android app (org.mqvpn.app.exp) and the
+# Linux server binary, and publish both as a GitHub release.
+#
+# Trigger: push a tag named like the app's versionNameSuffix, e.g.
+#   git tag exp26 && git push origin exp26
+# The tag must match `versionNameSuffix = "-expNN"` in android/app/build.gradle.kts.
+#
+# The APK is signed with the same debug key as the hand-built exp APKs, so it
+# installs over them. The key comes from the repo secret DEBUG_KEYSTORE_B64
+# (base64 of ~/.android/debug.keystore, password "android"); without it the
+# build stops instead of producing an APK that would not install as an update.
+#
+# Upstream's release.yml only reacts to v* tags, so it does not run for exp* tags.
+
+name: Private release
+
+on:
+  push:
+    tags: ['exp*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to build, e.g. exp26'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  NDK_VERSION: "28.2.13676358"
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  server:
+    runs-on: ubuntu-24.04 # glibc 2.39, runs on Debian 13 (CT 112)
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+          submodules: recursive
+
+      - name: Install dependencies
+        timeout-minutes: 5
+        run: |
+          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
+          sudo apt-get update
+          sudo apt-get -y satisfy "$(sed -n 's/^Build-Depends: *//p' packaging/build-deps.control)"
+
+      - name: Build
+        run: |
+          ./build.sh
+          cp build/mqvpn mqvpn-server-linux-x86_64
+          strip mqvpn-server-linux-x86_64
+          ./mqvpn-server-linux-x86_64 --version
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: server
+          path: mqvpn-server-linux-x86_64
+
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.TAG }}
+          submodules: recursive
+
+      - name: Check tag against versionNameSuffix
+        run: |
+          suffix=$(sed -n 's/.*versionNameSuffix = "-\(exp[0-9]*\)".*/\1/p' android/app/build.gradle.kts)
+          echo "versionNameSuffix: $suffix, tag: $TAG"
+          [ "$suffix" = "$TAG" ] || { echo "::error::Tag $TAG does not match versionNameSuffix -$suffix"; exit 1; }
+
+      - name: Debug signing key
+        env:
+          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
+            echo "::error::Secret DEBUG_KEYSTORE_B64 is missing; the APK would not install over the existing exp app"
+            exit 1
+          fi
+          mkdir -p ~/.android
+          echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6
+
+      - name: Install NDK and Rust target
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" "cmake;3.22.1" > /dev/null
+          rustup target add aarch64-linux-android
+
+      - name: Build native libraries
+        run: |
+          scripts/stage_apk_license_assets.sh
+          ANDROID_NDK="$ANDROID_HOME/ndk/${NDK_VERSION}" scripts/build_android.sh --abi arm64-v8a
+          test -f android/sdk-native/prebuilt/arm64-v8a/libmqvpn_wg.a \
+            || { echo "::error::WireGuard gateway library missing (Rust build failed?)"; exit 1; }
+
+      - name: Unit tests and APK
+        run: |
+          cd android
+          ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk "../mqvpn-$TAG.apk"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: apk
+          path: mqvpn-${{ env.TAG }}.apk
+
+  release:
+    needs: [server, android]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          path: out
+          merge-multiple: true
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          sha256sum * > SHA256SUMS
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease \
+            --title "mqvpn $TAG" \
+            --notes "Experimental build $TAG. App: install mqvpn-$TAG.apk (org.mqvpn.app.exp). Server: copy mqvpn-server-linux-x86_64 to CT 112 and run: bash mqvpn-server-update.sh mqvpn-server-linux-x86_64" \
+            ./*
