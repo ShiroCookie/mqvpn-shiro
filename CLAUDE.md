@@ -168,7 +168,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 ```
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
-  F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
+  F-Droid-App. **Nutzerwunsch (07.12.2026):** beim nächsten Build die Version samt exp-Stand in der App anzeigen (z. B. „0.22.0-exp26“ aus `BuildConfig.VERSION_NAME` in den Einstellungen; bisher zeigt die App keine Version, nur Android-App-Info). Bei jeder ausgelieferten APK `versionNameSuffix` in
   `android/app/build.gradle.kts` hochzählen (zuletzt `-exp25`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
