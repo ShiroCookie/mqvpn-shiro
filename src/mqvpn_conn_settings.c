@@ -10,9 +10,11 @@
 #include <stdlib.h>
 
 #include "libmqvpn.h"
+#include "dgram_ctx.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_scheduler.h"
 #include "mqvpn_sched_names.h"
+#include "mqvpn_config_rules.h"
 
 #include <string.h>
 
@@ -98,15 +100,17 @@ mqvpn_apply_reinjection(const mqvpn_conn_settings_input_t *in, xqc_conn_settings
         cs->mp_enable_reinjection =
             XQC_REINJ_UNACK_BEFORE_SCHED | XQC_REINJ_UNACK_AFTER_SEND;
         cs->reinj_flexible_deadline_srtt_factor =
-            (in->reinj_srtt_factor_pct > 0 ? in->reinj_srtt_factor_pct : 110) / 100.0;
-        cs->reinj_hard_deadline =
-            (uint64_t)(in->reinj_hard_deadline_ms > 0 ? in->reinj_hard_deadline_ms
-                                                      : 500) *
-            1000;
+            (in->reinj_srtt_factor_pct > 0 ? in->reinj_srtt_factor_pct
+                                           : MQVPN_REINJ_SRTT_FACTOR_PCT_DEFAULT) /
+            100.0;
+        cs->reinj_hard_deadline = (uint64_t)(in->reinj_hard_deadline_ms > 0
+                                                 ? in->reinj_hard_deadline_ms
+                                                 : MQVPN_REINJ_HARD_DEADLINE_MS_DEFAULT) *
+                                  1000;
         cs->reinj_deadline_lower_bound =
             (uint64_t)(in->reinj_deadline_lower_bound_ms > 0
                            ? in->reinj_deadline_lower_bound_ms
-                           : 20) *
+                           : MQVPN_REINJ_DEADLINE_LOWER_BOUND_MS_DEFAULT) *
             1000;
         /* xquic computes max(min(factor*min_srtt, hard), lower) — an
          * unclamped lower > hard would silently dominate the max() and
@@ -145,15 +149,15 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
     if (in->path_mtu > 0 && out->max_pkt_out_size < MQVPN_XQC_MAX_PKT_OUT_SIZE)
         out->max_udp_payload_size = out->max_pkt_out_size + MQVPN_PKT_OUT_OVERHEAD;
     /* PMTUD: start at the smallest size that still gives an IPv6 inner MTU
-     * of 1280, with the reorder header when reorder may be negotiated, and
+     * of 1280, with the reorder or dedup header when either may be negotiated, and
      * let xquic grow it while its probes are acknowledged, up to the PathMTU
      * size, or the xquic cap when no PathMTU is set. It is also the size
      * xquic goes back to when a path shrinks. */
     if (in->pmtud) {
         size_t cap =
             in->path_mtu > 0 ? out->max_pkt_out_size : MQVPN_XQC_MAX_PKT_OUT_SIZE;
-        size_t base =
-            MQVPN_PMTUD_BASE_PKT_OUT_SIZE + (in->reorder ? MQVPN_REORDER_HDR_LEN : 0);
+        size_t base = MQVPN_PMTUD_BASE_PKT_OUT_SIZE +
+                      mqvpn_dgram_ext_overhead(in->reorder, in->dedup);
 
         out->enable_pmtud = 0x3;
         out->probing_pkt_out_size = cap;

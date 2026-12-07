@@ -30,7 +30,8 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   git merge upstream/main        # Konflikte meist in Session.kt, StatsScreen.kt, reactor.c, mqvpn_conn_settings.c
   git submodule update --init --recursive
   ```
-- Stand: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
+- Stand: Upstream **v0.22.0** (`4ef2775e`) gemergt (07.12.2026, Branch `merge-0.22`). Darin: xquic `b1fbf64`, Reorder schiebt das Fenster statt weit vorauseilende Pakete zu verwerfen (#547), Server verwirft doppelte Redundant-Kopien (`RedundantDedup`, #574), Hybrid verweigert Egress zu den eigenen Server-Adressen (#550), keine verbotenen ICMP-Fehler (#549), Kill-Switch-Fixes, Management-API/`mqvpnctl`/Client als Dienst (#581/#584/#585, später für die Linux-GUI). Neuer Test `test_cli_cfg` + Lint `check_config_docs.sh`: eigene Config-Keys in die Feldtabellen des Tests und in `website/{,ja/}guide/configuration.md` eintragen. `platform_linux.c` hat jetzt `platform_ctx_t *ctx` (Lab-Hooks auf `ctx->`).
+- Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
   Docker (unwichtig; `test_server_info` scheitert nur in der Sandbox). Upstream-PR #383 (Pfad-IDs aus →
   Reconnect) von Hand übernommen und an den neuen Code angepasst (Watchdog auch für PENDING-Slots);
@@ -148,6 +149,8 @@ auf .1 bzw. ::1); Unit-Test `tests/test_nat_gw.c` (Prüfsummen inkl. Pseudo-Head
 `2001:db8:66:66::(2+i)/128` (global aussehend, damit Android IPv6 nutzt; Doku-Präfix wie im Projekt-Beispiel `Subnet6`),
 NAT auf die Tunnel-IPv6 des Handys; Konfig wieder mit v6-DNS. WireGuard-Labor (IPv4) danach unverändert 121/119 Mbit/s.
 
+Offen (exp22, Labor `MQVPN_PATH_PEER_cb=<tote Adresse>`): in den ~6 s bis zum Rückfall bricht der Durchsatz der ganzen Verbindung ein (19–32 statt ~66 Mbit/s), schon vor 0.22 – Pfad im Wartezustand sollte keine Last bekommen.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -166,7 +169,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
   F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp24`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp25`).
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
