@@ -1,9 +1,10 @@
 # Private fork: build the experimental Android app (org.mqvpn.app.exp) and the
 # Linux server binary, and publish both as a GitHub release.
 #
-# Trigger: push a tag named like the app's versionNameSuffix, e.g.
-#   git tag exp26 && git push origin exp26
-# The tag must match `versionNameSuffix = "-expNN"` in android/app/build.gradle.kts.
+# Trigger: manual only (Actions -> Private release -> Run workflow, pick the
+# branch). The release tag is taken from `versionNameSuffix = "-expNN"` in
+# android/app/build.gradle.kts and created on the built commit; if a release
+# with that tag exists, its files are replaced.
 #
 # The APK is signed with the same debug key as the hand-built exp APKs, so it
 # installs over them. The key comes from the repo secret DEBUG_KEYSTORE_B64
@@ -15,29 +16,33 @@
 name: Private release
 
 on:
-  push:
-    tags: ['exp*']
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Existing tag to build, e.g. exp26'
-        required: true
 
 permissions:
   contents: read
 
 env:
   NDK_VERSION: "28.2.13676358"
-  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - id: v
+        run: |
+          tag=$(sed -n 's/.*versionNameSuffix = "-\(exp[0-9]*\)".*/\1/p' android/app/build.gradle.kts)
+          [ -n "$tag" ] || { echo "::error::no versionNameSuffix -expNN found"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   server:
     runs-on: ubuntu-24.04 # glibc 2.39, runs on Debian 13 (CT 112)
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.TAG }}
           submodules: recursive
 
       - name: Install dependencies
@@ -60,19 +65,15 @@ jobs:
           path: mqvpn-server-linux-x86_64
 
   android:
+    needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ env.TAG }}
           submodules: recursive
-
-      - name: Check tag against versionNameSuffix
-        run: |
-          suffix=$(sed -n 's/.*versionNameSuffix = "-\(exp[0-9]*\)".*/\1/p' android/app/build.gradle.kts)
-          echo "versionNameSuffix: $suffix, tag: $TAG"
-          [ "$suffix" = "$TAG" ] || { echo "::error::Tag $TAG does not match versionNameSuffix -$suffix"; exit 1; }
 
       - name: Debug signing key
         env:
@@ -113,11 +114,13 @@ jobs:
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: apk
-          path: mqvpn-${{ env.TAG }}.apk
+          path: mqvpn-${{ needs.version.outputs.tag }}.apk
 
   release:
-    needs: [server, android]
+    needs: [version, server, android]
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     permissions:
       contents: write
     steps:
@@ -132,7 +135,11 @@ jobs:
         run: |
           cd out
           sha256sum * > SHA256SUMS
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease \
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber ./*
+            exit 0
+          fi
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
             --title "mqvpn $TAG" \
             --notes "Experimental build $TAG. App: install mqvpn-$TAG.apk (org.mqvpn.app.exp). Server: copy mqvpn-server-linux-x86_64 to CT 112 and run: bash mqvpn-server-update.sh mqvpn-server-linux-x86_64" \
             ./*
