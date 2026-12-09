@@ -9,6 +9,7 @@
  * included for types only. Ops run on the event loop thread and must not block. */
 
 #include "libmqvpn.h"
+#include "reorder.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -28,6 +29,11 @@ typedef struct {
     int value;
 } mgmt_bool_field_t;
 
+typedef struct mgmt_path_error {
+    int code; /* CMP error code, 0 = none */
+    char message[96];
+} mgmt_path_error_t;
+
 #define MGMT_IFACE_UTF8_MAX 1024
 typedef struct {
     mqvpn_path_handle_t handle;
@@ -35,6 +41,7 @@ typedef struct {
      * named interface: windows.h defines that as a macro for struct. */
     char iface[MGMT_IFACE_UTF8_MAX];
     char local_address[64]; /* "a.b.c.d:port" or "[v6addr]:port", "" = unknown */
+    mgmt_path_error_t last_error;
 } mgmt_path_snapshot_t;
 
 typedef struct {
@@ -67,15 +74,19 @@ typedef struct {
     mgmt_bool_field_t dns_managed, dns_applied;
     mgmt_bool_field_t killswitch_enabled, killswitch_active;
     mgmt_bool_field_t redundant_paused; /* UNAVAILABLE (null) outside redundant mode */
+    /* "on" / "refused" / "off"; "" = unknown (tunnel not ready, no client) -> null */
+    char negotiated_reorder[8];
+    char negotiated_hybrid[8];
     mgmt_path_snapshot_t paths[MQVPN_MAX_PATHS];
     int n_paths;
 } mgmt_snapshot_t; /* in-tree only: no struct_size */
 
-typedef struct { /* integers, then two percentiles */
+typedef struct { /* integers, two percentiles, then the bucket counts */
     uint64_t delivered, too_late_drop, duplicate_drop, per_flow_limit_drop, pool_drop,
         reset_discard, gap, gap_filled, gap_timeout, gap_overflow, gap_demote, gap_reset,
         ack_demote, window_slide, residence_max_us;
     double buffered_p50_ms, buffered_p99_ms; /* 0 when nothing was buffered */
+    uint64_t residence_bucket[MQVPN_REORDER_LAT_BUCKETS];
 } mgmt_reorder_stats_t;
 
 /* Every op returns MGMT_PROV_*. The caller zero-fills *out before each op, so a
