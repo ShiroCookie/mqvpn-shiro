@@ -509,8 +509,15 @@ fun SettingsScreen(
 
         // Google Play's User Data policy requires a privacy policy link inside the app.
         TextButton({ uriHandler.openUri(PRIVACY_POLICY_URL) }, Modifier.fillMaxWidth()) { Text("Privacy policy", color = c.accent, fontSize = 12.sp) }
+        // App version carries the exp build (e.g. 0.23.0-exp26); the core's own version follows if it differs.
+        val ctx = androidx.compose.ui.platform.LocalContext.current
+        val appVersion = remember {
+            runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "—"
+        }
+        val coreVersion = runCatching { MqvpnSdk.getVersion() }.getOrDefault("—")
         Text(
-            "mqvpn ${runCatching { MqvpnSdk.getVersion() }.getOrDefault("—")} · MASQUE over Multipath QUIC",
+            "mqvpn $appVersion" + (if (appVersion.startsWith(coreVersion)) "" else " (core $coreVersion)") +
+                " · MASQUE over Multipath QUIC",
             color = c.t2, fontSize = 10.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         )
     }
