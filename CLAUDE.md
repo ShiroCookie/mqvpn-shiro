@@ -31,6 +31,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   git submodule update --init --recursive
   ```
 - Stand: Upstream **v0.22.0** (`4ef2775e`) gemergt (07.12.2026, Branch `merge-0.22`). Darin: xquic `b1fbf64`, Reorder schiebt das Fenster statt weit vorauseilende Pakete zu verwerfen (#547), Server verwirft doppelte Redundant-Kopien (`RedundantDedup`, #574), Hybrid verweigert Egress zu den eigenen Server-Adressen (#550), keine verbotenen ICMP-Fehler (#549), Kill-Switch-Fixes, Management-API/`mqvpnctl`/Client als Dienst (#581/#584/#585, später für die Linux-GUI). Neuer Test `test_cli_cfg` + Lint `check_config_docs.sh`: eigene Config-Keys in die Feldtabellen des Tests und in `website/{,ja/}guide/configuration.md` eintragen. `platform_linux.c` hat jetzt `platform_ctx_t *ctx` (Lab-Hooks auf `ctx->`).
+- Upstream **v0.23.0-beta1** (`dae14670`) gemergt (09.12.2026, Branch `merge-0.23` auf `merge-0.22`): `bytes_rx` zählt jetzt am Socket für jeden Weg (#593, deshalb kein `c->bytes_rx += len` mehr vor `wg_gateway_takes`), Sende-Fehler je Pfad gedrosselt geloggt (#594), `Negotiated` (Reorder/TCP boost wirklich aktiv, #595) → in der App auf der Stats-Seite, Fehlergründe über Mgmt (#596). Konflikt nur `mqvpn_client.c`.
 - Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
   Docker (unwichtig; `test_server_info` scheitert nur in der Sandbox). Upstream-PR #383 (Pfad-IDs aus →
@@ -168,8 +169,8 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 ```
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
-  F-Droid-App. **Nutzerwunsch (07.12.2026):** beim nächsten Build die Version samt exp-Stand in der App anzeigen (z. B. „0.22.0-exp26“ aus `BuildConfig.VERSION_NAME` in den Einstellungen; bisher zeigt die App keine Version, nur Android-App-Info). Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp25`).
+  F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Bei jeder ausgelieferten APK `versionNameSuffix` in
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp26`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch wählen); Tag `expNN` kommt aus `versionNameSuffix` und wird beim Release angelegt → baut exp-APK + gekürzten Server (`mqvpn-server-linux-x86_64`, ubuntu-24.04/glibc 2.39) und legt ein Pre-Release an. APK wird mit dem Debug-Key aus Secret `DEBUG_KEYSTORE_B64` signiert (base64 von `~/.android/debug.keystore` der Sandbox, SHA-256 F9:55:EC:…:8D:6D), damit sie sich über die bisherigen exp-APKs installiert; das Secret setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
