@@ -196,6 +196,21 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      # GitHub refuses to let the workflow token create a release *and* its new tag
+      # when the commit changes workflow files (needs the "workflows" permission,
+      # which GITHUB_TOKEN never has). Pushing the tag first and then creating the
+      # release for the existing tag avoids that.
+      - name: Create tag
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "tag $TAG exists"
+          else
+            git tag "$TAG" "$GITHUB_SHA"
+            git push origin "refs/tags/$TAG"
+          fi
+
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
           path: out
@@ -215,7 +230,7 @@ jobs:
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber ./*
             exit 0
           fi
-          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --target "$GITHUB_SHA" \
+          gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --verify-tag \
             --title "mqvpn-shiro $TAG" \
             --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary; mqvpn-shiro-desktop-linux-x86_64.tar.gz has the desktop GUI plus client (unpack, sudo ./install.sh; needs Vulkan, e.g. Mesa, and pkexec) (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
             ./*
