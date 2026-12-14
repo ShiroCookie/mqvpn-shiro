@@ -125,7 +125,7 @@ udp_tx_sends: 65
 udp_tx_datagrams: 84
 ```
 
-`rx_bytes` と `tx_bytes` は受信・送信したバイト数です。`dgram_*` は、送信・受信・損失・確認応答されたデータグラムの数です。`srtt_ms` は接続全体の往復時間です。`mqvpnctl stats hybrid` は[ハイブリッドモード](./hybrid-mode)のカウンター、`mqvpnctl stats reorder` は並べ替えバッファのカウンターを表示します。その機能で通信がなければ、どちらも 0 です。
+`rx_bytes` と `tx_bytes` は受信・送信したバイト数です。`dgram_*` は、送信・受信・損失・確認応答されたデータグラムの数です。`srtt_ms` は接続全体の往復時間です。`mqvpnctl stats hybrid` は[TCP boost](./hybrid-mode) のカウンター、`mqvpnctl stats reorder` は並べ替えバッファのカウンターを表示します。その機能で通信がなければ、どちらも 0 です。
 
 ### `mqvpnctl events`
 
@@ -200,7 +200,7 @@ State: connected
 
 ## スクリプトから使う
 
-`--json` を付けると、結果を 1 行の JSON で出力します。項目名は[クライアント管理 API リファレンス](https://github.com/mp0rta/mqvpn/blob/main/docs/client-mgmt-api.md)にあります（英語）。
+`--json` を付けると、結果を 1 行の JSON で出力します。項目名は[クライアント管理 API リファレンス](https://github.com/mqvpn/mqvpn/blob/main/docs/client-mgmt-api.md)にあります（英語）。
 
 ```
 $ mqvpnctl stats --json

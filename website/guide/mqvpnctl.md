@@ -125,7 +125,7 @@ udp_tx_sends: 65
 udp_tx_datagrams: 84
 ```
 
-`rx_bytes` and `tx_bytes` are bytes received and sent. `dgram_*` count datagrams sent, received, lost and acknowledged. `srtt_ms` is the round-trip time of the connection. `mqvpnctl stats hybrid` shows the counters of [hybrid mode](./hybrid-mode), and `mqvpnctl stats reorder` those of the reorder buffer. Both are 0 when the feature carries nothing.
+`rx_bytes` and `tx_bytes` are bytes received and sent. `dgram_*` count datagrams sent, received, lost and acknowledged. `srtt_ms` is the round-trip time of the connection. `mqvpnctl stats hybrid` shows the counters of [TCP boost](./hybrid-mode), and `mqvpnctl stats reorder` those of the reorder buffer. Both are 0 when the feature carries nothing.
 
 ### `mqvpnctl events`
 
@@ -200,7 +200,7 @@ Shows the version of `mqvpnctl` and of the client, and which parts of the API th
 
 ## For scripts
 
-Add `--json` to print the result as one line of JSON. The field names are described in the [client management API reference](https://github.com/mp0rta/mqvpn/blob/main/docs/client-mgmt-api.md).
+Add `--json` to print the result as one line of JSON. The field names are described in the [client management API reference](https://github.com/mqvpn/mqvpn/blob/main/docs/client-mgmt-api.md).
 
 ```
 $ mqvpnctl stats --json
