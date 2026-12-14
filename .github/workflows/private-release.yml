@@ -70,6 +70,48 @@ jobs:
           name: server
           path: mqvpn-linux-x86_64
 
+  desktop:
+    needs: server
+    runs-on: ubuntu-24.04 # glibc 2.39, like the server binary
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install GUI build dependencies
+        timeout-minutes: 5
+        run: |
+          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
+          sudo apt-get update
+          sudo apt-get -y install build-essential pkg-config clang libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev
+
+      - name: Build mqvpn-gui
+        working-directory: linux-gui
+        run: cargo build --release --locked
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          name: server
+          path: client
+
+      - name: Package GUI + client
+        run: |
+          d=mqvpn-shiro-desktop
+          mkdir -p "$d/dist"
+          install -m 755 linux-gui/target/release/mqvpn-gui "$d/mqvpn-gui"
+          strip "$d/mqvpn-gui"
+          install -m 755 client/mqvpn-linux-x86_64 "$d/mqvpn"
+          install -m 755 linux-gui/install.sh "$d/install.sh"
+          cp linux-gui/dist/* "$d/dist/"
+          cp linux-gui/README.md "$d/README.md"
+          tar czf mqvpn-shiro-desktop-linux-x86_64.tar.gz "$d"
+          tar tzf mqvpn-shiro-desktop-linux-x86_64.tar.gz
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: desktop
+          path: mqvpn-shiro-desktop-linux-x86_64.tar.gz
+
   android:
     needs: version
     runs-on: ubuntu-24.04
@@ -136,7 +178,7 @@ jobs:
           path: mqvpn-${{ needs.version.outputs.tag }}.apk
 
   release:
-    needs: [version, server, android]
+    needs: [version, server, desktop, android]
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ needs.version.outputs.tag }}
@@ -160,5 +202,5 @@ jobs:
           fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --target "$GITHUB_SHA" \
             --title "mqvpn-shiro $TAG" \
-            --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
+            --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary; mqvpn-shiro-desktop-linux-x86_64.tar.gz has the desktop GUI plus client (unpack, sudo ./install.sh; needs Vulkan, e.g. Mesa, and pkexec) (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
             ./*
