@@ -61,14 +61,14 @@ jobs:
       - name: Build
         run: |
           ./build.sh
-          cp build/mqvpn mqvpn-server-linux-x86_64
-          strip mqvpn-server-linux-x86_64
-          ./mqvpn-server-linux-x86_64 --version
+          cp build/mqvpn mqvpn-linux-x86_64
+          strip mqvpn-linux-x86_64
+          ./mqvpn-linux-x86_64 --version
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: server
-          path: mqvpn-server-linux-x86_64
+          path: mqvpn-linux-x86_64
 
   android:
     needs: version
@@ -160,5 +160,5 @@ jobs:
           fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --target "$GITHUB_SHA" \
             --title "mqvpn-shiro $TAG" \
-            --notes "Experimental build $TAG. App: install mqvpn-$TAG.apk (org.mqvpn.app.exp). Server: copy mqvpn-server-linux-x86_64 to CT 112 and run: bash mqvpn-server-update.sh mqvpn-server-linux-x86_64" \
+            --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
             ./*
