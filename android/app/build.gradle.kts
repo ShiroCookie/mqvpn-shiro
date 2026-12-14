@@ -63,6 +63,9 @@ android {
         debug {
             applicationIdSuffix = ".exp"
             versionNameSuffix = "-exp27"
+            // mqvpn-shiro releases: CI signs the exp build with the fork's own key
+            // (MQVPN_KEYSTORE_* env); local builds keep the Android debug key.
+            if (haveSigning) signingConfig = signingConfigs.getByName("release")
         }
         release {
             isMinifyEnabled = false

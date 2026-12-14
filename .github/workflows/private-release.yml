@@ -9,10 +9,10 @@
 # private repo) finds them and compares the tag with the installed versionName.
 # No "v" prefix: upstream's release.yml reacts to v* tags.
 #
-# The APK is signed with the same debug key as the hand-built exp APKs, so it
-# installs over them. The key comes from the repo secret DEBUG_KEYSTORE_B64
-# (base64 of ~/.android/debug.keystore, password "android"); without it the
-# build stops instead of producing an APK that would not install as an update.
+# The APK is signed with the fork's own key: repo secret DEBUG_KEYSTORE_B64
+# (base64 of the keystore made with keytool -genkeypair) and KEYSTORE_PASSWORD
+# (store password; the key password is the same for PKCS12 keystores). The
+# alias is read from the keystore. Without them the build stops.
 #
 # Upstream's release.yml only reacts to v* tags, so it does not run for exp* tags.
 
@@ -81,16 +81,26 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Debug signing key
+      - name: Signing key
         env:
-          DEBUG_KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$DEBUG_KEYSTORE_B64" ]; then
-            echo "::error::Secret DEBUG_KEYSTORE_B64 is missing; the APK would not install over the existing exp app"
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::Secrets DEBUG_KEYSTORE_B64 and KEYSTORE_PASSWORD are needed to sign the APK"
             exit 1
           fi
-          mkdir -p ~/.android
-          echo "$DEBUG_KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          ks="$RUNNER_TEMP/release.keystore"
+          echo "$KS_B64" | base64 -d > "$ks"
+          alias=$(keytool -list -v -keystore "$ks" -storepass "$KS_PASS" | sed -n 's/^Alias name: //p' | head -1)
+          [ -n "$alias" ] || { echo "::error::no key found in the keystore (wrong password?)"; exit 1; }
+          echo "Signing with alias: $alias"
+          {
+            echo "MQVPN_KEYSTORE_PATH=$ks"
+            echo "MQVPN_KEYSTORE_PASSWORD=$KS_PASS"
+            echo "MQVPN_KEY_ALIAS=$alias"
+            echo "MQVPN_KEY_PASSWORD=$KS_PASS"
+          } >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -116,6 +126,9 @@ jobs:
           cd android
           ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "../mqvpn-$TAG.apk"
+          # show the signing certificate, to compare with the installed app
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          "$bt/apksigner" verify --print-certs "../mqvpn-$TAG.apk" | grep -m1 "SHA-256" || true
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
