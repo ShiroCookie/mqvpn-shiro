@@ -33,16 +33,37 @@
 #ifdef _WIN32
 typedef VOID(WINAPI *query_interrupt_time_fn)(PULONGLONG);
 
+/* Before Windows 10: counts sleep too, in steps of the 10-16 ms system tick. */
+static VOID WINAPI
+tick_count_time(PULONGLONG t)
+{
+    *t = GetTickCount64() * 10000; /* 100 ns units */
+}
+
+static query_interrupt_time_fn
+resolve_interrupt_time(void)
+{
+    /* Resolved at run time: not every SDK's import libraries have it.
+     * KernelBase.dll exports it from Windows 10 on; kernel32.dll does not
+     * (none on Windows 11 build 26200), so it is only the second place to
+     * look. */
+    static const wchar_t *const dlls[] = {L"kernelbase.dll", L"kernel32.dll"};
+    for (size_t i = 0; i < sizeof(dlls) / sizeof(dlls[0]); i++) {
+        HMODULE m = GetModuleHandleW(dlls[i]);
+        FARPROC p = m ? GetProcAddress(m, "QueryInterruptTimePrecise") : NULL;
+        if (p) return (query_interrupt_time_fn)(void (*)(void))p;
+    }
+    return tick_count_time;
+}
+
 static uint64_t
 real_boot_us(void)
 {
-    /* Resolved at run time: kernel32.dll exports it from Windows 10 on, but
-     * not every SDK's kernel32.lib does. Racing threads store the same value. */
+    /* Looked up once, the fallback included: this runs on every reading of
+     * xquic's clock, several times per packet. Racing threads store the same
+     * value. */
     static query_interrupt_time_fn query;
-    if (!query)
-        query = (query_interrupt_time_fn)(void (*)(void))GetProcAddress(
-            GetModuleHandleW(L"kernel32.dll"), "QueryInterruptTimePrecise");
-    if (!query) return GetTickCount64() * 1000; /* before Windows 10; counts sleep too */
+    if (!query) query = resolve_interrupt_time();
     ULONGLONG t;
     query(&t);
     return t / 10; /* 100 ns units */
@@ -123,6 +144,22 @@ mqvpn_clock_test_sources(uint64_t (*boot_us)(void), uint64_t (*wall_us)(void))
     s_boot_us = boot_us ? boot_us : real_boot_us;
     s_wall_us = wall_us ? wall_us : real_wall_us;
     OFFSET_RESET(&s_unix_offset_us); /* a new process */
+}
+
+/* Not the clock above: the refill clock of the ICMP rate limiter. */
+int64_t
+mqvpn_clock_mono_ms(void)
+{
+#ifdef _WIN32
+    LARGE_INTEGER freq, cnt;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&cnt);
+    return (int64_t)(cnt.QuadPart * 1000 / freq.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
 }
 
 /*

@@ -5,7 +5,7 @@
  * libmqvpn — Multipath QUIC VPN library
  *
  * Public API header (single file).
- * Version: 0.21.0 (callback ABI version 3)
+ * Version: 0.24.0 (callback ABI version 3)
  *
  * Thread safety: All functions must be called from a single thread
  * (the "tick thread"). Debug builds assert this (ASSERT_TICK_THREAD inside the library).
@@ -38,7 +38,7 @@ extern "C" {
 /* ─── Version ─── */
 
 #define MQVPN_VERSION_MAJOR 0
-#define MQVPN_VERSION_MINOR 21
+#define MQVPN_VERSION_MINOR 24
 #define MQVPN_VERSION_PATCH 0
 
 /* ─── ABI ─── */
@@ -604,6 +604,14 @@ typedef struct {
     /* Reconnect control — appended under ABI 2 (additive struct_size
      * growth; older callers with a shorter struct leave this NULL). */
     void (*reconnect_scheduled)(int delay_sec, void *user_ctx);
+
+    /* Redundant mode — appended under ABI 3 (additive struct_size growth;
+     * OPTIONAL). paused = 1 when no path can carry the stream alone and
+     * copies stop; 0 when copies resume. Called on the tick thread. No call
+     * with 0 is made when a connection ends while paused; each new
+     * connection starts unpaused, so a consumer clears its own paused state
+     * when the connection ends. */
+    void (*redundant_copies)(int paused, void *user_ctx);
 } mqvpn_client_callbacks_t;
 
 #define MQVPN_CLIENT_CALLBACKS_INIT                      \
@@ -646,6 +654,21 @@ typedef struct {
     void (*egress_fd_register)(int fd, int want_read, int want_write, void *fd_ctx,
                                void *user_ctx);
     void (*egress_fd_unregister)(int fd, void *user_ctx);
+
+    /* The server's own addresses, for the connect-tcp egress ACL — appended
+     * under ABI 3 (additive struct_size growth; OPTIONAL). Called once per
+     * connect-tcp request for each destination it reaches: the target, and
+     * the IPv4 address inside a NAT64 64:ff9b::/96 or 6to4 2002::/16 target.
+     * dst is an AF_INET or AF_INET6 sockaddr with port 0. Return 1 if
+     * packets to dst would be delivered to this host, 0 if not, < 0 if that
+     * cannot be told. A local destination is refused like the built-in
+     * private ranges unless EgressAllow covers it, and < 0 counts as local
+     * (fail closed). NULL disables the check: a platform that leaves it NULL
+     * lets clients reach services on the server host through its own
+     * addresses. Runs on the tick thread, so it must answer without waiting;
+     * the Linux platform asks the kernel with one RTM_GETROUTE. */
+    int (*egress_dst_is_local)(const struct sockaddr *dst, socklen_t dst_len,
+                               void *user_ctx);
 } mqvpn_server_callbacks_t;
 
 #define MQVPN_SERVER_CALLBACKS_INIT                      \
@@ -723,6 +746,11 @@ MQVPN_API int mqvpn_config_set_reinjection_deadline_params(mqvpn_config_t *cfg,
 #define MQVPN_REDUNDANT_MAX_PORTS 16
 MQVPN_API int mqvpn_config_set_redundant(mqvpn_config_t *cfg, int enabled,
                                          const uint16_t *ports, size_t n_ports);
+
+/* Duplicate removal for redundant mode (client and server; default on): the
+ * server forwards only the first copy of each packet. Returns
+ * MQVPN_ERR_INVALID_ARG for a NULL cfg. */
+MQVPN_API int mqvpn_config_set_redundant_dedup(mqvpn_config_t *cfg, int enabled);
 MQVPN_API int mqvpn_config_set_log_level(mqvpn_config_t *cfg, mqvpn_log_level_t level);
 MQVPN_API int mqvpn_config_set_multipath(mqvpn_config_t *cfg, int enable);
 MQVPN_API int mqvpn_config_set_reconnect(mqvpn_config_t *cfg, int enable,
@@ -974,6 +1002,8 @@ MQVPN_API int mqvpn_config_set_subnet(mqvpn_config_t *cfg, const char *cidr);
 MQVPN_API int mqvpn_config_set_subnet6(mqvpn_config_t *cfg, const char *cidr6);
 MQVPN_API int mqvpn_config_set_tls_cert(mqvpn_config_t *cfg, const char *cert,
                                         const char *key);
+/* max is 1..254, the size of the server's address pool; any other value returns
+ * MQVPN_ERR_INVALID_ARG and changes nothing. */
 MQVPN_API int mqvpn_config_set_max_clients(mqvpn_config_t *cfg, int max);
 
 /* ─── Client API ─── */
@@ -1176,6 +1206,24 @@ MQVPN_API int mqvpn_client_get_stats(const mqvpn_client_t *client, mqvpn_stats_t
 MQVPN_API int mqvpn_client_get_paths(const mqvpn_client_t *client, mqvpn_path_info_t *out,
                                      int max_paths, int *n_paths);
 
+typedef struct {
+    uint32_t struct_size;
+    mqvpn_path_handle_t handle; /* equals the handle mqvpn_client_get_paths() reports */
+    /* stats stays the last member (it grows by appending): new per-path fields go
+     * into mqvpn_path_stats_t, not here. */
+    mqvpn_path_stats_t
+        stats; /* all zero (struct_size aside) while xquic has no live path */
+} mqvpn_client_path_stats_t;
+
+/* Per-path xquic metrics for the slots mqvpn_client_get_paths() lists, in the
+ * same order and count. stride is the caller's element size, normally
+ * sizeof(mqvpn_client_path_stats_t): each element gets min(stride, library
+ * sizeof) bytes and the next starts stride bytes on. A stride too small to
+ * hold the handle is MQVPN_ERR_INVALID_ARG. */
+MQVPN_API int mqvpn_client_get_path_stats(const mqvpn_client_t *client,
+                                          mqvpn_client_path_stats_t *out, size_t stride,
+                                          int max_paths, int *n_paths);
+
 MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
                                         mqvpn_interest_t *out);
 
@@ -1265,7 +1313,11 @@ MQVPN_API int mqvpn_client_stream_pollfds(mqvpn_client_t *client, mqvpn_stream_p
 MQVPN_API int mqvpn_client_stream_on_ready(mqvpn_client_t *client, int fd, int revents);
 MQVPN_API int mqvpn_client_stream_count(const mqvpn_client_t *client);
 
-/* Set resolved server address (must be called before connect) */
+/* Set resolved server address (must be called before connect). It is also
+ * the address the hybrid classifier keeps on the raw lane (TCP to it never
+ * enters the TCP lane), and calling this again replaces it for both. An
+ * addrlen shorter than a sockaddr_in or longer than a sockaddr_storage
+ * returns MQVPN_ERR_INVALID_ARG and changes nothing. */
 MQVPN_API int mqvpn_client_set_server_addr(mqvpn_client_t *client,
                                            const struct sockaddr *addr,
                                            socklen_t addrlen);

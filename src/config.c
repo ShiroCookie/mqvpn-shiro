@@ -10,6 +10,8 @@
  * are hand-written in both parsers.
  */
 #include "config.h"
+#include "mqvpn_config_rules.h"
+#include "mqvpn_sched_names.h"
 #include "json_util.h"
 #include "user_spec.h"
 #include "libmqvpn.h"
@@ -94,6 +96,7 @@ enum {
     SEC_AUTH,
     SEC_MULTIPATH,
     SEC_CONTROL,
+    SEC_CLIENT_MGMT,
     SEC_REORDER,
     SEC_REORDER_RULE,
     SEC_HYBRID,
@@ -109,6 +112,7 @@ parse_section(const char *name)
     if (strcasecmp(name, "Auth") == 0) return SEC_AUTH;
     if (strcasecmp(name, "Multipath") == 0) return SEC_MULTIPATH;
     if (strcasecmp(name, "Control") == 0) return SEC_CONTROL;
+    if (strcasecmp(name, "ClientManagement") == 0) return SEC_CLIENT_MGMT;
     if (strcasecmp(name, "Reorder") == 0) return SEC_REORDER;
     if (strcasecmp(name, "ReorderRule") == 0) return SEC_REORDER_RULE;
     if (strcasecmp(name, "Hybrid") == 0) return SEC_HYBRID;
@@ -126,6 +130,7 @@ section_name(int section)
     case SEC_AUTH: return "Auth";
     case SEC_MULTIPATH: return "Multipath";
     case SEC_CONTROL: return "Control";
+    case SEC_CLIENT_MGMT: return "ClientManagement";
     case SEC_REORDER: return "Reorder";
     case SEC_REORDER_RULE: return "ReorderRule";
     case SEC_HYBRID: return "Hybrid";
@@ -259,10 +264,12 @@ parse_user_pair(mqvpn_file_config_t *cfg, const char *val, int lineno, const cha
     return 0;
 }
 
-/* Parse JSON string array, silently capping at max_items (parity with INI
- * Path=/DNS= lists). Extra entries are type-checked but not copied. */
+/* Parse JSON string array into max_items rows of item_size bytes at out,
+ * silently capping at max_items (parity with INI Path=/DNS= lists). Extra
+ * entries are type-checked but not copied. */
 static int
-json_read_string_array(yyjson_val *arr, char out[][64], int max_items, int *n_items)
+json_read_string_array(yyjson_val *arr, char *out, size_t item_size, int max_items,
+                       int *n_items)
 {
     if (!yyjson_is_arr(arr) || !out || !n_items) return -1;
 
@@ -271,13 +278,14 @@ json_read_string_array(yyjson_val *arr, char out[][64], int max_items, int *n_it
     yyjson_arr_iter it = yyjson_arr_iter_with(arr);
     yyjson_val *el;
     while ((el = yyjson_arr_iter_next(&it)) != NULL) {
-        char spill[64];
-        if (json_copy_str(el, n < max_items ? out[n] : spill, sizeof(spill)) < 0)
-            return -1;
-        if (n < max_items)
+        if (n < max_items) {
+            if (json_copy_str(el, out + (size_t)n * item_size, item_size) < 0) return -1;
             n++;
-        else
+        } else {
+            char spill[1]; /* an extra entry is only type-checked */
+            if (json_copy_str(el, spill, sizeof(spill)) < 0) return -1;
             dropped++;
+        }
     }
 
     if (dropped)
@@ -423,6 +431,8 @@ reorder_rule_begin(mqvpn_file_config_t *cfg, int lineno, const char *path)
 
 typedef enum {
     CFGK_STR,             /* char[]: snprintf copy, silent truncation          */
+    CFGK_STR_FIT,         /* char[]: a value that does not fit is invalid      */
+    CFGK_FILE_MODE,       /* int: octal string up to 07777                     */
     CFGK_BOOL,            /* int: INI true/false, JSON bool; bad = load error  */
     CFGK_INT,             /* int: int_ok() gate; optional fallback on invalid  */
     CFGK_U32,             /* uint32_t: inclusive max bound                     */
@@ -440,9 +450,9 @@ typedef struct {
     const char *json_key; /* NULL = INI-only key                           */
     cfg_key_type_t type;
     size_t offset;            /* offsetof(mqvpn_file_config_t, field)    */
-    size_t size;              /* CFGK_STR only: sizeof(field)            */
+    size_t size;              /* CFGK_STR / CFGK_STR_FIT: sizeof(field)  */
     unsigned long long max;   /* CFGK_U32/U16/U64: inclusive upper bound */
-    int (*int_ok)(int v);     /* CFGK_INT: NULL = accept any parsed      */
+    int (*int_ok)(long v);    /* CFGK_INT: NULL = accept any parsed      */
     int has_invalid_fallback; /* CFGK_INT: write fallback when invalid   */
     int invalid_fallback;
     void (*post_set)(mqvpn_file_config_t *cfg); /* side effect, NULL = none */
@@ -450,38 +460,17 @@ typedef struct {
 
 _Static_assert(sizeof(unsigned long long) == sizeof(uint64_t),
                "CFGK_U64 stores through a single 8-byte write");
-_Static_assert(sizeof(((mqvpn_file_config_t *)0)->listen) <= 280 &&
-                   sizeof(((mqvpn_file_config_t *)0)->server_addr) <= 280 &&
-                   sizeof(((mqvpn_file_config_t *)0)->control_listen) <= 280,
-               "cfg_key_apply_json sbuf must cover the largest CFGK_STR field");
+_Static_assert(
+    sizeof(((mqvpn_file_config_t *)0)->tun_name) <= MQVPN_CONFIG_IFNAME_MAX &&
+        sizeof(((mqvpn_file_config_t *)0)->listen) <= MQVPN_CONFIG_IFNAME_MAX &&
+        sizeof(((mqvpn_file_config_t *)0)->server_addr) <= MQVPN_CONFIG_IFNAME_MAX &&
+        sizeof(((mqvpn_file_config_t *)0)->control_listen) <= MQVPN_CONFIG_IFNAME_MAX &&
+        sizeof(((mqvpn_file_config_t *)0)->client_mgmt_endpoint) <=
+            MQVPN_CONFIG_IFNAME_MAX,
+    "cfg_key_apply_json sbuf must cover the largest CFGK_STR field");
 _Static_assert(sizeof(mqvpn_reorder_mode_t) == sizeof(int) && MQVPN_REORDER_OFF == 0 &&
                    MQVPN_REORDER_ON == 1,
                "[Reorder] Enabled is a CFGK_BOOL row stored through an int");
-
-/* int_ok gates */
-static int
-cfgk_int_positive(int v)
-{
-    return v > 0;
-}
-
-static int
-cfgk_int_mtu(int v)
-{
-    return v == 0 || (v >= MQVPN_MTU_MIN && v <= MQVPN_MTU_MAX);
-}
-
-static int
-cfgk_int_reinj_factor_pct(int v)
-{
-    return v >= 100 && v <= 1000;
-}
-
-static int
-cfgk_int_reinj_deadline_ms(int v)
-{
-    return v >= 1 && v <= 60000;
-}
 
 /* post_set hooks */
 static void
@@ -526,6 +515,13 @@ cfgk_post_explicit_cap(mqvpn_file_config_t *cfg)
 #define CFG_STR(sec, ik, jk, field)                                        \
     {                                                                      \
         (sec), (ik), (jk), CFGK_STR, CFGK_OFF(field),                      \
+            sizeof(((mqvpn_file_config_t *)0)->field), 0, NULL, 0, 0, NULL \
+    }
+/* For values where a truncated string would mean something else (a group
+ * name): too long = invalid, field left at its default. */
+#define CFG_STR_FIT(sec, ik, jk, field)                                    \
+    {                                                                      \
+        (sec), (ik), (jk), CFGK_STR_FIT, CFGK_OFF(field),                  \
             sizeof(((mqvpn_file_config_t *)0)->field), 0, NULL, 0, 0, NULL \
     }
 #define CFG_STR_POST(sec, ik, jk, field, post)                               \
@@ -578,10 +574,11 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_BOOL(SEC_INTERFACE, "KillSwitch", "kill_switch", kill_switch),
     CFG_BOOL(SEC_INTERFACE, "ManageRoutes", "manage_routes", manage_routes),
     CFG_BOOL(SEC_INTERFACE, "Reconnect", "reconnect", reconnect),
+    /* int_ok gates are the library's range predicates (mqvpn_config_rules.h) */
     CFG_INT(SEC_INTERFACE, "ReconnectInterval", "reconnect_interval", reconnect_interval,
-            cfgk_int_positive),
-    CFG_INT(SEC_INTERFACE, "MTU", "mtu", tun_mtu, cfgk_int_mtu),
-    CFG_INT(SEC_INTERFACE, "PathMTU", "path_mtu", path_mtu, cfgk_int_mtu),
+            mqvpn_reconnect_interval_ok),
+    CFG_INT(SEC_INTERFACE, "MTU", "mtu", tun_mtu, mqvpn_mtu_ok),
+    CFG_INT(SEC_INTERFACE, "PathMTU", "path_mtu", path_mtu, mqvpn_mtu_ok),
     CFG_BOOL(SEC_INTERFACE, "PMTUD", "pmtud", pmtud),
     CFG_BOOL(SEC_MULTIPATH, "AckAnyPath", "ack_any_path", ack_any_path),
     CFG_BOOL(SEC_MULTIPATH, "PathHealth", "path_health", path_health),
@@ -601,9 +598,19 @@ static const cfg_key_desc_t cfg_keys[] = {
     CFG_STR(SEC_AUTH, NULL, "auth_key", auth_key),
     CFG_STR_POST(SEC_AUTH, NULL, "server_auth_key", server_auth_key,
                  cfgk_post_warn_server_auth_key),
-    CFG_INT_FB(SEC_AUTH, "MaxClients", "max_clients", max_clients, cfgk_int_positive, 64),
+    CFG_INT_FB(SEC_AUTH, "MaxClients", "max_clients", max_clients, mqvpn_max_clients_ok,
+               MQVPN_MAX_CLIENTS_DEFAULT),
     /* [Control] */
     CFG_STR(SEC_CONTROL, "Listen", "control_listen", control_listen),
+    /* [ClientManagement] — client-side management IPC (off by default) */
+    CFG_BOOL(SEC_CLIENT_MGMT, "Enabled", "client_mgmt_enabled", client_mgmt_enabled),
+    CFG_BOOL(SEC_CLIENT_MGMT, "Persistent", "client_mgmt_persistent",
+             client_mgmt_persistent),
+    CFG_STR(SEC_CLIENT_MGMT, "Endpoint", "client_mgmt_endpoint", client_mgmt_endpoint),
+    {SEC_CLIENT_MGMT, "SocketMode", "client_mgmt_socket_mode", CFGK_FILE_MODE,
+     CFGK_OFF(client_mgmt_socket_mode), 0, 0, NULL, 0, 0, NULL},
+    CFG_STR_FIT(SEC_CLIENT_MGMT, "SocketGroup", "client_mgmt_socket_group",
+                client_mgmt_socket_group),
     /* [Multipath] */
     CFG_STR(SEC_MULTIPATH, "Scheduler", "scheduler", scheduler),
     CFG_BOOL(SEC_MULTIPATH, "AllowClientScheduler", "allow_client_scheduler",
@@ -612,13 +619,16 @@ static const cfg_key_desc_t cfg_keys[] = {
              request_server_scheduler),
     CFG_STR(SEC_MULTIPATH, "Reinjection", "reinjection", reinjection),
     CFG_INT_FB(SEC_MULTIPATH, "ReinjectionSrttFactorPct", "reinjection_srtt_factor_pct",
-               reinjection_srtt_factor_pct, cfgk_int_reinj_factor_pct, 110),
+               reinjection_srtt_factor_pct, mqvpn_reinj_srtt_factor_pct_ok,
+               MQVPN_REINJ_SRTT_FACTOR_PCT_DEFAULT),
     CFG_INT_FB(SEC_MULTIPATH, "ReinjectionHardDeadlineMs", "reinjection_hard_deadline_ms",
-               reinjection_hard_deadline_ms, cfgk_int_reinj_deadline_ms, 500),
+               reinjection_hard_deadline_ms, mqvpn_reinj_deadline_ms_ok,
+               MQVPN_REINJ_HARD_DEADLINE_MS_DEFAULT),
     CFG_INT_FB(SEC_MULTIPATH, "ReinjectionDeadlineLowerBoundMs",
                "reinjection_deadline_lower_bound_ms", reinjection_deadline_lower_bound_ms,
-               cfgk_int_reinj_deadline_ms, 20),
+               mqvpn_reinj_deadline_ms_ok, MQVPN_REINJ_DEADLINE_LOWER_BOUND_MS_DEFAULT),
     CFG_BOOL(SEC_MULTIPATH, "Redundant", "redundant", redundant),
+    CFG_BOOL(SEC_MULTIPATH, "RedundantDedup", "redundant_dedup", redundant_dedup),
     CFG_STR(SEC_MULTIPATH, "CC", "cc", cc),
     CFG_U64(SEC_MULTIPATH, "InitMaxPathId", "init_max_path_id", init_max_path_id,
             MQVPN_INIT_MAX_PATH_ID_MAX),
@@ -686,6 +696,17 @@ cfg_key_store(mqvpn_file_config_t *cfg, const cfg_key_desc_t *d, const char *v_s
     switch (d->type) {
     case CFGK_STR:
     case CFGK_PIN: snprintf(base, d->size, "%s", v_str); break;
+    case CFGK_STR_FIT:
+        if (strlen(v_str) >= d->size) return -1;
+        snprintf(base, d->size, "%s", v_str);
+        break;
+    case CFGK_FILE_MODE: {
+        char *end;
+        unsigned long m = strtoul(v_str, &end, 8);
+        if (end == v_str || *end != '\0' || m > 07777) return -1;
+        *(int *)base = (int)m;
+        break;
+    }
     case CFGK_BOOL: *(int *)base = v_int; break;
     case CFGK_INT:
         /* forced-invalid sentinel from the walkers. Note: a genuine input of
@@ -745,6 +766,8 @@ cfg_key_apply_ini(mqvpn_file_config_t *cfg, int section, const char *key, const 
         int rc = 0;
         switch (d->type) {
         case CFGK_STR:
+        case CFGK_STR_FIT:
+        case CFGK_FILE_MODE:
         case CFGK_HYBRID_TCP_MODE: rc = cfg_key_store(cfg, d, val, 0, 0); break;
         case CFGK_PIN: {
             /* A malformed pin must never become an unpinned connection:
@@ -814,10 +837,9 @@ static int
 cfg_key_apply_json(mqvpn_file_config_t *cfg, yyjson_val *root, yyjson_val *ro,
                    yyjson_val *hy, yyjson_val *adv)
 {
-    /* Must cover the largest CFGK_STR destination (listen/server_addr/
-     * control_listen, all char[280]) or JSON strings would truncate
-     * shorter than INI ones. */
-    char sbuf[280];
+    /* Must cover the largest CFGK_STR destination (tun_name) or JSON strings
+     * would truncate shorter than INI ones. */
+    char sbuf[MQVPN_CONFIG_IFNAME_MAX];
     int bad = 0;
     for (size_t i = 0; i < sizeof(cfg_keys) / sizeof(cfg_keys[0]); i++) {
         const cfg_key_desc_t *d = &cfg_keys[i];
@@ -837,6 +859,8 @@ cfg_key_apply_json(mqvpn_file_config_t *cfg, yyjson_val *root, yyjson_val *ro,
         int rc = 0;
         switch (d->type) {
         case CFGK_STR:
+        case CFGK_STR_FIT:
+        case CFGK_FILE_MODE:
         case CFGK_HYBRID_TCP_MODE:
             if (json_copy_str(v, sbuf, sizeof(sbuf)) < 0)
                 rc = -1;
@@ -1243,7 +1267,8 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
     char dns_buf[MQVPN_CONFIG_MAX_DNS][64];
     int n_dns = 0;
     v = yyjson_obj_get(root, "dns");
-    if (v && json_read_string_array(v, dns_buf, MQVPN_CONFIG_MAX_DNS, &n_dns) == 0) {
+    if (v && json_read_string_array(v, (char *)dns_buf, sizeof(dns_buf[0]),
+                                    MQVPN_CONFIG_MAX_DNS, &n_dns) == 0) {
         cfg->n_dns = 0;
         for (int i = 0; i < n_dns; i++) {
             snprintf(cfg->dns_servers[cfg->n_dns], sizeof(cfg->dns_servers[cfg->n_dns]),
@@ -1252,10 +1277,11 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
         }
     }
 
-    char path_buf[MQVPN_CONFIG_MAX_PATHS][64];
+    char path_buf[MQVPN_CONFIG_MAX_PATHS][MQVPN_CONFIG_IFNAME_MAX];
     int n_paths = 0;
     v = yyjson_obj_get(root, "paths");
-    if (v && json_read_string_array(v, path_buf, MQVPN_CONFIG_MAX_PATHS, &n_paths) == 0) {
+    if (v && json_read_string_array(v, (char *)path_buf, sizeof(path_buf[0]),
+                                    MQVPN_CONFIG_MAX_PATHS, &n_paths) == 0) {
         cfg->n_paths = 0;
         for (int i = 0; i < n_paths; i++) {
             snprintf(cfg->paths[cfg->n_paths], sizeof(cfg->paths[cfg->n_paths]), "%.*s",
@@ -1267,7 +1293,8 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
     /* "backup_paths" come after "paths", flagged as backups. */
     n_paths = 0;
     v = yyjson_obj_get(root, "backup_paths");
-    if (v && json_read_string_array(v, path_buf, MQVPN_CONFIG_MAX_PATHS, &n_paths) == 0) {
+    if (v && json_read_string_array(v, (char *)path_buf, sizeof(path_buf[0]),
+                                    MQVPN_CONFIG_MAX_PATHS, &n_paths) == 0) {
         if (!yyjson_obj_get(root, "paths")) cfg->n_paths = 0;
         for (int i = 0; i < n_paths && cfg->n_paths < MQVPN_CONFIG_MAX_PATHS; i++) {
             snprintf(cfg->paths[cfg->n_paths], sizeof(cfg->paths[cfg->n_paths]), "%.*s",
@@ -1292,6 +1319,21 @@ mqvpn_config_load_json_filecfg(mqvpn_file_config_t *cfg, const char *json_text)
 out:
     yyjson_doc_free(doc);
     return rc;
+}
+
+int
+mqvpn_config_win_tun_name_ok(const char *name)
+{
+    return strchr(name, '"') == NULL;
+}
+
+int
+mqvpn_config_dns_server_ok(const char *addr)
+{
+    unsigned char a[16];
+    /* macOS inet_pton() takes a zone ("fe80::1%en0"); glibc and Windows do not */
+    if (strchr(addr, '%')) return 0;
+    return inet_pton(AF_INET, addr, a) == 1 || inet_pton(AF_INET6, addr, a) == 1;
 }
 
 /* Split "host:port" or "[host]:port" (IPv6 bracket form). Pure — no I/O.
@@ -1369,23 +1411,29 @@ mqvpn_config_defaults(mqvpn_file_config_t *cfg)
     snprintf(cfg->subnet, sizeof(cfg->subnet), "10.0.0.0/24");
     snprintf(cfg->cert_file, sizeof(cfg->cert_file), "server.crt");
     snprintf(cfg->key_file, sizeof(cfg->key_file), "server.key");
-    snprintf(cfg->scheduler, sizeof(cfg->scheduler), "wlb");
-    snprintf(cfg->cc, sizeof(cfg->cc), "bbr2");
-    snprintf(cfg->reinjection, sizeof(cfg->reinjection), "off");
-    cfg->reinjection_srtt_factor_pct = 110;
-    cfg->reinjection_hard_deadline_ms = 500;
-    cfg->reinjection_deadline_lower_bound_ms = 20;
-    cfg->max_clients = 64;
-    cfg->reconnect = 1;
-    cfg->reconnect_interval = 5;
+    /* the library's defaults (mqvpn_config_rules.h), as names */
+    snprintf(cfg->scheduler, sizeof(cfg->scheduler), "%s",
+             mqvpn_sched_to_name(MQVPN_SCHEDULER_DEFAULT));
+    snprintf(cfg->cc, sizeof(cfg->cc), "%s", mqvpn_cc_to_name(MQVPN_CC_DEFAULT));
+    snprintf(cfg->reinjection, sizeof(cfg->reinjection), "%s",
+             mqvpn_reinj_to_name(MQVPN_REINJECTION_DEFAULT));
+    cfg->client_mgmt_socket_mode = 0660;
+    cfg->reinjection_srtt_factor_pct = MQVPN_REINJ_SRTT_FACTOR_PCT_DEFAULT;
+    cfg->reinjection_hard_deadline_ms = MQVPN_REINJ_HARD_DEADLINE_MS_DEFAULT;
+    cfg->reinjection_deadline_lower_bound_ms =
+        MQVPN_REINJ_DEADLINE_LOWER_BOUND_MS_DEFAULT;
+    cfg->max_clients = MQVPN_MAX_CLIENTS_DEFAULT;
+    cfg->reconnect = MQVPN_RECONNECT_DEFAULT;
+    cfg->reconnect_interval = MQVPN_RECONNECT_INTERVAL_SEC_DEFAULT;
     cfg->manage_routes = 1;
-    cfg->udp_gso = 1;
+    cfg->redundant_dedup = 1;
+    cfg->udp_gso = MQVPN_UDP_GSO_DEFAULT;
     cfg->udp_gro = 1;
     cfg->tun_offload = 1;
     cfg->tun_gro = 1;
-    cfg->bbr2_fast_convergence = 1;
+    cfg->bbr2_fast_convergence = MQVPN_BBR2_FAST_CONVERGENCE_DEFAULT;
     cfg->adaptive_backlog = 1;
-    cfg->bbr2_rttvar_compensation = 1;
+    cfg->bbr2_rttvar_compensation = MQVPN_BBR2_RTTVAR_COMPENSATION_DEFAULT;
     mqvpn_reorder_config_default(&cfg->reorder); /* §16: reorder defaults (mode OFF) */
     mqvpn_hybrid_config_default(&cfg->hybrid);   /* H1: hybrid defaults (disabled) */
 }

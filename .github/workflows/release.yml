@@ -51,11 +51,14 @@ jobs:
           # not built: no CI coverage, and Apple silicon covers current Macs.
           - { os: darwin,  arch: arm64, runner: macos-15         }
           # amd64 pinned to windows-2022 (VS 2022): windows-latest migrated to
-          # VS 2026 in June 2026. windows-11-arm has no VS 2022 label and moved
-          # to VS 2026 by October 2026, so arm64 builds with that generator.
-          # Revisit amd64 (bump vs) before windows-2022 retires.
-          - { os: windows, arch: amd64, runner: windows-2022,   vs: "Visual Studio 17 2022" }
-          - { os: windows, arch: arm64, runner: windows-11-arm, vs: "Visual Studio 18 2026" }
+          # VS 2026 in June 2026. windows-11-arm has no VS 2022 label and
+          # follows each new Visual Studio (VS 2027 next,
+          # actions/runner-images#15373), so the CMake steps name no
+          # generator: CMake picks the newest Visual Studio of the image, which
+          # is VS 2022 on windows-2022. Revisit amd64 before windows-2022
+          # retires.
+          - { os: windows, arch: amd64, runner: windows-2022   }
+          - { os: windows, arch: arm64, runner: windows-11-arm }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -169,6 +172,7 @@ jobs:
           STAGING="mqvpn_${VERSION}_${{ matrix.arch }}"
           mkdir -p "$STAGING"/{bin,lib/mqvpn,systemd,etc/mqvpn}
           cp build/mqvpn "$STAGING/bin/"
+          cp build/mqvpnctl "$STAGING/bin/"
           cp scripts/mqvpn-server-info.sh "$STAGING/bin/mqvpn-server-info"
           cp build/libmqvpn.so* "$STAGING/lib/" 2>/dev/null || true
           cp third_party/xquic/build/libxquic.so "$STAGING/lib/"
@@ -176,6 +180,9 @@ jobs:
           cp build/mqvpn-nat-config "$STAGING/lib/mqvpn/"
           cp build-tarball/systemd/mqvpn-server.service "$STAGING/systemd/"
           cp build-tarball/systemd/mqvpn-client@.service "$STAGING/systemd/"
+          cp build-tarball/systemd/mqvpn-desktop.service "$STAGING/systemd/"
+          mkdir -p "$STAGING/share/mqvpn"
+          cp packaging/desktop/desktop-linux.conf "$STAGING/share/mqvpn/desktop.conf"
           cp systemd/server.conf.example "$STAGING/etc/mqvpn/"
           cp systemd/client.conf.example "$STAGING/etc/mqvpn/"
           cp LICENSE "$STAGING/"
@@ -217,6 +224,30 @@ jobs:
               exit 1
             fi
           done
+
+      # The mqvpn-desktop deb takes its unit and desktop.conf from the tarball.
+      - name: Verify desktop service files in tarball
+        if: matrix.os == 'linux'
+        run: |
+          set -e
+          tarball=$(ls mqvpn_*.tar.gz)
+          listing=$(tar tzf "$tarball")
+          for f in systemd/mqvpn-desktop.service share/mqvpn/desktop.conf; do
+            if ! grep -qxF "./$f" <<<"$listing"; then
+              echo "::error::tarball is missing $f (the mqvpn-desktop deb needs it)"
+              exit 1
+            fi
+          done
+
+      - name: Verify mqvpnctl in tarball
+        if: matrix.os == 'linux'
+        run: |
+          set -e
+          tarball=$(ls mqvpn_*.tar.gz)
+          if ! tar tzf "$tarball" | grep -qxF "./bin/mqvpnctl"; then
+            echo "::error::tarball is missing bin/mqvpnctl"
+            exit 1
+          fi
 
       # Placement, Depends/Breaks/Replaces and conffiles of all three debs.
       - name: Check deb contents
@@ -288,6 +319,12 @@ jobs:
             echo "::error::mqvpn links non-system libraries (see lines above)"
             exit 1
           fi
+          otool -L build/mqvpnctl
+          if otool -L build/mqvpnctl | tail -n +2 | grep -vE '^\s*(/usr/lib/|/System/)'; then
+            echo "::error::mqvpnctl links non-system libraries (see lines above)"
+            exit 1
+          fi
+          ./build/mqvpnctl --help >/dev/null
           # 2>&1: main.c prints the usage text to stderr, not stdout.
           out=$(./build/mqvpn --help 2>&1)
           if ! printf '%s\n' "$out" | grep -q '^Usage:'; then
@@ -307,7 +344,10 @@ jobs:
           STAGING="mqvpn_${VERSION}_darwin_${{ matrix.arch }}"
           mkdir -p "$STAGING/third-party"
           cp build/mqvpn                 "$STAGING/"
+          cp build/mqvpnctl              "$STAGING/"
           cp packaging/macos/README.txt  "$STAGING/"
+          cp packaging/macos/dev.mp0rta.mqvpn.client.plist "$STAGING/"
+          cp packaging/desktop/desktop-macos.conf "$STAGING/desktop.conf"
           cp systemd/client.conf.example "$STAGING/"
           cp LICENSE "$STAGING/"
           cp NOTICE  "$STAGING/"
@@ -322,6 +362,18 @@ jobs:
           cp "$libevent_lic" "$STAGING/third-party/libevent.txt"
           tar czf "mqvpn_${VERSION}_darwin_${{ matrix.arch }}.tar.gz" -C "$STAGING" .
           rm -rf "$STAGING"
+          if ! tar tzf "mqvpn_${VERSION}_darwin_${{ matrix.arch }}.tar.gz" | grep -qxF "./mqvpnctl"; then
+            echo "::error::macOS tarball is missing mqvpnctl"
+            exit 1
+          fi
+          listing=$(tar tzf "mqvpn_${VERSION}_darwin_${{ matrix.arch }}.tar.gz")
+          for f in ./dev.mp0rta.mqvpn.client.plist ./desktop.conf; do
+            if ! grep -qxF "$f" <<< "$listing"; then
+              echo "::error::macOS tarball is missing $f"
+              printf '%s\n' "$listing"
+              exit 1
+            fi
+          done
 
       - name: Verify license files in tarball (macOS)
         if: matrix.os == 'darwin'
@@ -410,7 +462,7 @@ jobs:
           # CMakeLists still reads it: left empty, its `NOT ... MATCHES "rel"`
           # guard compiles BORINGSSL_DISPATCH_TEST instrumentation into an
           # otherwise /O2 build. Same fix as the Linux jobs.
-          cmake -G "${{ matrix.vs }}" -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
+          cmake -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
             -DBUILD_SHARED_LIBS=0 `
             -DCMAKE_BUILD_TYPE=Release `
             ${{ matrix.arch == 'arm64' && '-DOPENSSL_NO_ASM=1' || '' }} ..
@@ -444,7 +496,7 @@ jobs:
           # Does not fix the 64-bit enum issue (cl.exe always uses int as
           # enum underlying type regardless of /std:c11) — that's handled by
           # the xquic submodule patch (see fix/msvc-enum-truncation).
-          cmake -G "${{ matrix.vs }}" -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
+          cmake -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_STANDARD=11 `
             $(Get-Content "${{ github.workspace }}/scripts/xquic-cmake-flags") `
@@ -461,7 +513,7 @@ jobs:
           cd build
           # Same C11 reasoning as the xquic build, kept consistent across
           # the two CMake invocations.
-          cmake -G "${{ matrix.vs }}" -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
+          cmake -A ${{ matrix.arch == 'amd64' && 'x64' || 'ARM64' }} `
             -DCMAKE_BUILD_TYPE=Release `
             -DCMAKE_C_STANDARD=11 `
             -DXQUIC_BUILD_DIR="${{ github.workspace }}/third_party/xquic/build/Release" `
@@ -509,9 +561,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path $tpl | Out-Null
 
           Copy-Item "build/Release/mqvpn.exe" "$staging/"
+          Copy-Item "build/Release/mqvpnctl.exe" "$staging/"
           Copy-Item "third_party/xquic/build/Release/xquic.dll" "$staging/"
           Copy-Item "wintun-extract/wintun/bin/${env:MATRIX_ARCH}/wintun.dll" "$staging/"
           Copy-Item "packaging/windows/README.txt" "$staging/"
+          Copy-Item "packaging/desktop/desktop-windows.conf" "$staging/desktop.conf"
 
           # Apache 2.0 §4(a) requires the License text to accompany binary
           # distributions. mqvpn.exe (Apache 2.0) and xquic.dll (Apache 2.0,
@@ -543,9 +597,11 @@ jobs:
           # path-length limits. Explicit list also serves as a manifest.
           $files = @(
             "$staging/mqvpn.exe",
+            "$staging/mqvpnctl.exe",
             "$staging/xquic.dll",
             "$staging/wintun.dll",
             "$staging/README.txt",
+            "$staging/desktop.conf",
             "$staging/LICENSE",
             "$staging/NOTICE",
             "$staging/THIRD_PARTY_LICENSES"
@@ -680,7 +736,7 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REPOSITORY" == mp0rta/mqvpn ]]; then
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$GITHUB_REPOSITORY" =~ ^(mp0rta|mqvpn)/mqvpn$ ]]; then
             if [ -z "$KEYSTORE_B64" ]; then
               # Never let an official tag release fall back to a throwaway key:
               # a wrongly-signed release breaks in-place updates permanently and
@@ -933,7 +989,7 @@ jobs:
       id-token: write
       attestations: write
     env:
-      IMAGE: ghcr.io/mp0rta/mqvpn
+      IMAGE: ghcr.io/mqvpn/mqvpn
     steps:
       - name: Download the images
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
@@ -995,10 +1051,10 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Attest the image
-        # Verify with: gh attestation verify oci://ghcr.io/mp0rta/mqvpn:<tag> --owner mp0rta
+        # Verify with: gh attestation verify oci://ghcr.io/mqvpn/mqvpn:<tag> --repo mqvpn/mqvpn
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
-          subject-name: ghcr.io/mp0rta/mqvpn
+          subject-name: ghcr.io/mqvpn/mqvpn
           subject-digest: ${{ steps.manifest.outputs.digest }}
           push-to-registry: true
 
@@ -1073,7 +1129,7 @@ jobs:
       - name: Attest build provenance
         # Signs Sigstore provenance (SLSA) for every released binary artifact.
         # Users verify with:
-        #   gh attestation verify <file> --owner mp0rta
+        #   gh attestation verify <file> --repo mqvpn/mqvpn
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-path: |
