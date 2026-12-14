@@ -95,6 +95,20 @@ fn same_connection(a: &Settings, b: &Settings) -> bool {
 }
 
 /// mqvpn runs as root: only accept a binary that only root can change.
+/// Empty path: the client built into mqvpn-gui (written to a root-only place),
+/// or the installed one when nothing is built in. Otherwise the given path.
+fn resolve_binary(path: &str) -> Result<String, String> {
+    let path = path.trim();
+    if !path.is_empty() {
+        return Ok(path.to_string());
+    }
+    if crate::embedded::available() {
+        crate::embedded::install()
+    } else {
+        Ok(crate::config::default_mqvpn_path())
+    }
+}
+
 fn check_binary(path: &str) -> Result<(), String> {
     let p = Path::new(path);
     if !p.is_absolute() {
@@ -223,7 +237,15 @@ impl Sup {
             }
             return;
         }
-        if let Err(e) = check_binary(&s.mqvpn_path) {
+        let bin = match resolve_binary(&s.mqvpn_path) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status(State::Error, e);
+                self.settings = None;
+                return;
+            }
+        };
+        if let Err(e) = check_binary(&bin) {
             self.status(State::Error, e);
             self.settings = None;
             return;
@@ -233,7 +255,7 @@ impl Sup {
             self.settings = None;
             return;
         }
-        let mut cmd = Command::new(&s.mqvpn_path);
+        let mut cmd = Command::new(&bin);
         // mqvpn gets SIGTERM (and tears down routes/DNS) when the supervisor
         // dies in any way, even SIGKILL: no orphaned tunnel.
         unsafe {
@@ -256,7 +278,7 @@ impl Sup {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                self.status(State::Error, format!("{}: {e}", s.mqvpn_path));
+                self.status(State::Error, format!("{bin}: {e}"));
                 self.settings = None;
                 return;
             }

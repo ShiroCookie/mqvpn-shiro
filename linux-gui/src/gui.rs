@@ -118,7 +118,7 @@ impl MainView {
         let server_name = input(&s.server_name, "nur nötig bei IP-Adresse oben", false, window, cx);
         let pin = input(&s.pin, "optional, aus mqvpn --show-link", false, window, cx);
         let dns = input(&s.dns, "1.1.1.1, 8.8.8.8", false, window, cx);
-        let mqvpn_path = input(&s.mqvpn_path, "/usr/local/bin/mqvpn", false, window, cx);
+        let mqvpn_path = input(&s.mqvpn_path, &crate::embedded::empty_path_hint(), false, window, cx);
         let bypass = input(&s.bypass, "z. B. WireGuard-Endpoint: wg.example.de, 203.0.113.50", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 

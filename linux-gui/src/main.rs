@@ -1,6 +1,7 @@
 mod bypass;
 mod client;
 mod config;
+mod embedded;
 mod gui;
 mod history;
 mod ifaces;

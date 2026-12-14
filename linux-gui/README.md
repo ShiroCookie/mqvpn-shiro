@@ -94,6 +94,13 @@ Zur Laufzeit braucht GPUI Vulkan (Mesa reicht). Die fertige Binärdatei braucht 
 
 Den mqvpn-Client selbst aus dem Repo-Wurzelverzeichnis: `./build.sh && sudo install -m 755 build/mqvpn /usr/local/bin/`.
 
+**Eingebauter Client:** Mit `MQVPN_EMBED_BIN=/pfad/zu/mqvpn cargo build --release` steckt der Client in
+`mqvpn-gui` selbst (so baut es der Release-Workflow). Ist das Feld „mqvpn-Programm“ in den Einstellungen leer,
+schreibt der Root-Helfer den eingebauten Client nach `/var/lib/mqvpn-gui/mqvpn` (Verzeichnis nur für root) und
+startet ihn von dort. Ein eingetragener Pfad hat Vorrang (z. B. für einen eigenen Build); er muss root gehören und
+darf nur für root schreibbar sein. Ohne eingebauten Client heißt „leer“: installiertes mqvpn suchen
+(`/usr/local/bin`, `/usr/bin`, …).
+
 ## Getestet (Labor `lab/`, netns, 80 + 12 Mbit/s)
 
 | Schritt | Ergebnis |
