@@ -22,7 +22,12 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 
 ## Git
 
-- `origin` = dieses private Repo, `upstream` = `mp0rta/mqvpn`.
+- `origin` = `ShiroCookie/mqvpn-shiro` (öffentlich, Historie anonymisiert am 14.12.2026), `upstream` = `mqvpn/mqvpn`.
+  Das alte private Repo `mqvpn-private` bleibt nur als Backup (ungefilterte Historie) – dort nicht weiterarbeiten.
+- **Öffentlich:** keine persönlichen Angaben ins Repo (Gerätemodelle, Hardware, Anschluss, Domains, Schlüssel, echte IPs).
+  `README.md` ist die Fork-README, das Original liegt in `README.upstream.md`; `.gitattributes` hat `README.md merge=ours`,
+  dafür einmal `git config merge.ours.driver true` setzen (sonst Konflikt bei Upstream-Änderungen an der README;
+  dann deren Änderungen nach `README.upstream.md` übernehmen).
 - Eigene Änderungen bleiben **einzelne Commits** auf `main`, damit Upstream-Updates
   sauber übernommen werden können:
   ```
@@ -42,12 +47,11 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   beim Auflösen auf die KDoc-Kommentare achten (fehlendes `/**` bricht den Build).
 - Commit-Messages enden mit den Attribution-Zeilen, die die Sitzung vorgibt.
 
-## Setup des Nutzers (Stand 30.11.2026)
+## Setup des Nutzers (allgemein)
 
-- Handy: Android-Handy (Android 15+). Tablet ohne Mobilfunk (Android).
+- Handy mit Android 15+, Tablet ohne Mobilfunk (Android).
 - Server: Proxmox auf einem kleinen Heimserver. mqvpn in **CT 112** (Debian 13, unprivilegiert,
-  `/dev/net/tun` per `pct set 112 -dev0 /dev/net/tun`), UDP **8443**, Heimanschluss
-  mit öffentlicher IPv4.
+  `/dev/net/tun` per `pct set 112 -dev0 /dev/net/tun`), UDP **8443**, Heimanschluss mit öffentlicher IPv4.
 - Caddy in **CT 101**, Wildcard-Zertifikat `*.<domain>` per DNS-Challenge;
   `homelab/mqvpn-cert-sync.sh` kopiert es nach CT 112.
 - Server-Config: TCP boost (Hybrid) an, **`EgressAllow` = Heimnetz** (sonst scheitern
@@ -169,7 +173,7 @@ bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/28.2.13676
 cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
 ```
 
-- Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
+- Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Bei jeder ausgelieferten APK `versionNameSuffix` in
   `android/app/build.gradle.kts` hochzählen (zuletzt `-exp27`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch wählen); Tag `expNN` kommt aus `versionNameSuffix` und wird beim Release angelegt → baut exp-APK + gekürzten Server (`mqvpn-server-linux-x86_64`, ubuntu-24.04/glibc 2.39) und legt ein normales Release an (Tag = volle versionName ohne „v“, z. B. `0.24.0-exp27`, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + Fine-grained-Token (Contents: read) für das private Repo. Debug-`versionCode` = Upstream-Code × 100 + exp-Nummer (`androidComponents` in app/build.gradle.kts, z. B. 5227). APK wird mit dem Debug-Key aus Secret `DEBUG_KEYSTORE_B64` signiert (base64 von `~/.android/debug.keystore` der Sandbox, SHA-256 F9:55:EC:…:8D:6D), damit sie sich über die bisherigen exp-APKs installiert; das Secret setzt der Nutzer selbst.
@@ -177,7 +181,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
 - Server-Build für CT 112: `build/mqvpn` (glibc 2.39, läuft auf Debian 13) + `homelab/mqvpn-server-update.sh`;
-  `mqvpn --version` zeigt `+private`.
+  `mqvpn --version` zeigt `+shiro`.
 - Achtung: `third_party/xquic/include/xquic/xqc_configure.h` wird von **beiden** Builds
   im Quellbaum erzeugt (Linux mit `XQC_ENABLE_UNLIMITED`, Android ohne). Nach einem
   Linux-Build für Android `rm -rf build-android/arm64-v8a/xquic` und `build_android.sh`
