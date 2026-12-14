@@ -42,13 +42,13 @@ Clients aus diesem Repo bleiben mit dem offiziellen Server kompatibel und umgeke
 
 ```
 # hier gebaut: mqvpn-server-<version>-x86_64.tar.gz (Binary + Script), in den CT kopieren:
-pct push 112 mqvpn-server-0.20.0+private-x86_64.tar.gz /root/mqvpn-server.tar.gz
+pct push 112 mqvpn-server-0.20.0+shiro-x86_64.tar.gz /root/mqvpn-server.tar.gz
 pct exec 112 -- bash -c 'tar -xzf /root/mqvpn-server.tar.gz -C /root && bash /root/mqvpn-server/mqvpn-server-update.sh /root/mqvpn-server/mqvpn'
 # zurück:   pct exec 112 -- bash /root/mqvpn-server/mqvpn-server-update.sh --rollback
 ```
 
 `mqvpn-server-update.sh` findet das Programm über die systemd-Unit, sichert es als
-`<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `0.20.0+private`), ergänzt
+`<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `0.20.0+shiro`), ergänzt
 `AllowClientScheduler = true` in `[Multipath]` (damit „Low latency“ auch den Download
 betrifft; `--no-config` lässt die Konfig in Ruhe) und startet neu – startet der Dienst
 nicht, kommt automatisch das alte Programm zurück. Ein späterer Lauf des offiziellen

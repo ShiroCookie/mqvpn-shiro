@@ -458,7 +458,7 @@ parse_args(int argc, char *argv[], struct cli_args *cli)
         case 'L': cli->log_level_str = optarg; break;
         case 0x115: cli->log_file = optarg; break;
         case 0x116: cli->service = 1; break;
-        case 'V': printf("mqvpn %s+private\n", mqvpn_version_string()); return 0; /* private fork build */
+        case 'V': printf("mqvpn %s+shiro\n", mqvpn_version_string()); return 0; /* mqvpn-shiro fork build */
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 1;
         }

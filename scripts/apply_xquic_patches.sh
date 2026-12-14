@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Applies patches/xquic/*.patch to the third_party/xquic submodule (idempotent).
 # Prints "changed" when it applied something, so callers can drop a stale
-# xquic build. Private fork addition (ShiroCookie), not upstream mqvpn.
+# xquic build. mqvpn-shiro fork addition, not upstream mqvpn.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 X="$ROOT/third_party/xquic"

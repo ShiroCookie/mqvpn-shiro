@@ -146,6 +146,6 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --target "$GITHUB_SHA" \
-            --title "mqvpn exp $TAG" \
+            --title "mqvpn-shiro $TAG" \
             --notes "Experimental build $TAG. App: install mqvpn-$TAG.apk (org.mqvpn.app.exp). Server: copy mqvpn-server-linux-x86_64 to CT 112 and run: bash mqvpn-server-update.sh mqvpn-server-linux-x86_64" \
             ./*
