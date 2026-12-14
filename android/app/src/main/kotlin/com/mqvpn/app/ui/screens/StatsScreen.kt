@@ -58,6 +58,7 @@ fun StatsScreen(
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
     val sessions by historyVm.history.collectAsStateWithLifecycle()
     val livePaths by vm.paths.collectAsStateWithLifecycle()
+    val negotiated by vm.negotiated.collectAsStateWithLifecycle()
     // Charts take the wall clock; a new sample (1 Hz) is what triggers recomposition.
     val nowMs = remember(history, reorder) { System.currentTimeMillis() }
 
@@ -84,7 +85,10 @@ fun StatsScreen(
                     KvRow("Data sent", fmtBytes(maxOf(stats.bytesTx, livePaths.sumOf { it.bytesTx })), c, false)
                     KvRow("Latency", "${stats.srttMs} ms", c, false)
                     // lossPct is a fraction (0.02 = 2%)
-                    KvRow("Packet loss", loss?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", c, true)
+                    KvRow("Packet loss", loss?.let { String.format(Locale.US, "%.1f%%", it * 100) } ?: "—", c, false)
+                    // What the server actually took, not just what is set (upstream #595)
+                    KvRow("TCP boost", negText(negotiated.hybrid), c, false)
+                    KvRow("Reorder", negText(negotiated.reorder), c, true)
                 }
             }
             if (draft?.reorderEnabled == true) {
@@ -121,4 +125,11 @@ fun StatsScreen(
 internal fun fmtBytes(bytes: Long): String {
     val mb = bytes / 1_000_000.0
     return if (mb < 1000) String.format(Locale.US, "%.0f MB", mb) else String.format(Locale.US, "%.2f GB", mb / 1000)
+}
+
+private fun negText(n: com.mqvpn.sdk.core.model.Negotiation?): String = when (n) {
+    com.mqvpn.sdk.core.model.Negotiation.ON -> "Active"
+    com.mqvpn.sdk.core.model.Negotiation.REFUSED -> "Refused by server"
+    com.mqvpn.sdk.core.model.Negotiation.OFF -> "Off"
+    null -> "—"
 }

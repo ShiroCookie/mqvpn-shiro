@@ -69,6 +69,6 @@ sleep 1.5
 ip netns exec lc $M --config /tmp/lat_c.conf > /tmp/lat_c.log 2>&1 &
 for i in $(seq 1 40); do ip -n lc addr show 2>/dev/null | grep -q "10.0.0." && break; sleep 0.25; done
 sleep 2
-R=$(iperf)
+sleep ${PRE_SLEEP:-0}; R=$(iperf)
 echo "mqvpn Pfade=$PATHS TCPboost=$HYB Ziel=${TARGET:-45.10.0.10} P=$P: $R Mbit/s"
 pkill -f "mqvpn --config [/]tmp/lat_c.conf"; pkill -f "mqvpn --config [/]tmp/lat_s.conf"; sleep 1

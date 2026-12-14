@@ -36,10 +36,11 @@ jobs:
 
   build:
     # Cache key conventions for BoringSSL / xquic / libevent-msan in this
-    # workflow: keys carry a trailing `-vN`. Bump that suffix in *every*
-    # affected job whenever you change CMake flags, configure commands, or
-    # compiler versions for the cached artifact — otherwise stale build
-    # outputs from a different configuration will be silently restored.
+    # workflow and in .github/actions/: keys carry a trailing `-vN`. Bump
+    # that suffix in *every* affected job whenever you change CMake flags,
+    # configure commands, or compiler versions for the cached artifact —
+    # otherwise stale build outputs from a different configuration will be
+    # silently restored.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -57,66 +58,11 @@ jobs:
           # The build dependencies are in packaging/build-deps.control.
           sudo apt-get -y satisfy "$(sed -n 's/^Build-Depends: *//p' packaging/build-deps.control)" iptables
 
-      - name: Compute xquic SHA
-        id: xqsha
-        run: echo "sha=$(git submodule status third_party/xquic | awk '{print $1}' | tr -d '+-')" >> "$GITHUB_OUTPUT"
+      - name: BoringSSL (gcc Release)
+        uses: ./.github/actions/boringssl-gcc-release
 
-      - name: Resolve BoringSSL pin
-        id: bssl-pin
-        run: echo "sha=$(git -C third_party/xquic/third_party/boringssl rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache BoringSSL (gcc fPIC)
-        id: bssl-cache
-        uses: actions/cache@v6
-        with:
-          path: third_party/xquic/third_party/boringssl
-          key: bssl-${{ steps.bssl-pin.outputs.sha }}-linux-gcc-fpic-v2
-
-      - name: Build BoringSSL
-        if: steps.bssl-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic/third_party/boringssl
-          mkdir -p build && cd build
-          # CMAKE_BUILD_TYPE is mandatory: BoringSSL sets no default, so
-          # omitting it builds at -O0 and enables BORINGSSL_DISPATCH_TEST
-          # instrumentation (~21% VPN throughput, ~7x on X25519). The cache
-          # key is bumped with it — the cached path holds the build dir.
-          cmake -DBUILD_SHARED_LIBS=0 -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" ..
-          make -j$(nproc) ssl crypto
-
-      # Deliberately not gated on the cache miss: a cache restored from before
-      # the CMAKE_BUILD_TYPE fix is exactly what this is meant to catch.
-      - name: Verify BoringSSL is an optimized build
-        run: bash scripts/ci_check_bssl_optimized.sh third_party/xquic/third_party/boringssl/build
-
-      - name: Cache xquic (Release)
-        id: xquic-cache
-        uses: actions/cache@v6
-        with:
-          # xquic's CMakeLists writes xqc_configure.h INTO the source tree
-          # (include/xquic/), not the build dir, and the committed default
-          # has FEC/XOR #undef. Cache restore without this header would
-          # leave the FEC=OFF version in place — mqvpn would then compile
-          # with the FEC-disabled code path even against an FEC-enabled
-          # libxquic.so, and reject --scheduler backup_fec at runtime.
-          path: |
-            third_party/xquic/build
-            third_party/xquic/include/xquic/xqc_configure.h
-          # v5: libxquic.so statically absorbs BoringSSL (hidden-visibility
-          # symbols), so a cached xquic build outlives a BoringSSL flag change
-          # unless this key moves with it.
-          key: xquic-${{ steps.xqsha.outputs.sha }}-linux-gcc-release-bssl-${{ steps.bssl-pin.outputs.sha }}-v5-${{ hashFiles('scripts/xquic-cmake-flags') }}
-
-      - name: Build xquic
-        if: steps.xquic-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic
-          mkdir -p build && cd build
-          cmake -DCMAKE_BUILD_TYPE=Release \
-                $(cat "$GITHUB_WORKSPACE/scripts/xquic-cmake-flags") \
-                -DCMAKE_C_FLAGS="-Wno-dangling-pointer" ..
-          make -j$(nproc)
+      - name: xquic (gcc Release)
+        uses: ./.github/actions/xquic-gcc-release
 
       - name: Build mqvpn
         run: |
@@ -129,6 +75,9 @@ jobs:
       # "Build mqvpn" writes to build/mqvpn_lib_sources.txt.
       - name: Sans-I/O core gate
         run: bash scripts/lint/check_sansio_core.sh build
+
+      - name: Management IPC layering gate
+        run: bash scripts/lint/check_mgmt_layering.sh
 
       - name: Unit tests (ctest)
         run: cd build && ctest --output-on-failure
@@ -143,6 +92,7 @@ jobs:
           path: |
             build/mqvpn
             build/mqvpn-nat-config
+            build/mqvpnctl
             build/libmqvpn.a
             build/libmqvpn.so*
             build/libxquic.so
@@ -248,7 +198,7 @@ jobs:
         id: xquic-cache
         uses: actions/cache@v6
         with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
+          # See .github/actions/xquic-gcc-release re: xqc_configure.h.
           path: |
             third_party/xquic/build
             third_party/xquic/include/xquic/xqc_configure.h
@@ -287,6 +237,9 @@ jobs:
           LD_LIBRARY_PATH: ${{ github.workspace }}/third_party/xquic/build:/tmp/libevent-armhf/lib
         run: cd build && ctest --output-on-failure
 
+  # clang + ASan + UBSan, in four jobs of under ten minutes each: the unit
+  # tests and fuzzers here, the netns e2e in the three sanitizer-e2e-* jobs
+  # below. All four build mqvpn the same way.
   sanitizer:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -304,51 +257,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
 
-      - name: Compute xquic SHA
-        id: xqsha
-        run: echo "sha=$(git submodule status third_party/xquic | awk '{print $1}' | tr -d '+-')" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve BoringSSL pin
-        id: bssl-pin
-        run: echo "sha=$(git -C third_party/xquic/third_party/boringssl rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache BoringSSL (clang fPIC)
-        id: bssl-cache
-        uses: actions/cache@v6
-        with:
-          path: third_party/xquic/third_party/boringssl
-          key: bssl-${{ steps.bssl-pin.outputs.sha }}-linux-clang-fpic-v1
-
-      - name: Build BoringSSL (clang)
-        if: steps.bssl-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic/third_party/boringssl
-          mkdir -p build && cd build
-          # No CMAKE_BUILD_TYPE here on purpose — the clang Debug arms want
-          # BoringSSL unoptimized with its asserts live. Release belongs on the
-          # shipping builds only (see the `build` job).
-          CC=clang CXX=clang++ cmake -DBUILD_SHARED_LIBS=0 -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" ..
-          make -j$(nproc) ssl crypto
-
-      - name: Cache xquic (clang Debug)
-        id: xquic-cache
-        uses: actions/cache@v6
-        with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
-          path: |
-            third_party/xquic/build
-            third_party/xquic/include/xquic/xqc_configure.h
-          key: xquic-${{ steps.xqsha.outputs.sha }}-linux-clang-debug-bssl-${{ steps.bssl-pin.outputs.sha }}-v4-${{ hashFiles('scripts/xquic-cmake-flags') }}
-
-      - name: Build xquic (clang)
-        if: steps.xquic-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic
-          mkdir -p build && cd build
-          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
-                $(cat "$GITHUB_WORKSPACE/scripts/xquic-cmake-flags") \
-                -DCMAKE_C_FLAGS="-Wno-unknown-warning-option" ..
-          make -j$(nproc)
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
 
       - name: Build mqvpn (clang + ASan + UBSan)
         run: |
@@ -365,6 +275,20 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: cd build && ctest --output-on-failure
 
+      - name: Client management IPC integration test (no sudo/netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: bash scripts/ci_e2e/run_client_mgmt_ipc_test.sh build
+
+      # T13 (socket mode/group is the only access control) needs root plus a
+      # `nobody` user; the unprivileged run above skips it.
+      - name: Client management IPC integration test (root, permission boundary)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E bash scripts/ci_e2e/run_client_mgmt_ipc_test.sh build
+
       - name: Build fuzz targets
         run: |
           mkdir -p build-fuzz && cd build-fuzz
@@ -375,17 +299,44 @@ jobs:
                 -DXQUIC_BUILD_DIR=../third_party/xquic/build ..
           make -j$(nproc) fuzz_tcp_lane fuzz_control_dispatch
 
-      # Runs alongside the netns e2e steps below (one core, in-process, no
-      # sockets or files outside build-fuzz); "Wait for fuzz" collects it.
       - name: Fuzz tcp_lane (short budget)
-        id: fuzz
-        background: true
         run: |
           cd build-fuzz
           ASAN_OPTIONS=abort_on_error=1 \
             ./fuzz_tcp_lane -max_total_time=120 ../fuzz/corpus/tcp_lane/
           ASAN_OPTIONS=abort_on_error=1 \
             ./fuzz_control_dispatch -max_total_time=60 ../fuzz/corpus/control_dispatch/
+
+  # Tunnel e2e under the sanitizers: clients, NAT, kill switch, PMTUD, ICMP,
+  # reconnect and connect links.
+  sanitizer-e2e-tunnel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        # A stuck mirror otherwise eats the whole job timeout.
+        timeout-minutes: 5
+        run: |
+          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
+          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
+          sudo apt-get update
+          sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
+
+      - name: Build mqvpn (clang + ASan + UBSan)
+        run: |
+          mkdir -p build && cd build
+          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
+                -DENABLE_SANITIZERS=ON \
+                -DMQVPN_ENABLE_HYBRID_TCP_LANE=ON \
+                -DXQUIC_BUILD_DIR=../third_party/xquic/build ..
+          make -j$(nproc)
 
       - name: E2E smoke test (netns)
         env:
@@ -441,6 +392,12 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_pmtud_multipath_test.sh
 
+      - name: E2E ICMP errors test, Packet Too Big under a flood (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_icmp_errors_test.sh
+
       - name: E2E reconnect test (netns)
         env:
           ASAN_OPTIONS: detect_leaks=1
@@ -452,6 +409,37 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_connect_link_test.sh
+
+  # Path e2e under the sanitizers: link loss and recovery, schedulers,
+  # multipath frames and IPv6.
+  sanitizer-e2e-paths:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        # A stuck mirror otherwise eats the whole job timeout.
+        timeout-minutes: 5
+        run: |
+          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
+          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
+          sudo apt-get update
+          sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
+
+      - name: Build mqvpn (clang + ASan + UBSan)
+        run: |
+          mkdir -p build && cd build
+          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
+                -DENABLE_SANITIZERS=ON \
+                -DMQVPN_ENABLE_HYBRID_TCP_LANE=ON \
+                -DXQUIC_BUILD_DIR=../third_party/xquic/build ..
+          make -j$(nproc)
 
       - name: E2E RTM_DELLINK test (netns)
         env:
@@ -516,13 +504,6 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_readd_recycled_slot_test.sh
 
-      # Reorder shim end to end (~30s): the unit tests cover the engine in
-      # isolation; only this suite exercises the client<->server negotiation
-      # wiring (advertise marker -> echo -> stamping) plus the INI/profile
-      # config path and in-order delivery under netem. A regression in that
-      # wiring ships a dead-on-arrival feature while every unit test stays
-      # green (that exact failure shape has happened before: an engine
-      # getter bypass masked an unwired stats field).
       - name: E2E reorder shim test (netns)
         env:
           ASAN_OPTIONS: detect_leaks=1
@@ -601,6 +582,44 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_ipv6_full_multipath_test.sh
 
+  # Control API and config e2e under the sanitizers.
+  sanitizer-e2e-control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        # A stuck mirror otherwise eats the whole job timeout.
+        timeout-minutes: 5
+        run: |
+          # The Azure mirror is often throttled and stalls apt for 10+ minutes.
+          sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
+          sudo apt-get update
+          sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd iproute2 curl python3 tcpdump nftables ethtool
+
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
+
+      - name: Build mqvpn (clang + ASan + UBSan)
+        run: |
+          mkdir -p build && cd build
+          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
+                -DENABLE_SANITIZERS=ON \
+                -DMQVPN_ENABLE_HYBRID_TCP_LANE=ON \
+                -DXQUIC_BUILD_DIR=../third_party/xquic/build ..
+          make -j$(nproc)
+
+      # Reorder shim end to end (~30s): the unit tests cover the engine in
+      # isolation; only this suite exercises the client<->server negotiation
+      # wiring (advertise marker -> echo -> stamping) plus the INI/profile
+      # config path and in-order delivery under netem. A regression in that
+      # wiring ships a dead-on-arrival feature while every unit test stays
+      # green (that exact failure shape has happened before: an engine
+      # getter bypass masked an unwired stats field).
+
       - name: E2E control API test (netns) — control plane only
         env:
           ASAN_OPTIONS: detect_leaks=1
@@ -616,6 +635,13 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_reinjection_test.sh
+
+      # Redundant mode with dedup, judged by the receiver's counts (about 80 s).
+      - name: E2E redundant dedup test (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_redundant_dedup_test.sh
 
       - name: E2E UdpGso config test (netns)
         env:
@@ -635,8 +661,21 @@ jobs:
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: sudo -E scripts/ci_e2e/run_setup_abort_exit_test.sh
 
-      - name: Wait for fuzz
-        wait: fuzz
+      # status.get against a real dual-path client (server stop included: the
+      # client notices a silent server only at the 120 s idle timeout).
+      - name: E2E client management status test (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_client_mgmt_status_test.sh
+
+      # A persistent client driven over its management endpoint: connect,
+      # disconnect, reconnect, signals, and the DNS override a killed run left.
+      - name: E2E client session control test (netns)
+        env:
+          ASAN_OPTIONS: detect_leaks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: sudo -E scripts/ci_e2e/run_client_session_control_test.sh
 
   msan:
     runs-on: ubuntu-24.04
@@ -708,7 +747,7 @@ jobs:
         id: xquic-cache
         uses: actions/cache@v6
         with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
+          # See .github/actions/xquic-gcc-release re: xqc_configure.h.
           path: |
             third_party/xquic/build
             third_party/xquic/include/xquic/xqc_configure.h
@@ -761,7 +800,7 @@ jobs:
           path: build
 
       - name: Make binary executable
-        run: chmod +x build/mqvpn
+        run: chmod +x build/mqvpn build/mqvpnctl
 
       - name: Smoke test (netns)
         run: sudo scripts/ci_e2e/run_test.sh
@@ -847,7 +886,7 @@ jobs:
           # The Azure mirror is often throttled and stalls apt for 10+ minutes.
           sudo sed -i '/azure.archive.ubuntu.com/d' /etc/apt/apt-mirrors.txt
           sudo apt-get update
-          sudo apt-get install -y cmake libevent-dev iptables
+          sudo apt-get install -y cmake libevent-dev iptables jq
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -856,7 +895,7 @@ jobs:
           path: build
 
       - name: Make binary executable
-        run: chmod +x build/mqvpn
+        run: chmod +x build/mqvpn build/mqvpnctl
 
       - name: Restore libxquic.so for cmake install
         run: |
@@ -868,6 +907,9 @@ jobs:
 
       - name: Systemd service integration test
         run: sudo scripts/ci_e2e/run_systemd_test.sh
+
+      - name: Desktop service integration test
+        run: sudo scripts/ci_e2e/run_desktop_service_test.sh
 
   # Installs, upgrades and purges the debs on the runner itself; it binds UDP
   # 10443 and changes iptables and sysctls, so keep it in its own job.
@@ -897,7 +939,7 @@ jobs:
       - name: Download the mqvpn 0.19.2 deb
         run: |
           mkdir -p old-deb && cd old-deb
-          base=https://github.com/mp0rta/mqvpn/releases/download/v0.19.2
+          base=https://github.com/mqvpn/mqvpn/releases/download/v0.19.2
           curl -fsSL --retry 3 -o mqvpn_0.19.2_amd64.deb "$base/mqvpn_0.19.2_amd64.deb"
           curl -fsSL --retry 3 -o SHA256SUMS "$base/SHA256SUMS"
           grep -F '  mqvpn_0.19.2_amd64.deb' SHA256SUMS | sha256sum -c --strict
@@ -965,7 +1007,8 @@ jobs:
         run: |
           cd third_party/xquic/third_party/boringssl
           mkdir -p build && cd build
-          # See the linux-build job re: why CMAKE_BUILD_TYPE is mandatory.
+          # See .github/actions/boringssl-gcc-release re: why CMAKE_BUILD_TYPE
+          # is mandatory.
           cmake -DBUILD_SHARED_LIBS=0 -DCMAKE_BUILD_TYPE=Release ..
           make -j"$(sysctl -n hw.ncpu)" ssl crypto
 
@@ -978,11 +1021,12 @@ jobs:
         id: xquic-cache
         uses: actions/cache@v6
         with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
+          # See .github/actions/xquic-gcc-release re: xqc_configure.h.
           path: |
             third_party/xquic/build
             third_party/xquic/include/xquic/xqc_configure.h
-          # v2: bumped with the BoringSSL cache — see the linux-build job.
+          # v2: bumped with the BoringSSL cache — see
+          # .github/actions/boringssl-gcc-release.
           key: xquic-${{ steps.xqsha.outputs.sha }}-darwin-arm64-macos15-clang-release-bssl-${{ steps.bssl-pin.outputs.sha }}-v2-${{ hashFiles('scripts/xquic-cmake-flags') }}
 
       - name: Build xquic
@@ -1015,7 +1059,13 @@ jobs:
                      test_dns_state_darwin test_routing_seq_darwin test_killswitch_rules_darwin \
                      test_tcp_lane test_tcp_lane_rto test_config test_conn_settings \
                      test_bind_posix_socket test_path_line \
+                     mqvpnctl mgmt_endpoint_host mgmt_raw_client test_cmp_error test_cmp_endpoint \
+                     test_mgmt_dispatch test_mgmt_session test_mgmt_status test_mgmt_paths test_mgmt_stats test_mgmt_events test_mgmt_obs \
+                     test_mgmt_provider_common test_mgmt_conn test_mgmt_listen test_mgmt_group test_log_file test_ctl_rpc test_session_ctl \
             -j "$(sysctl -n hw.ncpu)"
+
+      - name: Lint the LaunchDaemon template
+        run: plutil -lint packaging/macos/dev.mp0rta.mqvpn.client.plist
 
       - name: Verify artifacts
         run: |
@@ -1024,6 +1074,14 @@ jobs:
 
       - name: Run Darwin unit tests
         run: ctest --test-dir build-darwin --no-tests=error --output-on-failure
+
+      - name: Client management IPC integration test
+        run: bash scripts/ci_e2e/run_client_mgmt_ipc_test.sh build-darwin
+
+      # T13 (socket mode is the only access control) needs root plus the
+      # `nobody` user; the unprivileged run above skips it.
+      - name: Client management IPC integration test (root, permission boundary)
+        run: sudo -E bash scripts/ci_e2e/run_client_mgmt_ipc_test.sh build-darwin
 
       # The Darwin platform's transport wiring on a real runner: the client's
       # first QUIC Initial must leave through the POSIX bind and reach a local
@@ -1133,8 +1191,9 @@ jobs:
         if: steps.bssl-ios-cache.outputs.cache-hit != 'true'
         run: ./ios/build-ios.sh boringssl
 
-      # Not gated on the cache miss (see the linux-build job). build-ios.sh
-      # runs the same check after a fresh build; this re-checks a cache hit.
+      # Not gated on the cache miss (see .github/actions/boringssl-gcc-release).
+      # build-ios.sh runs the same check after a fresh build; this re-checks a
+      # cache hit.
       - name: Verify BoringSSL (iOS) is an optimized build
         run: bash scripts/ci_check_bssl_optimized.sh third_party/xquic/third_party/boringssl/build-ios
 
@@ -1142,7 +1201,7 @@ jobs:
         id: xquic-ios-cache
         uses: actions/cache@v6
         with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
+          # See .github/actions/xquic-gcc-release re: xqc_configure.h.
           path: |
             third_party/xquic/build-ios
             third_party/xquic/include/xquic/xqc_configure.h
@@ -1208,6 +1267,7 @@ jobs:
 
       - name: Resolve BoringSSL pin
         id: bssl-pin
+        shell: bash
         run: echo "sha=$(git -C third_party/xquic/third_party/boringssl rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Cache BoringSSL (MSVC)
@@ -1233,7 +1293,8 @@ jobs:
           cmake --build . --target ssl --config Release
           cmake --build . --target crypto --config Release
 
-      # Deliberately not gated on the cache miss (see the linux-build job).
+      # Deliberately not gated on the cache miss (see
+      # .github/actions/boringssl-gcc-release).
       - name: Verify BoringSSL is an optimized build
         shell: bash
         run: |
@@ -1248,7 +1309,7 @@ jobs:
         id: xquic-cache
         uses: actions/cache@v6
         with:
-          # See "Cache xquic (Release)" comment above re: xqc_configure.h.
+          # See .github/actions/xquic-gcc-release re: xqc_configure.h.
           path: |
             third_party/xquic/build
             third_party/xquic/include/xquic/xqc_configure.h
@@ -1313,6 +1374,31 @@ jobs:
       - name: Smoke-run binary
         run: build/Release/mqvpn.exe --version
 
+      # The management IPC against mgmt_endpoint_host; T21 (ProgramData DACL)
+      # runs only here. python is the runner's Windows Python.
+      - name: Client management IPC integration test
+        shell: bash
+        env:
+          PYTHON: python
+        run: bash scripts/ci_e2e/run_client_mgmt_ipc_test.sh build
+
+      - name: mqvpnctl links no libmqvpn / xquic / libevent
+        shell: pwsh
+        run: |
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          $out = & $dumpbin.FullName /dependents build/Release/mqvpnctl.exe
+          if ($LASTEXITCODE -ne 0) { throw "dumpbin exited $LASTEXITCODE" }
+          # Only the dependency lines (indented, ending in .dll); the header
+          # "Dump of file ...mqvpnctl.exe" would otherwise match 'mqvpn'.
+          $dlls = $out | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
+          $dlls
+          if (-not $dlls) { throw "no dependency lines parsed" }
+          if ($dlls -match 'event|xquic|mqvpn') { throw "unexpected dependency" }
+
+      - name: Smoke-run mqvpnctl
+        run: build/Release/mqvpnctl.exe --help
+
       # The Windows platform's transport wiring on a real runner: the
       # client's first QUIC Initial must leave through the Winsock bind and
       # reach a local listener, and the listener's Version Negotiation reply
@@ -1330,13 +1416,52 @@ jobs:
           python scripts/ci_transport_smoke.py --path "$lo" build/Release/mqvpn.exe
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Adapter names are UTF-8 end to end: a path named with 40 Japanese
+      # characters in a UTF-8 config file (no BOM) reaches the adapter lookup
+      # whole. No adapter has that name, so the lookup fails and the client
+      # exits 1 at session start, before anything that needs Wintun or admin
+      # rights.
+      - name: UTF-8 adapter name (40 Japanese characters) in config and log
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          # "イーサネット" six times, then "イーサネ", from code points so the
+          # encoding of this script does not matter
+          $cp = @(0x30A4, 0x30FC, 0x30B5, 0x30CD, 0x30C3, 0x30C8) * 6 + @(0x30A4, 0x30FC, 0x30B5, 0x30CD)
+          $name = -join ($cp | ForEach-Object { [char]$_ })
+          if ($name.Length -ne 40) { throw "the name has $($name.Length) characters, not 40" }
+          $utf8 = New-Object System.Text.UTF8Encoding $false
+          $cfg = Join-Path $PWD 'utf8-iface.json'
+          $log = Join-Path $PWD 'utf8-iface.log'
+          [IO.File]::WriteAllText($cfg, "{`"server_addr`":`"127.0.0.1:4433`",`"auth_key`":`"ci-utf8-iface`",`"insecure`":true,`"paths`":[`"$name`"]}", $utf8)
+          & build/Release/mqvpn.exe --config $cfg --log-file $log
+          $rc = $LASTEXITCODE
+          Write-Host "exit code: $rc (want 1: the session start fails; a crash is another code)"
+          if (-not (Test-Path $log)) { throw "no log file was written" }
+          $bytes = [IO.File]::ReadAllBytes($log)
+          # logged by win_pin_socket_to_iface only after the name converted to
+          # UTF-16; the closing quote right after it shows the name is whole
+          $want = "ConvertInterfaceAliasToLuid('$name') failed"
+          $wantHex = [BitConverter]::ToString($utf8.GetBytes($want))
+          Write-Host "want in the log, as UTF-8: $wantHex"
+          Write-Host "---- client log (read as UTF-8) ----"
+          Write-Host $utf8.GetString($bytes)
+          if ($rc -ne 1) { throw "mqvpn.exe exited $rc, not 1" }
+          if (-not [BitConverter]::ToString($bytes).Contains($wantHex)) {
+            throw "the log does not contain the lookup line with the whole name"
+          }
+          Write-Host "ok: the whole name reached the adapter lookup and was logged as UTF-8"
+          exit 0
+
       # For on-machine checks the runner cannot do (real certificate stores,
       # a real server). Needs wintun.dll next to it: take it from a release zip.
       - name: Upload mqvpn.exe
         uses: actions/upload-artifact@v7
         with:
           name: mqvpn-windows-x64
-          path: build/Release/mqvpn.exe
+          path: |
+            build/Release/mqvpn.exe
+            build/Release/mqvpnctl.exe
           retention-days: 7
 
   android:
@@ -1553,16 +1678,39 @@ jobs:
       - name: Run check_config_docs.sh
         run: bash scripts/lint/check_config_docs.sh
 
+  lint-line-refs:
+    name: Lint - comments cite code by name
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run check_line_refs.sh
+        run: bash scripts/lint/check_line_refs.sh
+
   hybrid-e2e:
-    # H2 hybrid TCP-lane end-to-end suite (7 scenarios, incl. iperf3
-    # throughput ratios + a netem multipath-aggregation test). Runs in a
+    # Hybrid TCP-lane end-to-end suites (H1, H2, backpressure, own-address
+    # ACL; H2 incl. iperf3 throughput ratios + a netem multipath-aggregation
+    # test). Runs in a
     # dedicated NON-sanitized job on purpose: the throughput assertions are
     # unreliable under ASan on shared runners (same reason the control-API
-    # e2e skips its data-plane phases in the sanitizer job). Reuses the same
-    # clang-Debug BoringSSL/xquic cache artifacts as the sanitizer job.
+    # e2e skips its data-plane phases in the sanitizer-e2e-control job). Reuses
+    # the same clang-Debug BoringSSL/xquic cache artifacts as the sanitizer jobs.
+    # Split in two shards of similar length that run in parallel; the H2
+    # script's HYBRID_H2_PHASES selects each shard's half of the suite.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [singlepath, multipath]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
+      # Test steps select their shard by name; a shard no step names would
+      # pass without running a test.
+      - name: Guard - shard has test steps
+        if: matrix.shard != 'singlepath' && matrix.shard != 'multipath'
+        run: |
+          echo "shard '${{ matrix.shard }}' has no test steps" >&2
+          exit 1
+
       - uses: actions/checkout@v7
         with:
           submodules: recursive
@@ -1576,50 +1724,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd curl python3
 
-      - name: Compute xquic SHA
-        id: xqsha
-        run: echo "sha=$(git submodule status third_party/xquic | awk '{print $1}' | tr -d '+-')" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve BoringSSL pin
-        id: bssl-pin
-        run: echo "sha=$(git -C third_party/xquic/third_party/boringssl rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache BoringSSL (clang fPIC)
-        id: bssl-cache
-        uses: actions/cache@v6
-        with:
-          path: third_party/xquic/third_party/boringssl
-          key: bssl-${{ steps.bssl-pin.outputs.sha }}-linux-clang-fpic-v1
-
-      - name: Build BoringSSL (clang)
-        if: steps.bssl-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic/third_party/boringssl
-          mkdir -p build && cd build
-          # No CMAKE_BUILD_TYPE here on purpose — the clang Debug arms want
-          # BoringSSL unoptimized with its asserts live. Release belongs on the
-          # shipping builds only (see the `build` job).
-          CC=clang CXX=clang++ cmake -DBUILD_SHARED_LIBS=0 -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" ..
-          make -j$(nproc) ssl crypto
-
-      - name: Cache xquic (clang Debug)
-        id: xquic-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            third_party/xquic/build
-            third_party/xquic/include/xquic/xqc_configure.h
-          key: xquic-${{ steps.xqsha.outputs.sha }}-linux-clang-debug-bssl-${{ steps.bssl-pin.outputs.sha }}-v4-${{ hashFiles('scripts/xquic-cmake-flags') }}
-
-      - name: Build xquic (clang)
-        if: steps.xquic-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic
-          mkdir -p build && cd build
-          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
-                $(cat "$GITHUB_WORKSPACE/scripts/xquic-cmake-flags") \
-                -DCMAKE_C_FLAGS="-Wno-unknown-warning-option" ..
-          make -j$(nproc)
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
 
       - name: Build mqvpn (clang, hybrid lane, no sanitizers)
         run: |
@@ -1639,6 +1745,7 @@ jobs:
       # stays the cached Debug build, so these are ratio numbers, not shipping
       # throughput.
       - name: Build mqvpn (clang, Release — throughput phase)
+        if: matrix.shard == 'singlepath'
         run: |
           CC=clang cmake -B build-release -DCMAKE_BUILD_TYPE=Release \
                 -DMQVPN_ENABLE_HYBRID_TCP_LANE=ON \
@@ -1646,16 +1753,28 @@ jobs:
           cmake --build build-release --target mqvpn -j"$(nproc)"
 
       - name: E2E hybrid H1 classifier/counters (netns)
+        if: matrix.shard == 'singlepath'
         run: sudo -E tests/test_e2e_hybrid_h1.sh build/mqvpn
 
-      - name: E2E hybrid H2 TCP-lane suite (netns, functional phases)
-        run: sudo -E tests/test_e2e_hybrid_h2.sh build/mqvpn
+      - name: E2E hybrid H2 TCP-lane suite (netns, functional phases, part 1)
+        if: matrix.shard == 'singlepath'
+        run: HYBRID_H2_PHASES=part1 sudo -E tests/test_e2e_hybrid_h2.sh build/mqvpn
 
-      - name: E2E hybrid receive backpressure (netns)
-        run: sudo -E tests/test_e2e_hybrid_backpressure.sh build/mqvpn
+      - name: E2E hybrid egress ACL, server's own addresses (netns)
+        if: matrix.shard == 'singlepath'
+        run: sudo -E tests/test_e2e_hybrid_own_address.sh build/mqvpn
 
       - name: E2E hybrid H2 throughput gate (netns, Release build)
+        if: matrix.shard == 'singlepath'
         run: HYBRID_H2_PHASES=perf sudo -E tests/test_e2e_hybrid_h2.sh build-release/mqvpn
+
+      - name: E2E hybrid H2 TCP-lane suite (netns, functional phases, part 2)
+        if: matrix.shard == 'multipath'
+        run: HYBRID_H2_PHASES=part2 sudo -E tests/test_e2e_hybrid_h2.sh build/mqvpn
+
+      - name: E2E hybrid receive backpressure (netns)
+        if: matrix.shard == 'multipath'
+        run: sudo -E tests/test_e2e_hybrid_backpressure.sh build/mqvpn
 
   hybrid-egress-off:
     # Pins the LANE=ON / EGRESS=OFF build shape (client TCP lane compiled
@@ -1680,50 +1799,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cmake libevent-dev golang iptables conntrack clang iperf3 jq netcat-openbsd curl python3
 
-      - name: Compute xquic SHA
-        id: xqsha
-        run: echo "sha=$(git submodule status third_party/xquic | awk '{print $1}' | tr -d '+-')" >> "$GITHUB_OUTPUT"
-
-      - name: Resolve BoringSSL pin
-        id: bssl-pin
-        run: echo "sha=$(git -C third_party/xquic/third_party/boringssl rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache BoringSSL (clang fPIC)
-        id: bssl-cache
-        uses: actions/cache@v6
-        with:
-          path: third_party/xquic/third_party/boringssl
-          key: bssl-${{ steps.bssl-pin.outputs.sha }}-linux-clang-fpic-v1
-
-      - name: Build BoringSSL (clang)
-        if: steps.bssl-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic/third_party/boringssl
-          mkdir -p build && cd build
-          # No CMAKE_BUILD_TYPE here on purpose — the clang Debug arms want
-          # BoringSSL unoptimized with its asserts live. Release belongs on the
-          # shipping builds only (see the `build` job).
-          CC=clang CXX=clang++ cmake -DBUILD_SHARED_LIBS=0 -DCMAKE_C_FLAGS="-fPIC" -DCMAKE_CXX_FLAGS="-fPIC" ..
-          make -j$(nproc) ssl crypto
-
-      - name: Cache xquic (clang Debug)
-        id: xquic-cache
-        uses: actions/cache@v6
-        with:
-          path: |
-            third_party/xquic/build
-            third_party/xquic/include/xquic/xqc_configure.h
-          key: xquic-${{ steps.xqsha.outputs.sha }}-linux-clang-debug-bssl-${{ steps.bssl-pin.outputs.sha }}-v4-${{ hashFiles('scripts/xquic-cmake-flags') }}
-
-      - name: Build xquic (clang)
-        if: steps.xquic-cache.outputs.cache-hit != 'true'
-        run: |
-          cd third_party/xquic
-          mkdir -p build && cd build
-          CC=clang cmake -DCMAKE_BUILD_TYPE=Debug \
-                $(cat "$GITHUB_WORKSPACE/scripts/xquic-cmake-flags") \
-                -DCMAKE_C_FLAGS="-Wno-unknown-warning-option" ..
-          make -j$(nproc)
+      - name: BoringSSL and xquic (clang Debug)
+        uses: ./.github/actions/boringssl-xquic-clang-debug
 
       - name: Configure-check — plain LANE=OFF stays compatible
         run: |

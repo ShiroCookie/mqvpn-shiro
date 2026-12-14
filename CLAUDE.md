@@ -30,7 +30,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   git merge upstream/main        # Konflikte meist in Session.kt, StatsScreen.kt, reactor.c, mqvpn_conn_settings.c
   git submodule update --init --recursive
   ```
-- Stand: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
+- Stand: Upstream **v0.22.0** (`4ef2775e`) gemergt (07.12.2026, Branch `merge-0.22`). Darin: xquic `b1fbf64`, Reorder schiebt das Fenster statt weit vorauseilende Pakete zu verwerfen (#547), Server verwirft doppelte Redundant-Kopien (`RedundantDedup`, #574), Hybrid verweigert Egress zu den eigenen Server-Adressen (#550), keine verbotenen ICMP-Fehler (#549), Kill-Switch-Fixes, Management-API/`mqvpnctl`/Client als Dienst (#581/#584/#585, später für die Linux-GUI). Neuer Test `test_cli_cfg` + Lint `check_config_docs.sh`: eigene Config-Keys in die Feldtabellen des Tests und in `website/{,ja/}guide/configuration.md` eintragen. `platform_linux.c` hat jetzt `platform_ctx_t *ctx` (Lab-Hooks auf `ctx->`).
+- Upstream **v0.23.0-beta1** (`dae14670`) gemergt (09.12.2026, Branch `merge-0.23` auf `merge-0.22`): `bytes_rx` zählt jetzt am Socket für jeden Weg (#593, deshalb kein `c->bytes_rx += len` mehr vor `wg_gateway_takes`), Sende-Fehler je Pfad gedrosselt geloggt (#594), `Negotiated` (Reorder/TCP boost wirklich aktiv, #595) → in der App auf der Stats-Seite, Fehlergründe über Mgmt (#596). Konflikt nur `mqvpn_client.c`.
+- Upstream **v0.24.0** gemergt (14.12.2026, Branch `merge-0.24` auf `merge-0.23`, ohne Konflikte): xquic `94eca5a` – wlb behält die Flow-Zuordnung, wenn eine Leitung zurückkommt (#616; vorher landeten alle Flows auf der zurückkehrenden, evtl. schmalen Leitung). Labor `lab/path_return_test.sh` (A 150 + B 30, B schläft per IdleSleep, Download mit 4 Strömen weckt B): alt und neu gleich (~150 Mbit/s), der Fehler tritt bei uns nicht auf – IdleSleep/PathHealth legen beim Zurückkommen einen neuen Pfad an. Upstream heißt jetzt `mqvpn/mqvpn` (Remote umgestellt), xquic `mqvpn/xquic`. Rest: Windows, Doku, CI.
+- Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
   Docker (unwichtig; `test_server_info` scheitert nur in der Sandbox). Upstream-PR #383 (Pfad-IDs aus →
   Reconnect) von Hand übernommen und an den neuen Code angepasst (Watchdog auch für PENDING-Slots);
@@ -148,6 +151,8 @@ auf .1 bzw. ::1); Unit-Test `tests/test_nat_gw.c` (Prüfsummen inkl. Pseudo-Head
 `2001:db8:66:66::(2+i)/128` (global aussehend, damit Android IPv6 nutzt; Doku-Präfix wie im Projekt-Beispiel `Subnet6`),
 NAT auf die Tunnel-IPv6 des Handys; Konfig wieder mit v6-DNS. WireGuard-Labor (IPv4) danach unverändert 121/119 Mbit/s.
 
+Offen (exp22, Labor `MQVPN_PATH_PEER_cb=<tote Adresse>`): in den ~6 s bis zum Rückfall bricht der Durchsatz der ganzen Verbindung ein (19–32 statt ~66 Mbit/s), schon vor 0.22 – Pfad im Wartezustand sollte keine Last bekommen.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -165,8 +170,9 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 ```
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn exp“), installiert sich neben der
-  F-Droid-App. Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp24`).
+  F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Bei jeder ausgelieferten APK `versionNameSuffix` in
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp27`).
+- **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch wählen); Tag `expNN` kommt aus `versionNameSuffix` und wird beim Release angelegt → baut exp-APK + gekürzten Server (`mqvpn-server-linux-x86_64`, ubuntu-24.04/glibc 2.39) und legt ein normales Release an (Tag = volle versionName ohne „v“, z. B. `0.24.0-exp27`, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + Fine-grained-Token (Contents: read) für das private Repo. Debug-`versionCode` = Upstream-Code × 100 + exp-Nummer (`androidComponents` in app/build.gradle.kts, z. B. 5227). APK wird mit dem Debug-Key aus Secret `DEBUG_KEYSTORE_B64` signiert (base64 von `~/.android/debug.keystore` der Sandbox, SHA-256 F9:55:EC:…:8D:6D), damit sie sich über die bisherigen exp-APKs installiert; das Secret setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

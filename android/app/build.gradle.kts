@@ -26,8 +26,8 @@ android {
         applicationId = "org.mqvpn.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 48
-        versionName = "0.21.0"
+        versionCode = 52
+        versionName = "0.24.0"
         // arm64-v8a only: must match sdk-native's abiFilters. Adding ABIs here
         // without updating sdk-native produces APKs that crash with
         // UnsatisfiedLinkError on those ABIs (no .so packaged).
@@ -62,7 +62,7 @@ android {
         // (own id, own settings, own VPN profile).
         debug {
             applicationIdSuffix = ".exp"
-            versionNameSuffix = "-exp24"
+            versionNameSuffix = "-exp27"
         }
         release {
             isMinifyEnabled = false
@@ -78,6 +78,18 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+// Private fork: exp builds get versionCode = upstream code * 100 + exp number
+// (52 + exp27 -> 5227), so every exp build is a real update for Android and
+// Obtainium, and a new upstream base always sorts above the old exp builds.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val exp = android.buildTypes.getByName("debug").versionNameSuffix
+            ?.removePrefix("-exp")?.toIntOrNull() ?: 0
+        val base = android.defaultConfig.versionCode ?: 0
+        variant.outputs.forEach { it.versionCode.set(base * 100 + exp) }
     }
 }
 
@@ -108,6 +120,6 @@ dependencies {
 
     // Test
     testImplementation("junit:junit:4.13.2")
-    testImplementation("io.mockk:mockk:1.14.12")
+    testImplementation("io.mockk:mockk:1.14.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
