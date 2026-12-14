@@ -81,6 +81,18 @@ android {
     }
 }
 
+// Private fork: exp builds get versionCode = upstream code * 100 + exp number
+// (52 + exp27 -> 5227), so every exp build is a real update for Android and
+// Obtainium, and a new upstream base always sorts above the old exp builds.
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        val exp = android.buildTypes.getByName("debug").versionNameSuffix
+            ?.removePrefix("-exp")?.toIntOrNull() ?: 0
+        val base = android.defaultConfig.versionCode ?: 0
+        variant.outputs.forEach { it.versionCode.set(base * 100 + exp) }
+    }
+}
+
 dependencies {
     implementation(project(":sdk-core"))
     implementation(project(":sdk-network"))
