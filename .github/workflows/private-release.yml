@@ -20,6 +20,12 @@ name: Private release
 
 on:
   workflow_dispatch:
+    inputs:
+      build:
+        description: 'What to build (linux = server/client binary + desktop GUI, android = APK)'
+        type: choice
+        options: [all, linux, android]
+        default: all
 
 permissions:
   contents: read
@@ -44,6 +50,7 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   server:
+    if: inputs.build != 'android'
     runs-on: ubuntu-24.04 # glibc 2.39, runs on Debian 13 (CT 112)
     timeout-minutes: 60
     steps:
@@ -72,6 +79,7 @@ jobs:
 
   desktop:
     needs: server
+    if: inputs.build != 'android'
     runs-on: ubuntu-24.04 # glibc 2.39, like the server binary
     timeout-minutes: 60
     steps:
@@ -114,6 +122,7 @@ jobs:
 
   android:
     needs: version
+    if: inputs.build != 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -179,6 +188,8 @@ jobs:
 
   release:
     needs: [version, server, desktop, android]
+    # runs when the chosen jobs succeeded; skipped ones (build = linux/android) are fine
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     env:
       TAG: ${{ needs.version.outputs.tag }}
@@ -197,6 +208,10 @@ jobs:
           cd out
           sha256sum * > SHA256SUMS
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # partial build (linux or android only): keep the sums of the files not rebuilt
+            if gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS -O ../old.sums 2>/dev/null; then
+              awk 'NR==FNR { new[$2]; next } !($2 in new)' SHA256SUMS ../old.sums >> SHA256SUMS
+            fi
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber ./*
             exit 0
           fi
