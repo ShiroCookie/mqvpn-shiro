@@ -325,7 +325,11 @@ impl AppState {
             Ok(()) => format!(
                 "Gespeichert: {} – starten mit: sudo {} --config {}",
                 file.display(),
-                self.settings.mqvpn_path,
+                if self.settings.mqvpn_path.trim().is_empty() {
+                    if crate::embedded::available() { crate::embedded::PATH.to_string() } else { config::default_mqvpn_path() }
+                } else {
+                    self.settings.mqvpn_path.clone()
+                },
                 file.display()
             ),
             Err(e) => format!("{}: {e}", file.display()),

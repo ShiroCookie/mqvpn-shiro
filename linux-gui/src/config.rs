@@ -59,7 +59,8 @@ impl Default for Settings {
             selected: Vec::new(),
             auto_new: true,
             excluded: Vec::new(),
-            mqvpn_path: default_mqvpn_path(),
+            // empty = the client built into mqvpn-gui, if there is one
+            mqvpn_path: if crate::embedded::available() { String::new() } else { default_mqvpn_path() },
             tun_name: "mqvpn0".into(),
             split_routes: String::new(),
             bypass: String::new(),
