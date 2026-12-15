@@ -24,6 +24,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 
 - `origin` = `ShiroCookie/mqvpn-shiro` (öffentlich, Historie anonymisiert am 14.12.2026), `upstream` = `mqvpn/mqvpn`.
   Das alte private Repo `mqvpn-private` bleibt nur als Backup (ungefilterte Historie) – dort nicht weiterarbeiten.
+  **Historie nie komplett umschreiben** (`git filter-repo` über alles entfernt die Signaturen der Upstream-Commits →
+  neue Hashes → keine gemeinsame Basis mit upstream mehr; so passiert am 14.12., am 15.12. repariert). Wenn nötig nur
+  eigene Commits: `git filter-branch … -- upstream/main..main`.
 - **Öffentlich:** keine persönlichen Angaben ins Repo (Gerätemodelle, Hardware, Anschluss, Domains, Schlüssel, echte IPs).
   `README.md` ist die Fork-README, das Original liegt in `README.upstream.md`; `.gitattributes` hat `README.md merge=ours`,
   dafür einmal `git config merge.ours.driver true` setzen (sonst Konflikt bei Upstream-Änderungen an der README;
