@@ -57,6 +57,10 @@ impl SupervisorClient {
         self.send(&Cmd::Apply { settings: s.clone() })
     }
 
+    pub fn update(&mut self, a: &crate::update::Available) -> Result<(), String> {
+        self.send(&Cmd::Update { update: a.clone() })
+    }
+
     pub fn stop(&mut self) -> Result<(), String> {
         self.send(&Cmd::Stop)
     }

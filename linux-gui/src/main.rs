@@ -2,6 +2,7 @@ mod bypass;
 mod client;
 mod config;
 mod embedded;
+mod update;
 mod gui;
 mod history;
 mod ifaces;
@@ -51,6 +52,39 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("supervise") => std::process::exit(supervisor::run()),
+        Some("--verify-update") => {
+            let (Some(p), Some(sg)) = (args.get(2), args.get(3)) else {
+                eprintln!("Aufruf: mqvpn-gui --verify-update PAKET.tar.gz PAKET.tar.gz.sig");
+                std::process::exit(2);
+            };
+            match update::verify_files(p, sg) {
+                Ok(()) => println!("Signatur gültig"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some("--check-update") => {
+            if !update::enabled() {
+                println!("Auto-Update aus (eigener Build oder Release ohne Signatur-Schlüssel)");
+                return;
+            }
+            match update::check() {
+                Ok(Some(a)) => println!("Update verfügbar: {} ({})", a.tag, a.url),
+                Ok(None) => println!("aktuell: {}", update::RELEASE),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some("--release-tag") => {
+            println!("{}", update::RELEASE);
+            return;
+        }
         Some("--print-config") => {
             let s = config::load();
             let list = ifaces::list();
@@ -61,13 +95,17 @@ fn main() {
             println!(
                 "mqvpn-gui                  GUI starten\n\
                  mqvpn-gui --tray           nur im Tray starten (Fenster per Klick aufs Icon)\n\
-                 mqvpn-gui --print-config   Client-Konfig der gespeicherten Einstellungen ausgeben"
+                 mqvpn-gui --connect        beim Start gleich verbinden\n\
+                 mqvpn-gui --print-config   Client-Konfig der gespeicherten Einstellungen ausgeben\n\
+                 mqvpn-gui --release-tag    Release dieses Builds ausgeben (leer = eigener Build)"
             );
             return;
         }
         _ => {}
     }
     let start_hidden = args.iter().any(|a| a == "--tray");
+    // after an update: reconnect when the old instance was connected
+    let auto_connect = args.iter().any(|a| a == "--connect");
 
     gpui_kit::application()
         .with_assets(AppAssets)
@@ -115,6 +153,10 @@ fn main() {
         })
         .detach();
 
+        if auto_connect && app.read(cx).settings.problems().is_empty() {
+            app.update(cx, |s, cx| s.connect(cx));
+        }
+
         if !(start_hidden && has_tray) {
             show_window(&app, cx);
         } else {
@@ -128,7 +170,7 @@ fn main() {
 // Lucide icons the window uses (line kinds, status, tabs).
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
-    [Wifi, Cable, Usb, Smartphone, Network, ShieldCheck, Shield, ShieldAlert, ShieldEllipsis, Power, ChartColumn, Server, Route, Rocket, Gauge, Monitor]
+    [Wifi, Cable, Usb, Smartphone, Network, ShieldCheck, Shield, ShieldAlert, ShieldEllipsis, Power, ChartColumn, Server, Route, Rocket, Gauge, Monitor, Download, Link]
 );
 
 struct AppAssets;

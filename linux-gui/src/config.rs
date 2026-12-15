@@ -21,7 +21,8 @@ pub struct Settings {
     pub insecure: bool,
     /// Comma-separated DNS servers.
     pub dns: String,
-    /// "wlb" or "minrtt".
+    /// "wlb", "minrtt" or "failover" (Reserve: Leitungen in `backup` springen nur ein,
+    /// wenn keine Hauptleitung mehr geht).
     pub scheduler: String,
     pub tcp_boost: bool,
     pub reorder: bool,
@@ -41,6 +42,10 @@ pub struct Settings {
     pub bypass: String,
     /// "system", "light" or "dark".
     pub theme: String,
+    /// Kill-Switch: kein Verkehr am Tunnel vorbei ([Interface] KillSwitch).
+    pub kill_switch: bool,
+    /// Reserve-Leitungen (Interface-Namen) für Scheduler "failover" → `BackupPath`.
+    pub backup: Vec<String>,
 }
 
 impl Default for Settings {
@@ -65,6 +70,8 @@ impl Default for Settings {
             split_routes: String::new(),
             bypass: String::new(),
             theme: "system".into(),
+            kill_switch: false,
+            backup: Vec::new(),
         }
     }
 }
@@ -100,6 +107,30 @@ impl Settings {
         }
     }
 
+    pub fn is_backup(&self, name: &str) -> bool {
+        self.backup.iter().any(|b| b == name)
+    }
+
+    pub fn set_backup(&mut self, name: &str, on: bool) {
+        self.backup.retain(|b| b != name);
+        if on {
+            self.backup.push(name.to_string());
+        }
+    }
+
+    /// Settings from an `mqvpn://` link: server, key and pin; drops the TLS name
+    /// and "insecure", which a pinned link does not need. Returns the server.
+    pub fn apply_link(&mut self, link: &str) -> Result<String, String> {
+        let l = parse_link(link)?;
+        let host = if l.host.contains(':') { format!("[{}]", l.host) } else { l.host };
+        self.server = format!("{host}:{}", l.port);
+        self.key = l.key;
+        self.pin = l.pin;
+        self.server_name.clear();
+        self.insecure = false;
+        Ok(self.server.clone())
+    }
+
     pub fn problems(&self) -> Vec<String> {
         let mut p = Vec::new();
         if self.server.trim().is_empty() {
@@ -112,6 +143,12 @@ impl Settings {
         }
         if self.insecure && !self.pin.trim().is_empty() {
             p.push("Pin und \u{201E}Zertifikat nicht prüfen\u{201C} schließen sich aus".into());
+        }
+        if self.kill_switch && !self.split_routes.trim().is_empty() {
+            p.push("Kill-Switch und Split-Tunnel schließen sich aus: der Kill-Switch sperrt alles außerhalb des Tunnels".into());
+        }
+        if self.kill_switch && !self.bypass.trim().is_empty() {
+            p.push("Kill-Switch und Ausnahmen schließen sich aus: der Kill-Switch sperrt auch die Ausnahmen".into());
         }
         match routes::parse_list(&self.split_routes) {
             Err(e) => p.push(format!("Netze: {e}")),
@@ -190,19 +227,104 @@ impl Settings {
             }
             s += "ManageRoutes = false\n";
         }
+        if self.kill_switch {
+            s += "KillSwitch = true\n";
+        }
         let dns = self.effective_dns();
         if !dns.is_empty() {
             s += &format!("DNS = {}\n", clean(&dns.join(", ")));
         }
         s += &format!("\n[Multipath]\nScheduler = {}\n", clean(&self.scheduler));
-        for p in paths {
-            s += &format!("Path = {}\n", clean(p));
+        let failover = self.scheduler == "failover";
+        if failover {
+            // Downloads folgen nur mit Server-Anfrage (Server: AllowClientScheduler = true).
+            s += "RequestServerScheduler = true\n";
+        }
+        // Sind alle Leitungen Reserve, trägt die erste trotzdem den Verkehr.
+        let all_backup = paths.iter().all(|p| self.is_backup(p));
+        for (i, p) in paths.iter().enumerate() {
+            let backup = failover && self.is_backup(p) && !(all_backup && i == 0);
+            let key = if backup { "BackupPath" } else { "Path" };
+            s += &format!("{key} = {}\n", clean(p));
         }
         s += &format!("PathHealth = {}\n", self.path_health);
         s += &format!("\n[Hybrid]\nEnabled = {}\n", self.tcp_boost);
         s += &format!("\n[Reorder]\nEnabled = {}\n", self.reorder);
         s
     }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    pub host: String,
+    pub port: u16,
+    pub key: String,
+    pub pin: String,
+}
+
+/// `mqvpn://HOST[:PORT]?key=...&pin=...` – the same rules as `mqvpn_link_parse`
+/// in libmqvpn: key required, pin optional, only these two parameters,
+/// values percent-decoded once, outside escapes only A-Z a-z 0-9 - . _ ~.
+/// An IPv6 host is in brackets; the port defaults to 443.
+pub fn parse_link(link: &str) -> Result<Link, String> {
+    const BAD: &str = "kein gültiger mqvpn://-Link";
+    let rest = link.trim().strip_prefix("mqvpn://").ok_or("Link muss mit mqvpn:// beginnen")?;
+    let (authority, query) = rest.split_once('?').ok_or("Link ohne ?key=…")?;
+    let authority = authority.trim_end_matches('/');
+    let (host, port) = if let Some(r) = authority.strip_prefix('[') {
+        let (h, after) = r.split_once(']').ok_or(BAD)?;
+        let port = match after {
+            "" => 443,
+            p => p.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).ok_or(BAD)?,
+        };
+        if h.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(BAD.into());
+        }
+        (h.to_string(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), p.parse::<u16>().map_err(|_| BAD)?),
+            None => (authority.to_string(), 443),
+        }
+    };
+    if host.is_empty() || port == 0 || host.chars().any(|c| !(c.is_ascii_alphanumeric() || "-._:".contains(c))) {
+        return Err(BAD.into());
+    }
+    let decode = |v: &str| -> Result<String, String> {
+        let b = v.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'%' => {
+                    let h = v.get(i + 1..i + 3).ok_or(BAD)?;
+                    out.push(u8::from_str_radix(h, 16).map_err(|_| BAD)?);
+                    i += 3;
+                }
+                c if c.is_ascii_alphanumeric() || b"-._~".contains(&c) => {
+                    out.push(c);
+                    i += 1;
+                }
+                _ => return Err(BAD.into()),
+            }
+        }
+        String::from_utf8(out).map_err(|_| BAD.into())
+    };
+    let (mut key, mut pin) = (None, None);
+    for part in query.split('&') {
+        let (n, v) = part.split_once('=').ok_or(BAD)?;
+        let slot = match n {
+            "key" => &mut key,
+            "pin" => &mut pin,
+            _ => return Err(format!("unbekannter Parameter im Link: {n}")),
+        };
+        if slot.is_some() {
+            return Err(BAD.into());
+        }
+        *slot = Some(decode(v)?);
+    }
+    let key = key.filter(|k| !k.is_empty()).ok_or("Link ohne Schlüssel (key=…)")?;
+    Ok(Link { host, port, key, pin: pin.unwrap_or_default() })
 }
 
 pub fn config_dir() -> PathBuf {
@@ -321,5 +443,49 @@ mod tests {
         x.insecure = true;
         x.pin = "p".into();
         assert_eq!(x.problems().len(), 2);
+    }
+
+    #[test]
+    fn link_parse() {
+        let l = parse_link("mqvpn://203.0.113.5:8443?key=abc%3D&pin=xyz").unwrap();
+        assert_eq!(l, Link { host: "203.0.113.5".into(), port: 8443, key: "abc=".into(), pin: "xyz".into() });
+        let l = parse_link(" mqvpn://vpn.example.de?key=k ").unwrap();
+        assert_eq!((l.host.as_str(), l.port, l.pin.as_str()), ("vpn.example.de", 443, ""));
+        let l = parse_link("mqvpn://[2001:db8::1]:8443?pin=p&key=k").unwrap();
+        assert_eq!((l.host.as_str(), l.port), ("2001:db8::1", 8443));
+        for bad in [
+            "https://x?key=k",
+            "mqvpn://x:8443",
+            "mqvpn://x?pin=p",
+            "mqvpn://x?key=k&KEY=k",
+            "mqvpn://x?key=k&key=k",
+            "mqvpn://x?key=a+b",
+            "mqvpn://x:99999?key=k",
+            "mqvpn://[nohost]?key=k",
+            "mqvpn://x?key=%zz",
+        ] {
+            assert!(parse_link(bad).is_err(), "{bad}");
+        }
+        let mut st = s();
+        st.server_name = "x".into();
+        st.insecure = true;
+        assert_eq!(st.apply_link("mqvpn://[2001:db8::1]?key=k&pin=p").unwrap(), "[2001:db8::1]:443");
+        assert!(st.server_name.is_empty() && !st.insecure && st.pin == "p" && st.key == "k");
+    }
+
+    #[test]
+    fn kill_switch_and_backup_ini() {
+        let mut st = s();
+        st.kill_switch = true;
+        st.scheduler = "failover".into();
+        st.set_backup("usb0", true);
+        let ini = st.to_ini(&["wlp2s0".into(), "usb0".into()]);
+        assert!(ini.contains("KillSwitch = true\n"));
+        assert!(ini.contains("Scheduler = failover\nRequestServerScheduler = true\nPath = wlp2s0\nBackupPath = usb0\n"));
+        st.scheduler = "wlb".into();
+        let ini = st.to_ini(&["wlp2s0".into(), "usb0".into()]);
+        assert!(ini.contains("Path = usb0\n") && !ini.contains("BackupPath") && !ini.contains("RequestServerScheduler"));
+        st.split_routes = "10.0.0.0/8".into();
+        assert!(st.problems().iter().any(|p| p.contains("Kill-Switch")));
     }
 }

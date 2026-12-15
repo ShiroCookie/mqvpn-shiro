@@ -31,6 +31,8 @@ const SETTLE: Duration = Duration::from_secs(3);
 pub enum Cmd {
     Apply { settings: Settings },
     Stop,
+    /// Download, verify and install a signed release (see update.rs).
+    Update { update: crate::update::Available },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -38,6 +40,8 @@ pub enum Cmd {
 pub enum Event {
     Status { state: State, paths: Vec<String>, msg: String },
     Log { line: String },
+    /// Result of Cmd::Update: the installed tag, or why it failed.
+    Updated { ok: bool, tag: String, msg: String },
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -139,6 +143,7 @@ pub fn state_from_log(line: &str) -> Option<State> {
 
 enum Msg {
     Cmd(Cmd),
+    UpdateDone(String, Result<String, String>),
     Log(u64, String),
     InputClosed,
 }
@@ -429,6 +434,28 @@ impl Sup {
                     }
                 }
                 self.log(line);
+            }
+            Msg::Cmd(Cmd::Update { update }) => {
+                // In the background: the VPN keeps running while it downloads.
+                self.log(format!("[mqvpn-gui] Update auf {} wird geladen und geprüft …", update.tag));
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let r = crate::update::install(&update);
+                    let _ = tx.send(Msg::UpdateDone(update.tag.clone(), r));
+                });
+            }
+            Msg::UpdateDone(tag, r) => {
+                let ev = match r {
+                    Ok(t) => {
+                        self.log(format!("[mqvpn-gui] Update auf {t} installiert"));
+                        Event::Updated { ok: true, tag: t, msg: String::new() }
+                    }
+                    Err(e) => {
+                        self.log(format!("[mqvpn-gui] Update fehlgeschlagen: {e}"));
+                        Event::Updated { ok: false, tag, msg: e }
+                    }
+                };
+                self.send(&ev);
             }
             Msg::InputClosed => return false,
         }

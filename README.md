@@ -20,6 +20,7 @@ Everything here is experimental, comes without support, and may change or break 
 | Battery | Mobile data path sleeps while the screen is off and the link is idle |
 | Hotspot devices | WireGuard gateway, SOCKS5 + HTTP proxy (incl. UDP) with TCP boost, IPv6 for hotspot devices |
 | Android app | Apps that bypass the VPN, IPv6 transport per path, session history and statistics, shows the build (e.g. `0.24.0-exp27`) |
+| Linux desktop app | Kill switch, backup lines (failover), import of `mqvpn://` links, client built in, signed auto-update from this repo's releases |
 | Tooling | Latency lab with network namespaces (`lab/`), home-server scripts (`homelab/`), Linux GUI (`linux-gui/`), tablet proxy app (`android/tabproxy/`) |
 
 Details: [ANDROID-EXPERIMENTAL.md](ANDROID-EXPERIMENTAL.md), [lab/README.md](lab/README.md),

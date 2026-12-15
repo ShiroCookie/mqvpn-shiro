@@ -72,6 +72,19 @@ pub struct AppState {
     pub rate_hist: VecDeque<(u64, u64)>,
     last_checkpoint: Instant,
     _ticker: Task<()>,
+    /// Newer signed release found on GitHub.
+    pub update: Option<crate::update::Available>,
+    pub update_state: UpdateState,
+    update_rx: Option<std::sync::mpsc::Receiver<Result<Option<crate::update::Available>, String>>>,
+    next_update_check: Instant,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum UpdateState {
+    Idle,
+    Installing,
+    Installed(String),
+    Failed(String),
 }
 
 impl AppState {
@@ -100,6 +113,10 @@ impl AppState {
             rate_hist: VecDeque::new(),
             last_checkpoint: Instant::now(),
             _ticker: ticker,
+            update: None,
+            update_state: UpdateState::Idle,
+            update_rx: None,
+            next_update_check: Instant::now() + Duration::from_secs(10),
         };
         // a session the last run could not close (crash, power off)
         if let Some(o) = history::take_ongoing() {
@@ -157,6 +174,9 @@ impl AppState {
                         }
                         self.log.push_back(line);
                     }
+                    Event::Updated { ok, tag, msg } => {
+                        self.update_state = if ok { UpdateState::Installed(tag) } else { UpdateState::Failed(msg) };
+                    }
                 }
             }
             if let Some(st) = sup.exited() {
@@ -170,6 +190,7 @@ impl AppState {
                 };
             }
         }
+        self.poll_update();
         self.record();
         self.update_tray();
         cx.notify();
@@ -334,6 +355,59 @@ impl AppState {
             ),
             Err(e) => format!("{}: {e}", file.display()),
         });
+        cx.notify();
+    }
+
+    /// Asks GitHub for a newer signed release: 10 s after start, then every 6 h.
+    fn poll_update(&mut self) {
+        if !crate::update::enabled() {
+            return;
+        }
+        if let Some(rx) = &self.update_rx {
+            match rx.try_recv() {
+                Ok(Ok(found)) => {
+                    self.update = found;
+                    self.update_rx = None;
+                }
+                Ok(Err(e)) => {
+                    eprintln!("mqvpn-gui: Update-Prüfung: {e}");
+                    self.update_rx = None;
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(_) => self.update_rx = None,
+            }
+            return;
+        }
+        if Instant::now() < self.next_update_check || self.update_state != UpdateState::Idle {
+            return;
+        }
+        self.next_update_check = Instant::now() + Duration::from_secs(6 * 3600);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::update::check());
+        });
+        self.update_rx = Some(rx);
+    }
+
+    /// Lets the root supervisor download, verify and install the update.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let Some(a) = self.update.clone() else { return };
+        if self.sup.is_none() {
+            match SupervisorClient::spawn() {
+                Ok(s) => self.sup = Some(s),
+                Err(e) => {
+                    self.update_state = UpdateState::Failed(e);
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        if let Some(sup) = self.sup.as_mut() {
+            self.update_state = match sup.update(&a) {
+                Ok(()) => UpdateState::Installing,
+                Err(e) => UpdateState::Failed(format!("Hilfsprozess: {e}")),
+            };
+        }
         cx.notify();
     }
 

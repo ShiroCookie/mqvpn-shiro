@@ -11,9 +11,33 @@ Drei Reiter:
   Anteil am Tunnelverkehr als Balken und ein Schalter zum Ein-/Ausschalten.
   Ohne Server/Schlüssel erscheint stattdessen eine Willkommenskarte.
 - **Statistik**: siehe unten.
-- **Einstellungen**: Server, Verbindung (Aufteilung, TCP boost, Reorder, zickige Leitung parken, DNS),
-  Routing (Split-Tunnel, Ausnahmen), Darstellung, Konfig-Export, Protokoll.
-  Schalter wirken sofort, geänderte Textfelder per *Übernehmen*.
+- **Einstellungen**: Server (mit **Verbindungslink**), Verbindung (Aufteilung, TCP boost, Reorder,
+  zickige Leitung parken, DNS), Routing (Kill-Switch, Split-Tunnel, Ausnahmen), Darstellung,
+  Konfig-Export, Protokoll. Schalter wirken sofort, geänderte Textfelder per *Übernehmen*.
+- **Verbindungslink**: `mqvpn://host:port?key=…&pin=…` (vom Server mit `sudo mqvpn-server-info`)
+  ins Feld einfügen und *Übernehmen* – oder Feld leer lassen, dann kommt der Link aus der
+  Zwischenablage. Setzt Adresse, Schlüssel und Pin, leert TLS-Name und „Zertifikat nicht prüfen“.
+  Gleiche Regeln wie `mqvpn --connect` (nur `key` und `pin`, Port sonst 443).
+- **Reserve-Modus** (Verkehr aufteilen → „Reserve“, `Scheduler = failover`): je Leitung
+  „Haupt“/„Reserve“ in der Leitungskarte (`Path`/`BackupPath`). Reserve-Leitungen bleiben ruhig
+  (kein Verkehr, kein Keep-alive) und springen ein, wenn keine Hauptleitung mehr geht – gut für
+  Mobilfunk mit knappem Volumen. Für Downloads schickt die GUI `RequestServerScheduler = true`;
+  der Server braucht dafür `AllowClientScheduler = true` (oder selbst `Scheduler = failover`).
+  Labor: beide Leitungen da → 71 Mbit/s nur über die Hauptleitung, Reserve 0 MB; Hauptleitung weg
+  → Reserve trägt (10,5 von 12 Mbit/s).
+- **Kill-Switch** (`[Interface] KillSwitch`): sperrt allen Verkehr außerhalb des Tunnels, auch
+  während des Verbindens/Neuverbindens; das lokale Netz ist dann nicht erreichbar. Schließt sich
+  mit Split-Tunnel und Ausnahmen aus (die GUI verweigert die Kombination). Braucht `iptables`
+  und `ip6tables`.
+- **Auto-Update** (nur Release-Builds mit Signatur-Schlüssel): prüft 10 s nach dem Start und dann
+  alle 6 h das neueste Release von `ShiroCookie/mqvpn-shiro`. Ist es neuer und hat ein signiertes
+  Desktop-Paket, erscheint oben „Update verfügbar“ mit *Jetzt aktualisieren*. Der Root-Helfer lädt
+  Paket und `.sig`, prüft die Ed25519-Signatur gegen den eingebauten Schlüssel, entpackt nach
+  `/var/lib/mqvpn-gui/update` (nur root), prüft die Release-Nummer im Paket (nur neuer) und ruft
+  dessen `install.sh` auf. Danach *Neu starten* (verbindet wieder, wenn vorher verbunden).
+  Von Hand: `mqvpn-gui --check-update`, `mqvpn-gui --verify-update PAKET SIG`,
+  `mqvpn-gui --release-tag`. Eigene Builds (ohne `MQVPN_RELEASE_TAG`/`MQVPN_UPDATE_PUBKEY`) haben
+  kein Auto-Update.
 - **Dynamisch**:
   - neues gewähltes Interface (z. B. Handy per USB-Tethering eingesteckt, Schalter
     „Neue Interfaces automatisch nutzen“) → mqvpn wird nach 3 s stabilem Zustand neu gestartet;

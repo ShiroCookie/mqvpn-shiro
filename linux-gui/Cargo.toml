@@ -10,6 +10,9 @@ gpui-kit = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
+# Auto-Update: HTTPS (rustls, schon im Baum) und Ed25519-Prüfung der Release-Signatur
+ureq = "3"
+ring = "0.17"
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
 
 [profile.release]

@@ -78,10 +78,12 @@ jobs:
           path: mqvpn-linux-x86_64
 
   desktop:
-    needs: server
+    needs: [version, server]
     if: inputs.build != 'android'
     runs-on: ubuntu-24.04 # glibc 2.39, like the server binary
     timeout-minutes: 60
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -98,6 +100,24 @@ jobs:
           name: server
           path: client
 
+      # Auto-update: the GUI accepts only packages signed with this Ed25519 key.
+      # Secret UPDATE_SIGNING_KEY = PEM from `openssl genpkey -algorithm ed25519`.
+      # Without it the package is built unsigned and the GUI has no auto-update.
+      - name: Update signing key
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          echo "MQVPN_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::Secret UPDATE_SIGNING_KEY missing: desktop package unsigned, no auto-update"
+            exit 0
+          fi
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update.pem"
+          pub=$(openssl pkey -in "$RUNNER_TEMP/update.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+          [ ${#pub} -eq 64 ] || { echo "::error::UPDATE_SIGNING_KEY is not an Ed25519 key"; exit 1; }
+          echo "Update public key: $pub"
+          echo "MQVPN_UPDATE_PUBKEY=$pub" >> "$GITHUB_ENV"
+
       # the client goes into mqvpn-gui itself (linux-gui/build.rs); an empty
       # mqvpn path in the GUI then means this built-in client
       - name: Build mqvpn-gui with the client built in
@@ -105,6 +125,7 @@ jobs:
         run: |
           chmod +x ../client/mqvpn-linux-x86_64
           MQVPN_EMBED_BIN="$PWD/../client/mqvpn-linux-x86_64" cargo build --release --locked
+          test "$(target/release/mqvpn-gui --release-tag)" = "$TAG"
 
       - name: Package GUI + client
         run: |
@@ -118,11 +139,21 @@ jobs:
           cp linux-gui/README.md "$d/README.md"
           tar czf mqvpn-shiro-desktop-linux-x86_64.tar.gz "$d"
           tar tzf mqvpn-shiro-desktop-linux-x86_64.tar.gz
+          if [ -f "$RUNNER_TEMP/update.pem" ]; then
+            f=mqvpn-shiro-desktop-linux-x86_64.tar.gz
+            openssl pkeyutl -sign -inkey "$RUNNER_TEMP/update.pem" -rawin -in "$f" -out "$f.sig"
+            openssl pkey -in "$RUNNER_TEMP/update.pem" -pubout -out "$RUNNER_TEMP/update.pub"
+            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update.pub" -rawin -in "$f" -sigfile "$f.sig"
+            rm -f "$RUNNER_TEMP/update.pem"
+          fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: desktop
-          path: mqvpn-shiro-desktop-linux-x86_64.tar.gz
+          path: |
+            mqvpn-shiro-desktop-linux-x86_64.tar.gz
+            mqvpn-shiro-desktop-linux-x86_64.tar.gz.sig
+          if-no-files-found: ignore
 
   android:
     needs: version

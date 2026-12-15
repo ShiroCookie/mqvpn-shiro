@@ -4,7 +4,7 @@
 use crate::config::Settings;
 use crate::history::{self, SessionRec};
 use crate::ifaces::Iface;
-use crate::state::{rate_text, state_title, AppState, Rate};
+use crate::state::{rate_text, state_title, AppState, Rate, UpdateState};
 use crate::supervisor::State;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputState};
@@ -62,6 +62,9 @@ pub struct MainView {
     mqvpn_path: Entity<InputState>,
     split_routes: Entity<InputState>,
     bypass: Entity<InputState>,
+    link: Entity<InputState>,
+    /// Result of the last link import (text, ok).
+    link_msg: Option<(String, bool)>,
     show_log: bool,
     tab: Tab,
 
@@ -77,6 +80,8 @@ pub struct MainView {
     session: Option<SessionRec>,
     history: Vec<SessionRec>,
     rate_hist: Vec<(u64, u64)>,
+    update: Option<crate::update::Available>,
+    update_state: UpdateState,
     _subs: Vec<Subscription>,
 }
 
@@ -120,6 +125,7 @@ impl MainView {
         let dns = input(&s.dns, "1.1.1.1, 8.8.8.8", false, window, cx);
         let mqvpn_path = input(&s.mqvpn_path, &crate::embedded::empty_path_hint(), false, window, cx);
         let bypass = input(&s.bypass, "z. B. WireGuard-Endpoint: wg.example.de, 203.0.113.50", false, window, cx);
+        let link = input("", "mqvpn://… vom Server (sudo mqvpn-server-info) – leer = aus der Zwischenablage", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 
         let subs = vec![
@@ -146,6 +152,8 @@ impl MainView {
             mqvpn_path,
             split_routes,
             bypass,
+            link,
+            link_msg: None,
             show_log: false,
             tab: Tab::Overview,
             settings: s,
@@ -159,6 +167,8 @@ impl MainView {
             session: None,
             history: Vec::new(),
             rate_hist: Vec::new(),
+            update: None,
+            update_state: UpdateState::Idle,
             _subs: subs,
         };
         v.sync(cx);
@@ -178,6 +188,8 @@ impl MainView {
         self.session = a.recorder.current().cloned();
         self.history = a.history.iter().take(7).cloned().collect();
         self.rate_hist = a.rate_hist.iter().copied().collect();
+        self.update = a.update.clone();
+        self.update_state = a.update_state.clone();
     }
 
     /// Text fields + toggles → AppState (saved).
@@ -209,6 +221,83 @@ impl MainView {
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let s = self.settings.clone();
         self.app.update(cx, |a, cx| a.set_settings(s, true, cx));
+    }
+
+    /// `mqvpn://` link from the field (or the clipboard when it is empty) → server, key, pin.
+    fn import_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.collect(cx);
+        let mut text = self.link.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default().trim().to_string();
+        }
+        let mut s = self.settings.clone();
+        match s.apply_link(&text) {
+            Ok(server) => {
+                for (e, v) in [(&self.server, &s.server), (&self.key, &s.key), (&self.pin, &s.pin), (&self.server_name, &s.server_name)] {
+                    let v = v.clone();
+                    e.update(cx, |i, cx| i.set_value(v, window, cx));
+                }
+                self.link.update(cx, |i, cx| i.set_value(String::new(), window, cx));
+                self.settings = s.clone();
+                self.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+                self.link_msg = Some((format!("Übernommen: {server} (Schlüssel und Pin aus dem Link)"), true));
+            }
+            Err(e) if text.is_empty() => self.link_msg = Some((format!("{e} – Link ins Feld einfügen oder kopieren"), false)),
+            Err(e) => self.link_msg = Some((e, false)),
+        }
+        cx.notify();
+    }
+
+    /// After an update: stop cleanly and start the new version (reconnects if it was connected).
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let was_running = self.app.read(cx).running();
+        self.app.update(cx, |a, _| a.shutdown());
+        let mut c = std::process::Command::new("/usr/local/bin/mqvpn-gui");
+        if was_running {
+            c.arg("--connect");
+        }
+        if let Err(e) = c.spawn() {
+            eprintln!("mqvpn-gui: Neustart: {e}");
+        }
+        cx.quit();
+    }
+
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let t = cx.theme();
+        let (text, button): (String, Option<Button>) = match (&self.update_state, &self.update) {
+            (UpdateState::Installing, _) => ("Update wird geladen, geprüft und installiert …".into(), None),
+            (UpdateState::Installed(tag), _) => (
+                format!("Update auf {tag} installiert – neu starten, um es zu nutzen."),
+                Some(Button::new("upd-restart").primary().label("Neu starten").on_click(cx.listener(|v, _, _, cx| v.restart(cx)))),
+            ),
+            (UpdateState::Failed(e), Some(_)) => (
+                format!("Update fehlgeschlagen: {e}"),
+                Some(Button::new("upd-retry").outline().label("Nochmal").on_click(cx.listener(|v, _, _, cx| {
+                    v.app.update(cx, |a, cx| a.install_update(cx));
+                }))),
+            ),
+            (UpdateState::Failed(e), None) => (format!("Update fehlgeschlagen: {e}"), None),
+            (UpdateState::Idle, Some(a)) => (
+                format!("Update verfügbar: {} (installiert: {})", a.tag, crate::update::RELEASE),
+                Some(Button::new("upd-install").primary().label("Jetzt aktualisieren").on_click(cx.listener(|v, _, _, cx| {
+                    v.app.update(cx, |a, cx| a.install_update(cx));
+                }))),
+            ),
+            (UpdateState::Idle, None) => return None,
+        };
+        let failed = matches!(self.update_state, UpdateState::Failed(_));
+        Some(
+            h_flex()
+                .gap_3()
+                .items_center()
+                .px_4()
+                .py_3()
+                .rounded_xl()
+                .bg(if failed { t.warning.opacity(0.12) } else { Hsla::from(rgb(0x6366f1)).opacity(0.1) })
+                .child(Self::icon("icons/download.svg", 16., if failed { t.warning } else { rgb(0x6366f1).into() }))
+                .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(text))
+                .when_some(button, |d, b| d.child(div().flex_none().child(b))),
+        )
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -316,10 +405,11 @@ impl MainView {
             .child(
                 v_flex()
                     .flex_1()
+                    .min_w_0()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title.to_string()))
                     .child(div().text_xs().text_color(cx.theme().muted_foreground).whitespace_normal().child(desc.to_string())),
             )
-            .child(switch)
+            .child(div().flex_none().child(switch))
     }
 
     /// One option of a segmented control (tabs, scheduler, theme).
@@ -588,6 +678,16 @@ impl MainView {
                         })),
                 ),
         );
+        let failover = self.settings.scheduler == "failover";
+        if failover {
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .whitespace_normal()
+                    .child("Reserve-Modus: „Haupt“ trägt den Verkehr, „Reserve“ springt nur ein, wenn keine Hauptleitung mehr geht – gut für Mobilfunk mit knappem Datenvolumen."),
+            );
+        }
         if self.ifaces.is_empty() {
             card = card.child(div().text_sm().text_color(t.muted_foreground).child("Keine Netzwerk-Interfaces gefunden."));
         }
@@ -675,6 +775,20 @@ impl MainView {
                                     .when_some(share, |d, f| d.child(div().h_full().w(relative(f.max(0.02))).rounded_full().bg(kc))),
                             ),
                     )
+                    .when(failover && wanted, |d| {
+                        let rname = name.clone();
+                        let backup = self.settings.is_backup(&name);
+                        d.child(
+                            Button::new(("role", n))
+                                .outline()
+                                .label(if backup { "Reserve" } else { "Haupt" })
+                                .on_click(cx.listener(move |v, _, _, cx| {
+                                    let b = v.settings.is_backup(&rname);
+                                    v.settings.set_backup(&rname, !b);
+                                    v.settings_changed(cx);
+                                })),
+                        )
+                    })
                     .child(Switch::new(("line", n)).checked(wanted).on_click(cx.listener(move |v, on: &bool, _, cx| {
                         v.settings.set_wanted(&name, physical, *on);
                         v.settings_changed(cx);
@@ -873,8 +987,29 @@ impl MainView {
             }))
         };
 
+        let link_row = v_flex()
+            .gap_1p5()
+            .child(
+                h_flex()
+                    .gap_3()
+                    .items_end()
+                    .child(Self::field("Verbindungslink", &self.link, cx))
+                    .child(
+                        div().flex_none().child(
+                            Button::new("link-import")
+                                .outline()
+                                .icon(IconName::Plus)
+                                .label("Übernehmen")
+                                .on_click(cx.listener(|v, _, window, cx| v.import_link(window, cx))),
+                        ),
+                    ),
+            )
+            .when_some(self.link_msg.clone(), |d, (m, ok)| {
+                d.child(div().text_xs().whitespace_normal().text_color(if ok { t.success } else { t.danger }).child(m))
+            });
         let server = Self::card(cx)
             .child(Self::card_title("icons/server.svg", "Server", "Wohin der Tunnel geht", cx))
+            .child(link_row)
             .child(h_flex().gap_3().child(Self::field("Adresse (host:port)", &self.server, cx)).child(Self::field("Schlüssel", &self.key, cx)))
             .child(h_flex().gap_3().child(Self::field("TLS-Name (optional)", &self.server_name, cx)).child(Self::field("Pin (optional)", &self.pin, cx)))
             .child(Self::toggle_row(
@@ -897,13 +1032,20 @@ impl MainView {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child("Verkehr aufteilen"))
-                            .child(div().text_xs().text_color(t.muted_foreground).child("Durchsatz nutzt alle Leitungen, Latenz bevorzugt die schnellste")),
+                            .child(div().text_xs().text_color(t.muted_foreground).whitespace_normal().child(match self.settings.scheduler.as_str() {
+                                "failover" => "Reserve: nur die Hauptleitungen tragen den Verkehr; Reserve-Leitungen (unter „Leitungen“ markieren) springen ein, wenn keine Hauptleitung mehr geht. Für Downloads muss der Server die Anfrage erlauben (AllowClientScheduler).",
+                                "minrtt" => "Niedrige Latenz bevorzugt die schnellste Leitung.",
+                                _ => "Durchsatz nutzt alle Leitungen gleichzeitig.",
+                            })),
                     )
                     .child(
                         Self::seg_bar(cx)
                             .child(sched("wlb", "Durchsatz", "wlb", &self.settings.scheduler))
-                            .child(sched("minrtt", "Niedrige Latenz", "minrtt", &self.settings.scheduler)),
+                            .child(sched("minrtt", "Niedrige Latenz", "minrtt", &self.settings.scheduler))
+                            .child(sched("failover", "Reserve", "failover", &self.settings.scheduler))
+                            .flex_none(),
                     ),
             )
             .child(Self::toggle_row(
@@ -937,6 +1079,15 @@ impl MainView {
 
         let routing = Self::card(cx)
             .child(Self::card_title("icons/network.svg", "Routing", "Was durch den Tunnel geht – und was nicht", cx))
+            .child(Self::toggle_row(
+                "Kill-Switch",
+                "Sperrt allen Verkehr außerhalb des Tunnels – auch beim Verbinden und Neuverbinden. Nichts läuft am VPN vorbei, aber das lokale Netz ist dann auch nicht erreichbar. Nicht zusammen mit Split-Tunnel oder Ausnahmen.",
+                Switch::new("killswitch").checked(self.settings.kill_switch).on_click(cx.listener(|v, on: &bool, _, cx| {
+                    v.settings.kill_switch = *on;
+                    v.settings_changed(cx);
+                })),
+                cx,
+            ))
             .child(
                 v_flex()
                     .gap_1p5()
@@ -965,6 +1116,13 @@ impl MainView {
                     ),
             )
             .child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx))
+            .child(div().text_xs().text_color(t.muted_foreground).whitespace_normal().child(if crate::update::RELEASE.is_empty() {
+                "Version: eigener Build – kein Auto-Update".to_string()
+            } else if crate::update::enabled() {
+                format!("Version {} · Auto-Update: prüft alle 6 h auf signierte Releases", crate::update::RELEASE)
+            } else {
+                format!("Version {} · Auto-Update aus (Release ohne Signatur-Schlüssel)", crate::update::RELEASE)
+            }))
             .child(
                 h_flex().child(
                     Button::new("export")
@@ -1140,6 +1298,7 @@ impl Render for MainView {
                     .py_5()
                     .gap_4()
                     .child(self.render_header(cx))
+                    .when_some(self.render_update(cx), |d, u| d.child(u))
                     .when_some(self.note.clone(), |d, n| {
                         d.child(
                             h_flex()

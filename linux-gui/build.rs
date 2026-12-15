@@ -18,4 +18,11 @@ fn main() {
         _ => fs::write(&out, b"").unwrap(),
     }
     println!("cargo:rustc-env=MQVPN_EMBED_VERSION={version}");
+
+    // Release tag (e.g. 0.24.0-exp29) and the hex Ed25519 key that signs the
+    // desktop package; both set by the release workflow. Empty = no auto-update.
+    for k in ["MQVPN_RELEASE_TAG", "MQVPN_UPDATE_PUBKEY"] {
+        println!("cargo:rerun-if-env-changed={k}");
+        println!("cargo:rustc-env={k}={}", env::var(k).unwrap_or_default().trim());
+    }
 }
