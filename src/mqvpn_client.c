@@ -6251,7 +6251,10 @@ tick_path_id_watchdog(mqvpn_client_t *c)
     LOG_W(c, "no path ID left on this connection (PATHS_BLOCKED unanswered); "
              "reconnecting so new paths can join");
     /* As in tick_handshake_watchdog: the main_logic call below drains the
-     * close and fires cb_h3_conn_close, which arms the reconnect timer. */
+     * close and fires cb_h3_conn_close, which arms the reconnect timer.
+     * Closed to move on, like the handshake watchdog: a failed send ends it
+     * instead of holding the next attempt back for the idle timeout (#636). */
+    c->conn->close_requested = 1;
     xqc_h3_conn_close(c->engine, &c->conn->cid);
 }
 
