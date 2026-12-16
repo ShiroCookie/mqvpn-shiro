@@ -55,7 +55,10 @@ class MyVpnService : MqvpnVpnService() {
         createNotificationChannel()
     }
 
+    private val wifiLogin by lazy { WifiLoginWatcher(this) }
+
     override fun onDestroy() {
+        wifiLogin.stop()
         stopSocks()
         stopLiveStats()
         uiScope.cancel()
@@ -127,6 +130,20 @@ class MyVpnService : MqvpnVpnService() {
             } catch (e: PackageManager.NameNotFoundException) {
                 Log.w(TAG, "excluded app $pkg not installed")
             }
+        }
+        // Wi-Fi login pages: Android's sign-in app goes around the tunnel (see WifiLogin).
+        if (config.wifiLoginBypass) {
+            for (pkg in WifiLogin.signInPackages(this) - config.excludedApps.toSet()) {
+                try {
+                    builder.addDisallowedApplication(pkg)
+                    Log.i(TAG, "Wi-Fi sign-in app $pkg bypasses the VPN")
+                } catch (e: PackageManager.NameNotFoundException) {
+                    Log.w(TAG, "sign-in app $pkg not installed")
+                }
+            }
+            wifiLogin.start()
+        } else {
+            wifiLogin.stop()
         }
         if (Build.VERSION.SDK_INT >= 33 && config.excludedRoutes.isNotEmpty()) {
             applyExcludedRoutes(builder, info, config.excludedRoutes)

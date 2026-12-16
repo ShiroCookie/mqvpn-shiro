@@ -17,4 +17,10 @@ class ExcludedAppsTest {
         assertEquals(setOf("com.google.android.projection.gearhead"), s.excludedAppSet())
         assertEquals(listOf("com.google.android.projection.gearhead"), s.toMqvpnConfig().excludedApps)
     }
+
+    @Test
+    fun wifiLoginBypassIsOnByDefaultAndReachesTheConfig() {
+        assertEquals(true, DemoSettings().toMqvpnConfig().wifiLoginBypass)
+        assertEquals(false, DemoSettings(wifiLoginBypass = false).toMqvpnConfig().wifiLoginBypass)
+    }
 }

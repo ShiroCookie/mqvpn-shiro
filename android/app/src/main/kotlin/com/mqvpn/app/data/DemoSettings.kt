@@ -57,6 +57,8 @@ data class DemoSettings(
     val smallUdpCopies: Boolean = true,
     /** IPv6 to the server where a network has it natively (MqvpnConfig.ipv6Transport). */
     val ipv6Transport: Boolean = false,
+    /** Wi-Fi login (captive portal) sign-in app bypasses the VPN (MqvpnConfig.wifiLoginBypass). */
+    val wifiLoginBypass: Boolean = true,
     /** During a session: apply setting changes on their own (reconnect) a moment after the last edit. */
     val autoApply: Boolean = true,
     /** Pin of the server's public key from a connection link; "" = none. Never set together with [insecure]. */
@@ -218,6 +220,7 @@ data class DemoSettings(
             idleSleep = idleSleep,
             smallUdpCopies = smallUdpCopies,
             ipv6Transport = ipv6Transport,
+            wifiLoginBypass = wifiLoginBypass,
             pmtud = pmtud,
             wifiPathEnabled = pathWifi,
             cellularPathEnabled = pathCellular,

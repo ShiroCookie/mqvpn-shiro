@@ -427,6 +427,12 @@ fun SettingsScreen(
                         s.ipv6Transport, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(ipv6Transport = v) } }
                     Hairline()
+                    ToggleRow(
+                        "Wi-Fi login pages bypass the VPN",
+                        "Hotel or train Wi-Fi that wants a login: Android's sign-in page goes around the tunnel, so you can log in without stopping mqvpn – the tunnel stays up over mobile data and takes the Wi-Fi in as soon as the login is done. You also get a notice when a Wi-Fi needs a login",
+                        s.wifiLoginBypass, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(wifiLoginBypass = v) } }
+                    Hairline()
                     Row(
                         Modifier.fillMaxWidth().clickable { onNavigate("appsBypass") }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,

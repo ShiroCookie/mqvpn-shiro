@@ -172,6 +172,12 @@ data class MqvpnConfig(
      */
     val excludedApps: List<String> = emptyList(),
     /**
+     * Wi-Fi login pages (hotel/train hotspots): the system's captive-portal sign-in
+     * app bypasses the VPN, so the login works while the tunnel keeps running over
+     * the other networks; the app also notifies when a Wi-Fi needs a login.
+     */
+    val wifiLoginBypass: Boolean = true,
+    /**
      * App feature carried to the VPN service: a SOCKS5 proxy for tethered
      * devices on this port (0 = off), with username/password.
      */
