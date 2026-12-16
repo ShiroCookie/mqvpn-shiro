@@ -21,6 +21,15 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Mqvpn">
 
+        <!-- Wi-Fi login auto-accept: own process, bound to the Wi-Fi (see PortalService) -->
+        <service
+            android:name=".service.PortalService"
+            android:exported="false"
+            android:process=":portal" />
+        <receiver
+            android:name=".service.WifiLoginReceiver"
+            android:exported="false" />
+
         <service
             android:name=".service.MyVpnService"
             android:exported="false"

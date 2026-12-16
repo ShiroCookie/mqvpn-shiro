@@ -59,11 +59,167 @@ internal object WifiLogin {
     }
 }
 
-/** Notifies when a Wi-Fi asks for a login, and again when the login is done. */
+/**
+ * Auto-accept settings (main process, SharedPreferences "wifi_login"): on/off and the
+ * portal hosts the user approved. WIFIonICE is approved from the start.
+ */
+object WifiLoginPrefs {
+    private const val FILE = "wifi_login"
+    private const val AUTO = "auto_accept"
+    private const val HOSTS = "hosts"
+    val DEFAULT_HOSTS = setOf("wifionice.de", "iceportal.de")
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun autoAccept(ctx: Context): Boolean = prefs(ctx).getBoolean(AUTO, true)
+    fun setAutoAccept(ctx: Context, on: Boolean) = prefs(ctx).edit().putBoolean(AUTO, on).apply()
+
+    fun hosts(ctx: Context): Set<String> = prefs(ctx).getStringSet(HOSTS, null)?.toSet() ?: DEFAULT_HOSTS
+
+    fun setHosts(ctx: Context, hosts: Set<String>) = prefs(ctx).edit().putStringSet(HOSTS, hosts.toSet()).apply()
+
+    fun addHost(ctx: Context, host: String) = setHosts(ctx, hosts(ctx) + approvable(host))
+
+    /** login.hotel-wifi.example → hotel-wifi.example, so the whole portal counts. */
+    fun approvable(host: String): String {
+        val parts = host.lowercase().trimEnd('.').split('.')
+        return if (parts.size > 2 && parts.first() in setOf("www", "login", "portal", "hotspot", "wifi", "auth", "captive")) {
+            parts.drop(1).joinToString(".")
+        } else {
+            parts.joinToString(".")
+        }
+    }
+
+    fun matches(hosts: Collection<String>, host: String): Boolean {
+        val h = host.lowercase().trimEnd('.')
+        return hosts.any { a -> h == a || h.endsWith(".$a") }
+    }
+}
+
+/** The Wi-Fi login notifications; usable from the main and the :portal process. */
+internal object WifiLoginNotice {
+    const val CHANNEL_ID = "mqvpn_wifi_login"
+    private const val ID = 4711
+    const val ACTION_APPROVE = "com.mqvpn.app.action.WIFI_LOGIN_APPROVE"
+    const val EXTRA_HOST = "host"
+
+    private fun nm(ctx: Context) = ctx.getSystemService<NotificationManager>()
+
+    fun createChannel(ctx: Context) {
+        nm(ctx)?.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Wi-Fi login", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Hotel or train Wi-Fi that needs a login while mqvpn is running"
+            },
+        )
+    }
+
+    private fun wifiSettings(ctx: Context) = PendingIntent.getActivity(
+        ctx, 0,
+        Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun base(ctx: Context) = NotificationCompat.Builder(ctx, CHANNEL_ID)
+        .setSmallIcon(R.drawable.ic_vpn)
+        .setOnlyAlertOnce(true)
+        .setAutoCancel(true)
+        .setContentIntent(wifiSettings(ctx))
+
+    private fun post(ctx: Context, b: NotificationCompat.Builder) {
+        createChannel(ctx)
+        try {
+            nm(ctx)?.notify(ID, b.build())
+        } catch (e: SecurityException) {
+            Log.w("WifiLogin", "no notification permission: $e")
+        }
+    }
+
+    fun cancel(ctx: Context) = nm(ctx)?.cancel(ID)
+
+    private const val MANUAL_HOW =
+        "mqvpn stays connected over your other networks. Tap here, then the Wi-Fi (or Android's " +
+            "\"Sign in to network\" notice) to open the login page – it goes around the VPN. " +
+            "After the login the Wi-Fi joins the tunnel by itself."
+
+    /** A Wi-Fi wants a login and nothing is done automatically. */
+    fun needed(ctx: Context) = post(
+        ctx,
+        base(ctx).setContentTitle("Wi-Fi needs a login")
+            .setContentText("mqvpn stays connected. Tap the Wi-Fi to log in – the page goes around the VPN.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(MANUAL_HOW)),
+    )
+
+    /** Portal not approved yet: offer "always accept on <host>". */
+    fun askConsent(ctx: Context, network: Network, host: String) {
+        val approve = PendingIntent.getBroadcast(
+            ctx, host.hashCode(),
+            Intent(ACTION_APPROVE).setClass(ctx, WifiLoginReceiver::class.java)
+                .putExtra(PortalService.EXTRA_NETWORK, network)
+                .putExtra(EXTRA_HOST, host),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val site = WifiLoginPrefs.approvable(host)
+        post(
+            ctx,
+            base(ctx).setContentTitle("Wi-Fi needs a login ($site)")
+                .setContentText("Accept the terms automatically here – now and next time?")
+                .setStyle(
+                    NotificationCompat.BigTextStyle().bigText(
+                        "mqvpn can accept the terms on $site for you, now and whenever you are back. " +
+                            "It only ticks terms boxes and presses the accept button – it never types anything. " +
+                            "Or tap here to log in by hand.",
+                    ),
+                )
+                .addAction(0, "Always accept here", approve),
+        )
+    }
+
+    fun working(ctx: Context, host: String) = post(
+        ctx,
+        base(ctx).setContentTitle("Logging in to Wi-Fi …")
+            .setContentText("Accepting the terms on ${WifiLoginPrefs.approvable(host)}")
+            .setProgress(0, 0, true),
+    )
+
+    fun manual(ctx: Context, host: String, why: String) = post(
+        ctx,
+        base(ctx).setContentTitle("Wi-Fi login needs you")
+            .setContentText("${WifiLoginPrefs.approvable(host)}: $why. Tap to log in by hand.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("${WifiLoginPrefs.approvable(host)}: $why.\n\n$MANUAL_HOW")),
+    )
+
+    fun done(ctx: Context, auto: Boolean, host: String? = null) = post(
+        ctx,
+        base(ctx).setContentTitle(if (auto) "Logged in to Wi-Fi automatically" else "Wi-Fi login done")
+            .setContentText(
+                (host?.let { "${WifiLoginPrefs.approvable(it)}: " } ?: "") + "the Wi-Fi joins the tunnel now.",
+            )
+            .setTimeoutAfter(15_000),
+    )
+}
+
+/** "Always accept here" from the notification: remember the portal and log in now. */
+class WifiLoginReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        if (intent.action != WifiLoginNotice.ACTION_APPROVE) return
+        val host = intent.getStringExtra(WifiLoginNotice.EXTRA_HOST) ?: return
+        val net = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(PortalService.EXTRA_NETWORK, Network::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(PortalService.EXTRA_NETWORK)
+        } ?: return
+        WifiLoginPrefs.addHost(ctx, host)
+        WifiLoginPrefs.setAutoAccept(ctx, true)
+        WifiLoginWatcher.startPortal(ctx, net)
+    }
+}
+
+/** Watches Wi-Fi networks: login needed → auto-accept (approved portals) or a notice. */
 internal class WifiLoginWatcher(private val ctx: Context) {
     private val cm = ctx.getSystemService<ConnectivityManager>()
-    private val nm = ctx.getSystemService<NotificationManager>()
     private val waiting = mutableSetOf<Network>()
+    private val auto = mutableSetOf<Network>()
     private var registered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
@@ -72,23 +228,30 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             synchronized(waiting) {
                 if (portal && waiting.add(network)) {
-                    show(needed = true)
+                    if (WifiLoginPrefs.autoAccept(ctx)) {
+                        auto += network
+                        startPortal(ctx, network)
+                    } else {
+                        WifiLoginNotice.needed(ctx)
+                    }
                 } else if (!portal && validated && waiting.remove(network)) {
-                    show(needed = false)
+                    // with auto-accept the :portal process reports itself
+                    if (!auto.remove(network)) WifiLoginNotice.done(ctx, auto = false)
                 }
             }
         }
 
         override fun onLost(network: Network) {
             synchronized(waiting) {
-                if (waiting.remove(network) && waiting.isEmpty()) nm?.cancel(NOTIFICATION_ID)
+                auto.remove(network)
+                if (waiting.remove(network) && waiting.isEmpty()) WifiLoginNotice.cancel(ctx)
             }
         }
     }
 
     fun start() {
         if (registered || cm == null) return
-        createChannel()
+        WifiLoginNotice.createChannel(ctx)
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -108,53 +271,25 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         } catch (_: Exception) {
         }
         registered = false
-        synchronized(waiting) { waiting.clear() }
-        nm?.cancel(NOTIFICATION_ID)
-    }
-
-    private fun createChannel() {
-        nm?.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Wi-Fi login", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "Hotel or train Wi-Fi that needs a login while mqvpn is running"
-            },
-        )
-    }
-
-    private fun show(needed: Boolean) {
-        val open = PendingIntent.getActivity(
-            ctx, 0,
-            Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val b = NotificationCompat.Builder(ctx, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_vpn)
-            .setOnlyAlertOnce(true)
-            .setAutoCancel(true)
-        if (needed) {
-            b.setContentTitle("Wi-Fi needs a login")
-                .setContentText("mqvpn stays connected. Tap the Wi-Fi to log in – the login page goes around the VPN.")
-                .setStyle(
-                    NotificationCompat.BigTextStyle().bigText(
-                        "mqvpn stays connected over your other networks. Tap here, then the Wi-Fi " +
-                            "(or Android's \"Sign in to network\" notice) to open the login page – it goes around the VPN. " +
-                            "After the login the Wi-Fi joins the tunnel by itself.",
-                    ),
-                )
-                .setContentIntent(open)
-        } else {
-            b.setContentTitle("Wi-Fi login done")
-                .setContentText("The Wi-Fi joins the tunnel now.")
-                .setTimeoutAfter(15_000)
+        synchronized(waiting) {
+            waiting.clear()
+            auto.clear()
         }
-        try {
-            nm?.notify(NOTIFICATION_ID, b.build())
-        } catch (e: SecurityException) {
-            Log.w("WifiLogin", "no notification permission: $e")
-        }
+        WifiLoginNotice.cancel(ctx)
     }
 
     companion object {
-        private const val CHANNEL_ID = "mqvpn_wifi_login"
-        private const val NOTIFICATION_ID = 4711
+        fun startPortal(ctx: Context, network: Network) {
+            try {
+                ctx.startService(
+                    Intent(ctx, PortalService::class.java)
+                        .putExtra(PortalService.EXTRA_NETWORK, network)
+                        .putExtra(PortalService.EXTRA_HOSTS, WifiLoginPrefs.hosts(ctx).toTypedArray()),
+                )
+            } catch (e: Exception) {
+                Log.w("WifiLogin", "auto-accept not started: $e")
+                WifiLoginNotice.needed(ctx)
+            }
+        }
     }
 }

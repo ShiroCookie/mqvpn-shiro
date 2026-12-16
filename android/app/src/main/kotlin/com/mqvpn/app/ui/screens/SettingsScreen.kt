@@ -432,6 +432,10 @@ fun SettingsScreen(
                         "Hotel or train Wi-Fi that wants a login: Android's sign-in page goes around the tunnel, so you can log in without stopping mqvpn – the tunnel stays up over mobile data and takes the Wi-Fi in as soon as the login is done. You also get a notice when a Wi-Fi needs a login",
                         s.wifiLoginBypass, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(wifiLoginBypass = v) } }
+                    if (s.wifiLoginBypass) {
+                        Hairline()
+                        WifiAutoAcceptRows(editable)
+                    }
                     Hairline()
                     Row(
                         Modifier.fillMaxWidth().clickable { onNavigate("appsBypass") }.padding(vertical = 12.dp),
@@ -580,4 +584,39 @@ private fun levelDot(kind: LogEvent.Kind, c: MqColors): Color = when (kind) {
     is LogEvent.Kind.Error -> c.red
     is LogEvent.Kind.Reconnecting, is LogEvent.Kind.PathRemoved -> c.orange
     else -> c.t2
+}
+
+/**
+ * Auto-accept for Wi-Fi login pages (WifiLoginPrefs, not part of the tunnel config,
+ * so changing it never reconnects) and the portals approved so far.
+ */
+@Composable
+private fun WifiAutoAcceptRows(editable: Boolean) {
+    val c = LocalMqColors.current
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var auto by remember { mutableStateOf(com.mqvpn.app.service.WifiLoginPrefs.autoAccept(ctx)) }
+    var hosts by remember { mutableStateOf(com.mqvpn.app.service.WifiLoginPrefs.hosts(ctx).sorted()) }
+    ToggleRow(
+        "Accept Wi-Fi terms automatically",
+        "For login pages that only want a click (WIFIonICE, supermarket and many hotel hotspots): mqvpn ticks the terms box and presses accept by itself. New portals are asked once (\"Always accept here\" in the notice). Pages that want a room number, name or code are left to you",
+        auto, editable, last = false,
+    ) { v ->
+        auto = v
+        com.mqvpn.app.service.WifiLoginPrefs.setAutoAccept(ctx, v)
+    }
+    if (auto) {
+        Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+            Text("Accepted automatically on", color = c.t2, fontSize = 12.sp)
+            if (hosts.isEmpty()) Text("No portals yet", color = c.t2, fontSize = 12.sp)
+            for (h in hosts) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(h, color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    TextButton({
+                        com.mqvpn.app.service.WifiLoginPrefs.setHosts(ctx, hosts.toSet() - h)
+                        hosts = com.mqvpn.app.service.WifiLoginPrefs.hosts(ctx).sorted()
+                    }, enabled = editable) { Text("Remove", color = c.accent, fontSize = 12.sp) }
+                }
+            }
+        }
+    }
 }
