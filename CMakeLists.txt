@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(mqvpn VERSION 0.23.0 LANGUAGES C)
+project(mqvpn VERSION 0.24.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -247,6 +247,7 @@ set(MQVPN_LIB_SOURCES
     src/redundant_tx.c
     src/dedup_rx.c
     src/dgram_fq.c
+    src/dgram_tx.c
     src/addr_pool.c
     src/auth.c
     src/log.c
@@ -1272,12 +1273,18 @@ if(BUILD_TESTING)
 
     # The Android platform's reactor (src/platform/android/, platform code:
     # never in MQVPN_LIB_SOURCES) over real loopback sockets, a real
-    # unconnected client and the archive's own posix bind — no seam, so the
-    # bind sources are not re-listed. Linux only: eventfd.
+    # unconnected client and the archive's own posix bind — no compile-time
+    # seam, so the bind sources are not re-listed. The TUN cases wrap three
+    # library calls at link time for what an unconnected client cannot
+    # produce (backpressure, a callback fired inside a drain); each wrapper is
+    # the real function unless a case arms it. Linux only: eventfd.
     add_executable(test_android_reactor tests/test_android_reactor.c
                    src/platform/android/reactor.c)
     target_include_directories(test_android_reactor PRIVATE src include src/platform/android)
-    target_link_libraries(test_android_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++)
+    target_link_libraries(test_android_reactor mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} pthread dl m stdc++
+        -Wl,--wrap=mqvpn_client_get_interest
+        -Wl,--wrap=mqvpn_client_on_tun_packet
+        -Wl,--wrap=mqvpn_bind_posix_path_drain)
     set_target_properties(test_android_reactor PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_android_reactor COMMAND test_android_reactor)
 
@@ -1680,13 +1687,15 @@ install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-client@.service
     DESTINATION lib/systemd/system COMPONENT runtime)
 install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-server.service
     DESTINATION lib/systemd/system COMPONENT server)
-# Resident client for a desktop GUI; not enabled by the package.
+# Resident client for a desktop GUI. Component desktop is in no deb: the
+# mqvpn-desktop deb carries its own mqvpn and takes these two files from the
+# release tarball.
 configure_file(systemd/mqvpn-desktop.service.in
     ${CMAKE_BINARY_DIR}/systemd/mqvpn-desktop.service @ONLY)
 install(FILES ${CMAKE_BINARY_DIR}/systemd/mqvpn-desktop.service
-    DESTINATION lib/systemd/system COMPONENT runtime)
+    DESTINATION lib/systemd/system COMPONENT desktop)
 install(FILES packaging/desktop/desktop-linux.conf
-    DESTINATION share/mqvpn RENAME desktop.conf COMPONENT runtime)
+    DESTINATION share/mqvpn RENAME desktop.conf COMPONENT desktop)
 install(FILES packaging/sysusers.d/mqvpn.conf
     DESTINATION lib/sysusers.d COMPONENT runtime)
 install(FILES systemd/client.conf.example systemd/client.json.example
@@ -1844,6 +1853,9 @@ if(DPKG_CMD)
     set(CPACK_DEBIAN_RUNTIME_PACKAGE_SHLIBDEPS ON)
     # Not Recommends: apt installs those by default, and this one starts a server.
     set(CPACK_DEBIAN_RUNTIME_PACKAGE_SUGGESTS "mqvpn-server")
+    # An mqvpn-desktop deb before 0.2.0 runs mqvpn-desktop.service from this
+    # package, which no longer has it; from 0.2.0 it has its own.
+    set(CPACK_DEBIAN_RUNTIME_PACKAGE_BREAKS "mqvpn-desktop (<< 0.2.0~)")
     # The first line is the synopsis. CPack indents the others and turns an
     # empty line into " .".
     string(CONCAT _deb_description_intro
@@ -1857,7 +1869,7 @@ if(DPKG_CMD)
         "${_deb_description_intro}"
         "This package contains the mqvpn program, which runs as a client or\n"
         "as a server, the mqvpnctl client management tool, the libmqvpn and\n"
-        "xquic libraries, the client systemd units and the client example\n"
+        "xquic libraries, the client systemd unit and the client example\n"
         "configurations. Install mqvpn-server to run a server.")
     configure_file(packaging/postinst ${CMAKE_BINARY_DIR}/packaging/postinst @ONLY)
     # Policy §8.6: the shlibs file of libmqvpn.so.4. Not
