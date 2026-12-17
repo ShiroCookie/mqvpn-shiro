@@ -26,6 +26,14 @@
             android:name=".service.PortalService"
             android:exported="false"
             android:process=":portal" />
+        <activity
+            android:name=".service.PortalActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:label="Wi-Fi login"
+            android:process=":portal"
+            android:taskAffinity="com.mqvpn.app.portal"
+            android:theme="@android:style/Theme.DeviceDefault" />
         <receiver
             android:name=".service.WifiLoginReceiver"
             android:exported="false" />

@@ -13,6 +13,9 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import com.mqvpn.app.R
@@ -119,11 +122,22 @@ internal object WifiLoginNotice {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
 
-    private fun base(ctx: Context) = NotificationCompat.Builder(ctx, CHANNEL_ID)
-        .setSmallIcon(R.drawable.ic_vpn)
-        .setOnlyAlertOnce(true)
-        .setAutoCancel(true)
-        .setContentIntent(wifiSettings(ctx))
+    /** Our own login page window, bound to the Wi-Fi – works even when Android saw no portal. */
+    private fun loginPage(ctx: Context, network: Network, url: String?) = PendingIntent.getActivity(
+        ctx, 1,
+        Intent(ctx, PortalActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(PortalService.EXTRA_NETWORK, network)
+            .putExtra(PortalService.EXTRA_URL, url),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+
+    private fun base(ctx: Context, network: Network? = null, url: String? = null) =
+        NotificationCompat.Builder(ctx, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_vpn)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setContentIntent(network?.let { loginPage(ctx, it, url) } ?: wifiSettings(ctx))
 
     private fun post(ctx: Context, b: NotificationCompat.Builder) {
         createChannel(ctx)
@@ -137,31 +151,31 @@ internal object WifiLoginNotice {
     fun cancel(ctx: Context) = nm(ctx)?.cancel(ID)
 
     private const val MANUAL_HOW =
-        "mqvpn stays connected over your other networks. Tap here, then the Wi-Fi (or Android's " +
-            "\"Sign in to network\" notice) to open the login page – it goes around the VPN. " +
-            "After the login the Wi-Fi joins the tunnel by itself."
+        "mqvpn stays connected over your other networks. Tap here to open the login page – it goes " +
+            "over the Wi-Fi, around the VPN. After the login the Wi-Fi joins the tunnel by itself."
 
     /** A Wi-Fi wants a login and nothing is done automatically. */
-    fun needed(ctx: Context) = post(
+    fun needed(ctx: Context, network: Network?, url: String?) = post(
         ctx,
-        base(ctx).setContentTitle("Wi-Fi needs a login")
-            .setContentText("mqvpn stays connected. Tap the Wi-Fi to log in – the page goes around the VPN.")
+        base(ctx, network, url).setContentTitle("Wi-Fi needs a login")
+            .setContentText("mqvpn stays connected. Tap to open the login page.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(MANUAL_HOW)),
     )
 
     /** Portal not approved yet: offer "always accept on <host>". */
-    fun askConsent(ctx: Context, network: Network, host: String) {
+    fun askConsent(ctx: Context, network: Network, host: String, url: String?) {
         val approve = PendingIntent.getBroadcast(
             ctx, host.hashCode(),
             Intent(ACTION_APPROVE).setClass(ctx, WifiLoginReceiver::class.java)
                 .putExtra(PortalService.EXTRA_NETWORK, network)
+                .putExtra(PortalService.EXTRA_URL, url)
                 .putExtra(EXTRA_HOST, host),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val site = WifiLoginPrefs.approvable(host)
         post(
             ctx,
-            base(ctx).setContentTitle("Wi-Fi needs a login ($site)")
+            base(ctx, network, url).setContentTitle("Wi-Fi needs a login ($site)")
                 .setContentText("Accept the terms automatically here – now and next time?")
                 .setStyle(
                     NotificationCompat.BigTextStyle().bigText(
@@ -181,9 +195,9 @@ internal object WifiLoginNotice {
             .setProgress(0, 0, true),
     )
 
-    fun manual(ctx: Context, host: String, why: String) = post(
+    fun manual(ctx: Context, network: Network?, url: String?, host: String, why: String) = post(
         ctx,
-        base(ctx).setContentTitle("Wi-Fi login needs you")
+        base(ctx, network, url).setContentTitle("Wi-Fi login needs you")
             .setContentText("${WifiLoginPrefs.approvable(host)}: $why. Tap to log in by hand.")
             .setStyle(NotificationCompat.BigTextStyle().bigText("${WifiLoginPrefs.approvable(host)}: $why.\n\n$MANUAL_HOW")),
     )
@@ -211,15 +225,23 @@ class WifiLoginReceiver : android.content.BroadcastReceiver() {
         } ?: return
         WifiLoginPrefs.addHost(ctx, host)
         WifiLoginPrefs.setAutoAccept(ctx, true)
-        WifiLoginWatcher.startPortal(ctx, net)
+        WifiLoginWatcher.startPortal(ctx, net, intent.getStringExtra(PortalService.EXTRA_URL))
     }
 }
 
-/** Watches Wi-Fi networks: login needed → auto-accept (approved portals) or a notice. */
+/**
+ * Watches Wi-Fi networks: login needed → auto-accept (approved portals) or a notice.
+ * Android flags a portal only when Google's check page is caught; some hotspots let
+ * that one through, so validated Wi-Fi is checked once more by [CaptiveProbe].
+ */
 internal class WifiLoginWatcher(private val ctx: Context) {
     private val cm = ctx.getSystemService<ConnectivityManager>()
     private val waiting = mutableSetOf<Network>()
     private val auto = mutableSetOf<Network>()
+    private val probed = mutableSetOf<Network>()
+    /** Portals found by our own check: Android already calls them validated. */
+    private val own = mutableSetOf<Network>()
+    private var probes: ScheduledExecutorService? = null
     private var registered = false
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
@@ -227,16 +249,14 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             val portal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             synchronized(waiting) {
-                if (portal && waiting.add(network)) {
-                    if (WifiLoginPrefs.autoAccept(ctx)) {
-                        auto += network
-                        startPortal(ctx, network)
-                    } else {
-                        WifiLoginNotice.needed(ctx)
-                    }
-                } else if (!portal && validated && waiting.remove(network)) {
+                if (portal) {
+                    loginNeeded(network, null)
+                } else if (validated && network !in own && waiting.remove(network)) {
                     // with auto-accept the :portal process reports itself
                     if (!auto.remove(network)) WifiLoginNotice.done(ctx, auto = false)
+                } else if (validated && probed.add(network)) {
+                    // Android says fine – check with other pages, now and once more later
+                    for (delay in PROBE_DELAYS_S) probes?.schedule({ probe(network) }, delay, TimeUnit.SECONDS)
                 }
             }
         }
@@ -244,8 +264,35 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         override fun onLost(network: Network) {
             synchronized(waiting) {
                 auto.remove(network)
+                probed.remove(network)
+                own.remove(network)
                 if (waiting.remove(network) && waiting.isEmpty()) WifiLoginNotice.cancel(ctx)
             }
+        }
+    }
+
+    private fun probe(network: Network) {
+        synchronized(waiting) {
+            if (network !in probed || network in waiting) return
+        }
+        val r = CaptiveProbe.run(network)
+        Log.i("WifiLogin", "own portal check: $r")
+        if (r is CaptiveProbe.Result.Portal) {
+            synchronized(waiting) {
+                if (network in probed) loginNeeded(network, r.url)
+            }
+        }
+    }
+
+    /** Caller holds [waiting]. url = where the portal answered (own check), null = Android's. */
+    private fun loginNeeded(network: Network, url: String?) {
+        if (!waiting.add(network)) return
+        if (url != null) own += network
+        if (WifiLoginPrefs.autoAccept(ctx)) {
+            auto += network
+            startPortal(ctx, network, url)
+        } else {
+            WifiLoginNotice.needed(ctx, network, url)
         }
     }
 
@@ -257,6 +304,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
         try {
+            probes = Executors.newSingleThreadScheduledExecutor()
             cm.registerNetworkCallback(req, callback)
             registered = true
         } catch (e: Exception) {
@@ -271,24 +319,31 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         } catch (_: Exception) {
         }
         registered = false
+        probes?.shutdownNow()
+        probes = null
         synchronized(waiting) {
             waiting.clear()
             auto.clear()
+            probed.clear()
+            own.clear()
         }
         WifiLoginNotice.cancel(ctx)
     }
 
     companion object {
-        fun startPortal(ctx: Context, network: Network) {
+        private val PROBE_DELAYS_S = listOf(3L, 30L)
+
+        fun startPortal(ctx: Context, network: Network, url: String?) {
             try {
                 ctx.startService(
                     Intent(ctx, PortalService::class.java)
                         .putExtra(PortalService.EXTRA_NETWORK, network)
+                        .putExtra(PortalService.EXTRA_URL, url)
                         .putExtra(PortalService.EXTRA_HOSTS, WifiLoginPrefs.hosts(ctx).toTypedArray()),
                 )
             } catch (e: Exception) {
                 Log.w("WifiLogin", "auto-accept not started: $e")
-                WifiLoginNotice.needed(ctx)
+                WifiLoginNotice.needed(ctx, network, url)
             }
         }
     }

@@ -33,19 +33,16 @@ class PortalService : Service() {
     private var hosts: List<String> = emptyList()
     private var steps = 0
     private var portalHost: String? = null
+    private var startUrl: String? = null
+    private var clicked = false
     private var finished = true
+    private val checker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
-        // WebView in a second process needs its own data directory.
-        if (Build.VERSION.SDK_INT >= 28) {
-            try {
-                WebView.setDataDirectorySuffix("portal")
-            } catch (_: IllegalStateException) {
-            }
-        }
+        webViewDir()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -56,12 +53,12 @@ class PortalService : Service() {
             intent?.getParcelableExtra(EXTRA_NETWORK)
         }
         if (net == null || !finished) return START_NOT_STICKY
-        start(net, intent?.getStringArrayExtra(EXTRA_HOSTS)?.toList().orEmpty())
+        start(net, intent?.getStringExtra(EXTRA_URL), intent?.getStringArrayExtra(EXTRA_HOSTS)?.toList().orEmpty())
         return START_NOT_STICKY
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun start(net: Network, allowed: List<String>) {
+    private fun start(net: Network, url: String?, allowed: List<String>) {
         val cm = getSystemService<ConnectivityManager>() ?: return stopSelf()
         if (!cm.bindProcessToNetwork(net)) {
             Log.w(TAG, "cannot use the Wi-Fi network")
@@ -71,6 +68,8 @@ class PortalService : Service() {
         hosts = allowed
         steps = 0
         portalHost = null
+        startUrl = url
+        clicked = false
         finished = false
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
@@ -81,7 +80,7 @@ class PortalService : Service() {
                     main.postDelayed({ onPage(url) }, 1500)
                 }
             }
-            loadUrl(PROBE_URL)
+            loadUrl(url ?: CaptiveProbe.START_URL)
         }
         main.postDelayed(::poll, 1000)
         main.postDelayed({ finish(ok = false, why = "no answer within ${TIMEOUT_MS / 1000} s") }, TIMEOUT_MS)
@@ -90,11 +89,11 @@ class PortalService : Service() {
     private fun onPage(url: String) {
         if (finished) return
         val host = Uri.parse(url).host?.lowercase() ?: return
-        if (host == Uri.parse(PROBE_URL).host) return // not redirected (yet)
+        if (isCheckHost(host)) return // not redirected (yet)
         portalHost = host
         if (!WifiLoginPrefs.matches(hosts, host)) {
             // not approved: ask the user once, with "always accept on <host>"
-            WifiLoginNotice.askConsent(this, network!!, host)
+            WifiLoginNotice.askConsent(this, network!!, host, startUrl)
             return finish(ok = null)
         }
         if (++steps > MAX_STEPS) return
@@ -107,6 +106,7 @@ class PortalService : Service() {
             }
             when (r?.optString("action")) {
                 "clicked" -> {
+                    clicked = true
                     WifiLoginNotice.working(this, host)
                     Log.i(TAG, "$host: pressed \"${r.optString("detail")}\"")
                 }
@@ -116,15 +116,25 @@ class PortalService : Service() {
         }
     }
 
+    /**
+     * Done = the check pages come through again. Android's VALIDATED is not enough: for
+     * portals only our own check saw, Android called the Wi-Fi validated all along.
+     */
     private fun poll() {
         if (finished) return
-        val caps = network?.let { getSystemService<ConnectivityManager>()?.getNetworkCapabilities(it) }
-        when {
-            caps == null -> return finish(ok = false, why = "Wi-Fi gone")
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
-                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> return finish(ok = true)
+        val net = network
+        val caps = net?.let { getSystemService<ConnectivityManager>()?.getNetworkCapabilities(it) }
+        if (caps == null) return finish(ok = false, why = "Wi-Fi gone")
+        if (!clicked) {
+            main.postDelayed(::poll, 1000)
+            return
         }
-        main.postDelayed(::poll, 1000)
+        checker.execute {
+            val open = CaptiveProbe.run(net) == CaptiveProbe.Result.Open
+            main.post {
+                if (open) finish(ok = true) else if (!finished) main.postDelayed(::poll, 1500)
+            }
+        }
     }
 
     /** ok = null: stopped without trying (consent asked). */
@@ -137,7 +147,7 @@ class PortalService : Service() {
             true -> WifiLoginNotice.done(this, auto = true, host = host)
             false -> {
                 Log.w(TAG, "$host: $why")
-                WifiLoginNotice.manual(this, host, why)
+                WifiLoginNotice.manual(this, network, startUrl, host, why)
             }
             null -> {}
         }
@@ -149,6 +159,7 @@ class PortalService : Service() {
 
     override fun onDestroy() {
         finish(ok = null)
+        checker.shutdownNow()
         super.onDestroy()
     }
 
@@ -156,8 +167,22 @@ class PortalService : Service() {
         private const val TAG = "PortalService"
         const val EXTRA_NETWORK = "network"
         const val EXTRA_HOSTS = "hosts"
-        /** Plain-HTTP check page; a captive Wi-Fi redirects it to its login page. */
-        private const val PROBE_URL = "http://connectivitycheck.gstatic.com/generate_204"
+        /** WebView in a second process needs its own data directory (once per process). */
+        fun webViewDir() {
+            if (Build.VERSION.SDK_INT >= 28) {
+                try {
+                    WebView.setDataDirectorySuffix("portal")
+                } catch (_: IllegalStateException) {
+                }
+            }
+        }
+
+        /** Where the portal answered (own check); null = Android's check page. */
+        const val EXTRA_URL = "url"
+
+        /** The check pages themselves: a portal either redirects away or rewrites them in place. */
+        fun isCheckHost(host: String) = host == "connectivitycheck.gstatic.com" ||
+            host == "captive.apple.com" || host == "detectportal.firefox.com"
         private const val MAX_STEPS = 4
         private const val TIMEOUT_MS = 45_000L
     }
