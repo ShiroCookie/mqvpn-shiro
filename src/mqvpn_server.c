@@ -2581,6 +2581,7 @@ mqvpn_server_new(const mqvpn_config_t *cfg, const mqvpn_server_callbacks_t *cbs,
         .defer_send_flush = (s->tx_batch != 0),
         .disable_bbr2_fast_convergence = (s->config.bbr2_fast_convergence == 0),
         .disable_bbr2_rttvar_compensation = (s->config.bbr2_rttvar_compensation == 0),
+        .hybrid = s->config.hybrid.enabled != 0,
     };
     mqvpn_build_conn_settings(&cs_input, &conn_settings);
     /* Read back from the built settings, so this is the flag set xquic is
@@ -2752,7 +2753,8 @@ mqvpn_server_set_transport(mqvpn_server_t *s, const mqvpn_server_transport_ops_t
     /* Reject (not clamp) an oversized addrlen: clamping still lets memcpy
      * over-read the caller's real sockaddr object, and every legitimate
      * sockaddr fits in sockaddr_storage, so an oversized length is always a
-     * caller bug. Mirrors mqvpn_client_set_server_addr. */
+     * caller bug. mqvpn_client_set_server_addr rejects the same way, bounded
+     * there by the sockaddr_in6 xquic's connect accepts. */
     if (local_addr && local_addrlen > sizeof(s->local_addr)) return MQVPN_ERR_INVALID_ARG;
     /* Once, and before start: a second install would have to decide what to
      * do with the first ctx; refusing keeps ownership unambiguous. Either
