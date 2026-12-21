@@ -46,6 +46,8 @@ class PortalService : Service() {
     private var recipe: List<PortalStep>? = null
     private var cursor = 0
     private var pageSeq = 0
+    /** Hosts the page itself was on (not its fonts, images …). */
+    private val pageHosts = mutableSetOf<String>()
     /** Looks at a page that found nothing to press (yet), and failed page loads. */
     private var misses = 0
     private var loadErrors = 0
@@ -87,6 +89,7 @@ class PortalService : Service() {
         recipe = null
         cursor = 0
         finished = false
+        pageHosts.clear()
         PortalLog.add(this, "auto-login started (${url ?: "Android's portal check"})")
         web = WebView(this).apply {
             // Never attached to a window: without a size the page is 0 px wide, and
@@ -107,6 +110,12 @@ class PortalService : Service() {
 
                 override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                     failed = false
+                    Uri.parse(url).host?.let { pageHosts += it.lowercase() }
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                    if (request.isForMainFrame) request.url.host?.let { pageHosts += it.lowercase() }
+                    return request.url.scheme !in setOf("http", "https") // app links: ignore
                 }
 
                 override fun onPageFinished(view: WebView, url: String) {
@@ -132,15 +141,37 @@ class PortalService : Service() {
                 }
 
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                    PortalLog.add(this@PortalService, "  bad certificate on ${Uri.parse(error.url).host} (${error.primaryError})")
+                    val host = Uri.parse(error.url).host?.lowercase()
+                    PortalLog.add(this@PortalService, "  bad certificate on $host (${error.primaryError})")
                     handler.cancel()
-                    main.post { finish(ok = false, why = "the login page has an invalid certificate") }
+                    // fonts, trackers … from elsewhere are caught by the hotspot too: only the page counts
+                    if (host in pageHosts) main.post { finish(ok = false, why = "the login page has an invalid certificate") }
                 }
             }
-            loadUrl(url ?: CaptiveProbe.START_URL)
         }
+        openPortal(net, url)
         main.postDelayed(::poll, 1000)
-        main.postDelayed({ finish(ok = false, why = "no answer within ${TIMEOUT_MS / 1000} s") }, TIMEOUT_MS)
+        main.postDelayed({ finish(ok = false, why = noAnswer(net)) }, TIMEOUT_MS)
+    }
+
+    /** Without a portal address (Android found it): ask all check pages, Google's alone may come through. */
+    private fun openPortal(net: Network, known: String?) {
+        PortalNet.privateDns(this, net)?.let { PortalLog.add(this, "  note: private DNS is set to $it") }
+        checker.execute {
+            val r = if (known == null) CaptiveProbe.run(net) else null
+            main.post {
+                if (finished) return@post
+                if (r != null) PortalLog.add(this, "  own check says ${CaptiveProbe.describe(r)}")
+                if (r == CaptiveProbe.Result.Open) {
+                    PortalNet.recheck(this, net) // logged in already; Android just has not noticed
+                    return@post finish(ok = null)
+                }
+                startUrl = known ?: (r as? CaptiveProbe.Result.Portal)?.url
+                val url = startUrl ?: CaptiveProbe.START_URL
+                Uri.parse(url).host?.let { pageHosts += it.lowercase() }
+                web?.loadUrl(url)
+            }
+        }
     }
 
     private fun onPage(url: String) {
@@ -228,6 +259,10 @@ class PortalService : Service() {
         }
     }
 
+    private fun noAnswer(net: Network): String =
+        "no answer within ${TIMEOUT_MS / 1000} s" +
+            (PortalNet.privateDns(this, net)?.let { " (private DNS \"$it\" may block the login page)" } ?: "")
+
     /** Pages built by scripts show their button late: look a few more times before giving up. */
     private fun lookAgain(why: String, again: () -> Unit) {
         if (++misses >= MAX_MISSES) return finish(ok = false, why = why)
@@ -265,7 +300,7 @@ class PortalService : Service() {
         PortalLog.add(this, "auto-login " + when (ok) { true -> "done"; false -> "failed: $why"; null -> "stopped" })
         when (ok) {
             true -> {
-                PortalNet.recheck(this, network)
+                PortalNet.loggedIn(this, network)
                 WifiLoginNotice.done(this, auto = true, host = host)
             }
             false -> {
@@ -316,6 +351,6 @@ class PortalService : Service() {
             "(function(){var t=(document.body&&document.body.innerText||'').trim();" +
                 "return t.length>0&&!/^success$/i.test(t)&&!/<TITLE>Success/i.test(document.documentElement.outerHTML)" +
                 "&&document.querySelectorAll('a,button,input,form').length>0;})()"
-        private const val TIMEOUT_MS = 45_000L
+        private const val TIMEOUT_MS = 60_000L
     }
 }

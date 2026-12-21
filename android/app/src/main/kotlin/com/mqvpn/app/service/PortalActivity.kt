@@ -17,7 +17,10 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -42,6 +45,8 @@ class PortalActivity : Activity() {
     private val steps = mutableListOf<PortalStep>()
     private var typed = false
     private var site: String? = null
+    /** Hosts the page itself was on (not its fonts, images …). */
+    private val pageHosts = mutableSetOf<String>()
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -69,6 +74,15 @@ class PortalActivity : Activity() {
             settings.domStorageEnabled = true
             addJavascriptInterface(Learn(), "MqvpnLearn")
             webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    Uri.parse(url).host?.let { pageHosts += it.lowercase() }
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
+                    if (request.isForMainFrame) request.url.host?.let { pageHosts += it.lowercase() }
+                    return request.url.scheme !in setOf("http", "https") // app links: ignore
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
                     val host = Uri.parse(url).host?.lowercase() ?: return
                     PortalLog.add(this@PortalActivity, "  page $host")
@@ -89,13 +103,30 @@ class PortalActivity : Activity() {
                     askCertificate(handler, error)
             }
         }
-        setContentView(web)
+        // Android 15+ draws under the bars and the keyboard: keep the page's buttons clear of them
+        setContentView(
+            FrameLayout(this).apply {
+                addView(web)
+                ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+                    val i = insets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
+                            WindowInsetsCompat.Type.ime(),
+                    )
+                    v.setPadding(i.left, i.top, i.right, i.bottom)
+                    WindowInsetsCompat.CONSUMED
+                }
+            },
+        )
         Toast.makeText(this, "Log in as usual – mqvpn can remember the clicks for next time", Toast.LENGTH_LONG).show()
         openPortal(net, intent.getStringExtra(PortalService.EXTRA_URL))
     }
 
     /** Known portal address, else ask all check pages: Google's alone may come through (then: a blank page). */
     private fun openPortal(net: Network, known: String?) {
+        PortalNet.privateDns(this, net)?.let {
+            PortalLog.add(this, "  note: private DNS is set to $it")
+            Toast.makeText(this, "Private DNS \"$it\" may block the login page (Android settings)", Toast.LENGTH_LONG).show()
+        }
         checker.execute {
             val r = if (known == null) CaptiveProbe.run(net) else null
             main.post {
@@ -108,6 +139,7 @@ class PortalActivity : Activity() {
                 if (r == CaptiveProbe.Result.Open) {
                     web?.loadData("<h3>No login page</h3><p>This Wi-Fi lets everything through right now.</p>", "text/html", "utf-8")
                 } else {
+                    Uri.parse(url).host?.let { pageHosts += it.lowercase() }
                     web?.loadUrl(url)
                 }
                 main.postDelayed(::poll, 2000)
@@ -117,9 +149,10 @@ class PortalActivity : Activity() {
 
     /** Hotspots often have broken certificates; like Android's own login page: ask, never silently. */
     private fun askCertificate(handler: SslErrorHandler, error: SslError) {
-        val host = Uri.parse(error.url).host
+        val host = Uri.parse(error.url).host?.lowercase()
         PortalLog.add(this, "  bad certificate on $host (${error.primaryError})")
-        if (isFinishing) return handler.cancel()
+        // fonts, trackers … from elsewhere are caught by the hotspot too: don't ask for each
+        if (isFinishing || host !in pageHosts) return handler.cancel()
         AlertDialog.Builder(this)
             .setTitle("Certificate problem")
             .setMessage("The login page on $host can't prove who it is. Only go on if you don't enter a password there.")
@@ -175,7 +208,7 @@ class PortalActivity : Activity() {
     private fun loggedIn() {
         closed = true
         PortalLog.add(this, "login page: Wi-Fi open now")
-        PortalNet.recheck(this, network)
+        PortalNet.loggedIn(this, network)
         WifiLoginNotice.done(this, auto = false)
         val learned = PortalRecipes.tidy(steps)
         val where = site ?: learned.firstOrNull()?.host?.let(WifiLoginPrefs::approvable)

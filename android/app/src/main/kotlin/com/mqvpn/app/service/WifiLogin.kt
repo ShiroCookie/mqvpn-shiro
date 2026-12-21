@@ -104,6 +104,7 @@ internal object WifiLoginNotice {
     const val CHANNEL_ID = "mqvpn_wifi_login"
     private const val ID = 4711
     const val ACTION_APPROVE = "com.mqvpn.app.action.WIFI_LOGIN_APPROVE"
+    const val ACTION_LOGGED_IN = "com.mqvpn.app.action.WIFI_LOGGED_IN"
     const val EXTRA_HOST = "host"
 
     private fun nm(ctx: Context) = ctx.getSystemService<NotificationManager>()
@@ -212,17 +213,24 @@ internal object WifiLoginNotice {
     )
 }
 
-/** "Always accept here" from the notification: remember the portal and log in now. */
+/**
+ * "Always accept here" from the notification: remember the portal and log in now.
+ * Also the ":portal" process telling this one that a login worked.
+ */
 class WifiLoginReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        if (intent.action != WifiLoginNotice.ACTION_APPROVE) return
-        val host = intent.getStringExtra(WifiLoginNotice.EXTRA_HOST) ?: return
         val net = if (Build.VERSION.SDK_INT >= 33) {
             intent.getParcelableExtra(PortalService.EXTRA_NETWORK, Network::class.java)
         } else {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(PortalService.EXTRA_NETWORK)
         } ?: return
+        if (intent.action == WifiLoginNotice.ACTION_LOGGED_IN) {
+            WifiLoginWatcher.running?.loggedIn(net)
+            return
+        }
+        if (intent.action != WifiLoginNotice.ACTION_APPROVE) return
+        val host = intent.getStringExtra(WifiLoginNotice.EXTRA_HOST) ?: return
         WifiLoginPrefs.addHost(ctx, host)
         WifiLoginPrefs.setAutoAccept(ctx, true)
         WifiLoginWatcher.startPortal(ctx, net, intent.getStringExtra(PortalService.EXTRA_URL))
@@ -234,7 +242,11 @@ class WifiLoginReceiver : android.content.BroadcastReceiver() {
  * Android flags a portal only when Google's check page is caught; some hotspots let
  * that one through, so validated Wi-Fi is checked once more by [CaptiveProbe].
  */
-internal class WifiLoginWatcher(private val ctx: Context) {
+internal class WifiLoginWatcher(
+    private val ctx: Context,
+    /** A login through mqvpn worked on this Wi-Fi. */
+    private val onLoggedIn: (Network) -> Unit = {},
+) {
     private val cm = ctx.getSystemService<ConnectivityManager>()
     private val waiting = mutableSetOf<Network>()
     private val auto = mutableSetOf<Network>()
@@ -279,6 +291,17 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         }
     }
 
+    /** From the ":portal" process. Forgets the Wi-Fi's state, so a later expiry is noticed again. */
+    fun loggedIn(network: Network) {
+        synchronized(waiting) {
+            waiting.remove(network)
+            auto.remove(network)
+            own.remove(network)
+            probed.remove(network)
+        }
+        onLoggedIn(network)
+    }
+
     private fun probe(network: Network) {
         synchronized(waiting) {
             if (network !in probed || network in waiting) return
@@ -317,6 +340,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             probes = Executors.newSingleThreadScheduledExecutor()
             cm.registerNetworkCallback(req, callback)
             registered = true
+            running = this
         } catch (e: Exception) {
             Log.w("WifiLogin", "watch failed: $e")
         }
@@ -329,6 +353,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         } catch (_: Exception) {
         }
         registered = false
+        if (running === this) running = null
         probes?.shutdownNow()
         probes = null
         synchronized(waiting) {
@@ -342,6 +367,11 @@ internal class WifiLoginWatcher(private val ctx: Context) {
     }
 
     companion object {
+        /** The watcher of the running VPN service (main process). */
+        @Volatile
+        var running: WifiLoginWatcher? = null
+            private set
+
         private val PROBE_DELAYS_S = listOf(3L, 12L, 30L)
 
         /** The Wi-Fi network now, for "Open Wi-Fi login page" in the app. */

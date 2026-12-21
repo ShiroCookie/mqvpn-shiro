@@ -19,6 +19,9 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -129,11 +132,18 @@ class SessionRecorder(
     private suspend fun tickLoop() {
         var n = 0
         while (true) {
-            current?.onTick(nanoClock(), stats.value, paths.value)
+            val seenStats = stats.value
+            val seenPaths = paths.value
+            current?.onTick(nanoClock(), seenStats, seenPaths)
             if (++n % CHECKPOINT_EVERY_TICKS == 0) {
                 current?.let { store.saveOngoing(it.snapshot(clock(), EndReason.INTERRUPTED)) }
             }
             delay(1_000)
+            // Idle tunnel: nothing to add up, so wake for the next change instead of every
+            // second. Total stays under the accumulator's 5 s gap (connected time).
+            withTimeoutOrNull(IDLE_EXTRA_MS) {
+                combine(stats, paths) { s, p -> s != seenStats || p != seenPaths }.first { it }
+            }
         }
     }
 
@@ -148,6 +158,7 @@ class SessionRecorder(
 
     private companion object {
         const val CHECKPOINT_EVERY_TICKS = 30
+        const val IDLE_EXTRA_MS = 3_000L
 
         fun modeLabel(s: DemoSettings): String = buildList {
             add(

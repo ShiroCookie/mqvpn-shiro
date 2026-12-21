@@ -2,8 +2,10 @@
 package com.mqvpn.app.service
 
 import android.content.Context
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.Build
 import androidx.core.content.getSystemService
 
 /**
@@ -24,6 +26,22 @@ internal object PortalNet {
         if (users.remove(user) && users.isEmpty()) {
             ctx.getSystemService<ConnectivityManager>()?.bindProcessToNetwork(null)
         }
+    }
+
+    /** A fixed private DNS server (Android setting), if any: login pages often can't load with it. */
+    fun privateDns(ctx: Context, net: Network?): String? {
+        if (net == null || Build.VERSION.SDK_INT < 28) return null
+        return ctx.getSystemService<ConnectivityManager>()?.getLinkProperties(net)?.privateDnsServerName
+    }
+
+    /** Tells the main process (WifiLoginWatcher) that the login worked, and Android to look again. */
+    fun loggedIn(ctx: Context, net: Network?) {
+        if (net == null) return
+        recheck(ctx, net)
+        ctx.sendBroadcast(
+            Intent(WifiLoginNotice.ACTION_LOGGED_IN).setClass(ctx, WifiLoginReceiver::class.java)
+                .putExtra(PortalService.EXTRA_NETWORK, net),
+        )
     }
 
     /**

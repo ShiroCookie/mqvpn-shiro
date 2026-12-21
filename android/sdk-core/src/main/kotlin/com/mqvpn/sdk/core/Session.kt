@@ -53,6 +53,7 @@ internal class Session(
 
     private val statsSampler = StatsSampler(STATS_INTERVAL_MS)
     private var lastReorderStatsMs = 0L
+    private val quiet = QuietDetector()
 
     val clientHandle: Long get() = tunnel?.clientHandle ?: 0L
 
@@ -115,6 +116,7 @@ internal class Session(
         if (statsSampler.shouldSample(now)) {
             val stats = t.getStats()
             val paths = t.getPaths()
+            quiet.onSample(paths.sumOf { it.bytesRx + it.bytesTx })
             SessionStore.publish(service) {
                 this.stats.value = stats
                 this.paths.value = paths
@@ -141,11 +143,29 @@ internal class Session(
     /**
      * Budget for the native engine loop (MqvpnConfig.nativeEngineLoop): up to
      * the next stats sample, at most 100 ms; 0 = loop in Kotlin (option off,
-     * or no TUN attached yet).
+     * no TUN attached yet, or nothing moved since the last sample: the Kotlin
+     * wait then sleeps until the next timer or packet, where the native loop
+     * would come back every 100 ms and keep an idle phone awake).
      */
     fun nativeRunMs(): Int {
-        if (tunPfd == null || !config.nativeEngineLoop) return 0
+        if (tunPfd == null || !config.nativeEngineLoop || quiet.isQuiet) return 0
         return statsSampler.capWait(NATIVE_RUN_MAX_MS, SystemClock.elapsedRealtime())
+    }
+
+    /**
+     * Takes [network]'s path down and adds it afresh. For a Wi-Fi that Android called
+     * validated before its login: every attempt on it failed, the library gave the path
+     * up for good, and no network event follows the login. No-op if it is not in use.
+     */
+    fun renewNetwork(network: android.net.Network) {
+        val m = monitor ?: return
+        val pm = pathManager ?: return
+        scope.launch(Dispatchers.IO) {
+            val path = m.activeNetworks[network] ?: return@launch
+            Log.i(TAG, "renewing the path on ${path.name}")
+            pm.handleEvent(com.mqvpn.sdk.network.NetworkEvent.Lost(path))
+            pm.handleEvent(com.mqvpn.sdk.network.NetworkEvent.Available(path))
+        }
     }
 
     fun handleBadFd(handle: Long) {
@@ -249,6 +269,18 @@ internal class Session(
         private const val STATS_INTERVAL_MS = 100L
         private const val NATIVE_RUN_MAX_MS = 100
         private const val REORDER_STATS_INTERVAL_MS = 1000L
+    }
+}
+
+/** Whether the path counters stood still between the last two stats samples. */
+internal class QuietDetector {
+    private var last = -1L
+    var isQuiet = false
+        private set
+
+    fun onSample(totalBytes: Long) {
+        isQuiet = totalBytes == last
+        last = totalBytes
     }
 }
 

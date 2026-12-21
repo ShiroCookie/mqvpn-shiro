@@ -68,7 +68,7 @@ android {
         // (own id, own settings, own VPN profile).
         debug {
             applicationIdSuffix = ".exp"
-            versionNameSuffix = "-exp36"
+            versionNameSuffix = "-exp37"
             // mqvpn-shiro releases: CI signs the exp build with the fork's own key
             // (MQVPN_KEYSTORE_* env); local builds keep the Android debug key.
             if (haveSigning) signingConfig = signingConfigs.getByName("release")
@@ -125,7 +125,7 @@ dependencies {
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     // QR codes for the WireGuard gateway's device setup
-    implementation("com.google.zxing:core:3.5.3")
+    implementation("com.google.zxing:core:3.5.4")
 
     // Test
     testImplementation("junit:junit:4.13.2")

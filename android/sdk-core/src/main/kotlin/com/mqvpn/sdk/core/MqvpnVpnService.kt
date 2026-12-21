@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 
 /**
  * Abstract VPN service base class for mqvpn Android SDK.
@@ -43,7 +45,8 @@ abstract class MqvpnVpnService : VpnService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     /** Screen state for the native idle sleep and the wake-up probe. */
-    @Volatile private var screenOn = true
+    private val _screenOn = MutableStateFlow(true)
+    protected val screenOn: StateFlow<Boolean> = _screenOn
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val on = when (intent.action) {
@@ -51,7 +54,7 @@ abstract class MqvpnVpnService : VpnService() {
                 Intent.ACTION_SCREEN_OFF -> false
                 else -> return
             }
-            screenOn = on
+            _screenOn.value = on
             executor.enqueue { pushScreenState() }
         }
     }
@@ -59,7 +62,7 @@ abstract class MqvpnVpnService : VpnService() {
     /** Engine thread: tell the running session's client the screen state. */
     private fun pushScreenState() {
         val c = session?.clientHandle ?: 0L
-        if (c != 0L) NativeBridge.clientSetScreenOn(c, screenOn)
+        if (c != 0L) NativeBridge.clientSetScreenOn(c, screenOn.value)
     }
 
     // --- Lifecycle ---
@@ -76,7 +79,7 @@ abstract class MqvpnVpnService : VpnService() {
             onBadFd = { handle -> session?.handleBadFd(handle) },
             nativeRunMsFn = { session?.nativeRunMs() ?: 0 })
         executor.start()
-        screenOn = getSystemService(PowerManager::class.java)?.isInteractive != false
+        _screenOn.value = getSystemService(PowerManager::class.java)?.isInteractive != false
         runCatching {
             ContextCompat.registerReceiver(this, screenReceiver,
                 IntentFilter().apply {
@@ -253,6 +256,11 @@ abstract class MqvpnVpnService : VpnService() {
                 onResult(NativeBridge.clientUdpAssocAttach(c, fd, clientIp, blockPort))
             }
         }
+    }
+
+    /** After a login on [network]: add its path afresh (see Session.renewNetwork). */
+    fun renewNetwork(network: android.net.Network) {
+        executor.enqueue { session?.renewNetwork(network) }
     }
 
     fun closeUdpAssoc(id: Int) {

@@ -28,4 +28,15 @@ class StatsSamplerTest {
         assertEquals(5, s.capWait(5, 1_010))
         assertEquals(1, s.capWait(25_000, 1_200)) // overdue: wake now, not 0
     }
+
+    @Test
+    fun quietOnlyWhenTheCountersStandStill() {
+        val q = QuietDetector()
+        q.onSample(0)
+        assertFalse(q.isQuiet) // first sample: unknown, keep the fast loop
+        q.onSample(0)
+        assertTrue(q.isQuiet)
+        q.onSample(1_500)
+        assertFalse(q.isQuiet)
+    }
 }

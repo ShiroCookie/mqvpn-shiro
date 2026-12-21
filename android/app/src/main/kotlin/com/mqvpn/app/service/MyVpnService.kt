@@ -33,6 +33,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.net.InetAddress
 
@@ -55,7 +57,12 @@ class MyVpnService : MqvpnVpnService() {
         createNotificationChannel()
     }
 
-    private val wifiLogin by lazy { WifiLoginWatcher(this) }
+    private val wifiLogin by lazy {
+        WifiLoginWatcher(this) { net ->
+            // not while connecting: the client retries that by itself
+            if (MqvpnManager(this).vpnState.value is MqvpnState.Connected) renewNetwork(net)
+        }
+    }
 
     override fun onDestroy() {
         wifiLogin.stop()
@@ -340,6 +347,8 @@ class MyVpnService : MqvpnVpnService() {
                         }
                     }
                     delay(LIVE_INTERVAL_MS)
+                    // screen off: nobody reads it; keep the totals going, but wake rarely
+                    if (!screenOn.value) withTimeoutOrNull(LIVE_SCREEN_OFF_EXTRA_MS) { screenOn.first { it } }
                 }
             }
         }
@@ -410,5 +419,6 @@ class MyVpnService : MqvpnVpnService() {
         private const val REQUEST_DISCONNECT = 1
         private const val REQUEST_OPEN = 2
         private const val LIVE_INTERVAL_MS = 2_000L
+        private const val LIVE_SCREEN_OFF_EXTRA_MS = 13_000L
     }
 }
