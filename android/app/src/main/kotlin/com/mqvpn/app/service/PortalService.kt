@@ -89,6 +89,16 @@ class PortalService : Service() {
                     val seq = ++pageSeq
                     main.postDelayed({ if (seq == pageSeq) onPage(url) }, 1500)
                 }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: android.webkit.WebResourceRequest,
+                    error: android.webkit.WebResourceError,
+                ) {
+                    if (request.isForMainFrame) {
+                        PortalLog.add(this@PortalService, "  load error ${request.url.host}: ${error.description}")
+                    }
+                }
             }
             loadUrl(url ?: CaptiveProbe.START_URL)
         }

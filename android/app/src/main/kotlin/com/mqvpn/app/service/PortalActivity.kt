@@ -72,6 +72,16 @@ class PortalActivity : Activity() {
                     PortalLog.add(this@PortalActivity, "  page $host")
                     view.evaluateJavascript(record, null)
                 }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: android.webkit.WebResourceRequest,
+                    error: android.webkit.WebResourceError,
+                ) {
+                    if (request.isForMainFrame) {
+                        PortalLog.add(this@PortalActivity, "  load error ${request.url.host}: ${error.description}")
+                    }
+                }
             }
             loadUrl(url)
         }

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Wi-Fi login pages (captive portals) are plain HTTP: the portal can only catch an
+  unencrypted request. Our own portal check (CaptiveProbe) and the login page window
+  (PortalService/PortalActivity) load http:// pages on arbitrary hosts, so cleartext
+  must be allowed app-wide (the setting is per app, not per process). The tunnel itself
+  is QUIC/TLS and not affected; the hotspot proxy uses raw sockets.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

@@ -28,7 +28,7 @@ internal object CaptiveProbe {
 
     fun describe(r: Result): String = when (r) {
         Result.Open -> "open"
-        Result.Unknown -> "no answer"
+        Result.Unknown -> "no answer" + (lastError?.let { " ($it)" } ?: "")
         is Result.Portal -> "login page at ${r.url}"
     }
 
@@ -81,7 +81,12 @@ internal object CaptiveProbe {
         } finally {
             conn.disconnect()
         }
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        lastError = e.toString().take(160)
         Result.Unknown
     }
+
+    /** Why the last check page failed (for PortalLog). */
+    @Volatile
+    var lastError: String? = null
 }
