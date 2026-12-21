@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Indigo tile with a white shield (same look as the Linux GUI's brand mark). -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#6366F1" android:pathData="M24,14h60a10,10 0,0 1,10 10v60a10,10 0,0 1,-10 10h-60a10,10 0,0 1,-10 -10v-60a10,10 0,0 1,10 -10z" />
-    <path android:fillColor="#FFFFFF" android:pathData="M54,28l20,8v16c0,13 -9,22 -20,27c-11,-5 -20,-14 -20,-27v-16z" />
-    <path android:fillColor="#6366F1" android:pathData="M46,52l6,6l11,-12l3,3l-14,15l-9,-9z" />
-</vector>

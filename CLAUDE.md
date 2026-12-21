@@ -17,7 +17,6 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
 | `wg/` | Rust-Staticlib (boringtun) für das WireGuard-Gateway der Android-App (exp20), C-ABI `mqvpn_wgc_*` |
-| `android/tabproxy/` | Tablet-App „mqvpn Proxy“ (`org.mqvpn.tabproxy`): VpnService + tun2proxy (Rust, `rust/`), schickt das ganze Gerät über den SOCKS5-Proxy der Handy-App; Proxy = WLAN-Gateway automatisch, Login-Vorabprüfung, Live-Rate – siehe README dort |
 | `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client (seit 15.12.2026 auch Kill-Switch, Reserve-Modus Haupt/Reserve je Leitung = `failover`/`BackupPath`, `mqvpn://`-Import, signiertes Auto-Update `src/update.rs`: Secret `UPDATE_SIGNING_KEY` = Ed25519-PEM, Workflow signiert das Desktop-Paket (`.sig`) und baut den Hex-Pubkey + Release-Tag per `MQVPN_UPDATE_PUBKEY`/`MQVPN_RELEASE_TAG` ein; HTTPS über ureq mit System-CA-Bundle): Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Reiter Übersicht/Statistik/Einstellungen (Statuskarte mit 60-s-Verlauf, Leitungskarten mit Schalter, Sitzungen, Spitze, Verteilung pro Leitung), Akzentfarbe Indigo, Lucide-Icons über eigenes `AssetSource`, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
 ## Git
@@ -61,7 +60,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   nicht (#1128), sendmmsg nach `dgram_write_notify` (#174). Labor alt → neu: zickiges WLAN 8 % Verlust, 4 Läufe
   62,4 → 65,0 Mbit/s, Call gleich, ohne Leitungslimit runter gleich, hoch 4,3 statt 4,4 Gbit/s ohne TCP boost
   (Streuung groß, bei uns ohne Belang). `lab/max_test.sh` & Co. nie mit dem Binärpfad in der eigenen Kommandozeile starten (`pkill -f`).
-- Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui + tabproxy; curve25519-dalek 4.1.3
+- Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
 - Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
@@ -159,7 +158,7 @@ exp21: **HTTP-Proxy + SOCKS-UDP in C.** Der Proxy-Port spricht SOCKS5 *und* HTTP
 65000+Slot je Assoziation, Antworten per `wg_gateway_takes()`-Haken vor `tun_output`), sonst Kotlin wie bisher.
 WireGuard-NAT dafür auf 61000–64999 verkleinert. Labor (`lab/socks_lane_probe.c` kann jetzt HTTP CONNECT + UDP ASSOCIATE,
 `lab/socks_udp_client.py`): UDP-Echo 57,6 Mbit/s ohne Verlust, HTTP CONNECT ~97 Mbit/s auf 80+50.
-Browser schicken über Proxys kein UDP (QUIC aus) – SOCKS-UDP nützt v. a. der Tablet-App.
+Browser schicken über Proxys kein UDP (QUIC aus) – SOCKS-UDP nützt nur Programmen, die es selbst können. Die Tablet-App „mqvpn Proxy“ (`android/tabproxy/`, tun2proxy) ist seit 22.12.2026 entfernt: das Tablet nutzt das WireGuard-Gateway (exp20). Letzter Stand: Commit `ee0000b7`.
 
 exp22: **IPv6 als Transport pro Leitung + SOCKS-UDP mit IPv6-Zielen.** Kern: `mqvpn_client_set_path_peer(handle, addr)`
 (eigene Server-Adresse je Pfad; xquic sieht weiter die Verbindungsadresse – beim Empfang wird der Absender durch
