@@ -3,15 +3,19 @@ package com.mqvpn.app.service
 import android.annotation.SuppressLint
 import android.app.Service
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
+import android.view.View
+import android.webkit.SslErrorHandler
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.getSystemService
@@ -42,6 +46,9 @@ class PortalService : Service() {
     private var recipe: List<PortalStep>? = null
     private var cursor = 0
     private var pageSeq = 0
+    /** Looks at a page that found nothing to press (yet), and failed page loads. */
+    private var misses = 0
+    private var loadErrors = 0
     private val checker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -65,14 +72,15 @@ class PortalService : Service() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun start(net: Network, url: String?, allowed: List<String>) {
-        val cm = getSystemService<ConnectivityManager>() ?: return stopSelf()
-        if (!cm.bindProcessToNetwork(net)) {
-            Log.w(TAG, "cannot use the Wi-Fi network")
+        if (!PortalNet.acquire(this, this, net)) {
+            PortalLog.add(this, "auto-login: cannot use the Wi-Fi network")
             return stopSelf()
         }
         network = net
         hosts = allowed
         steps = 0
+        misses = 0
+        loadErrors = 0
         portalHost = null
         startUrl = url
         clicked = false
@@ -81,10 +89,28 @@ class PortalService : Service() {
         finished = false
         PortalLog.add(this, "auto-login started (${url ?: "Android's portal check"})")
         web = WebView(this).apply {
+            // Never attached to a window: without a size the page is 0 px wide, and
+            // full-width buttons count as invisible.
+            val dm = resources.displayMetrics
+            val w = maxOf(dm.widthPixels, 720)
+            val h = maxOf(dm.heightPixels, 1280)
+            measure(
+                View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY),
+            )
+            layout(0, 0, w, h)
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webViewClient = object : WebViewClient() {
+                private var failed = false
+
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    failed = false
+                }
+
                 override fun onPageFinished(view: WebView, url: String) {
+                    if (failed) return // the browser's own error page
                     // let scripts on the page settle before looking at it
                     val seq = ++pageSeq
                     main.postDelayed({ if (seq == pageSeq) onPage(url) }, 1500)
@@ -96,8 +122,19 @@ class PortalService : Service() {
                     error: android.webkit.WebResourceError,
                 ) {
                     if (request.isForMainFrame) {
+                        failed = true
                         PortalLog.add(this@PortalService, "  load error ${request.url.host}: ${error.description}")
+                        // right after joining, the Wi-Fi is often not ready yet
+                        if (!clicked && ++loadErrors <= MAX_LOAD_ERRORS) {
+                            main.postDelayed({ if (!finished) web?.loadUrl(startUrl ?: CaptiveProbe.START_URL) }, 4000)
+                        }
                     }
+                }
+
+                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+                    PortalLog.add(this@PortalService, "  bad certificate on ${Uri.parse(error.url).host} (${error.primaryError})")
+                    handler.cancel()
+                    main.post { finish(ok = false, why = "the login page has an invalid certificate") }
                 }
             }
             loadUrl(url ?: CaptiveProbe.START_URL)
@@ -125,6 +162,7 @@ class PortalService : Service() {
     }
 
     private fun handle(host: String) {
+        if (finished) return
         if (portalHost == null) portalHost = host
         val learned = recipe ?: PortalRecipes.find(this, host)?.second?.also {
             recipe = it
@@ -140,6 +178,7 @@ class PortalService : Service() {
         if (++steps > MAX_STEPS) return
         val js = assets.open("portal_accept.js").bufferedReader().use { it.readText() }
         web?.evaluateJavascript(js) { raw ->
+            if (finished) return@evaluateJavascript
             val r = try {
                 JSONObject(JSONTokener(raw).nextValue() as String)
             } catch (e: Exception) {
@@ -153,7 +192,10 @@ class PortalService : Service() {
                     Log.i(TAG, "$host: pressed \"${r.optString("detail")}\"")
                 }
                 "needs_input" -> finish(ok = false, why = "the page wants an entry (${r.optString("detail")})")
-                else -> if (steps == 1) finish(ok = false, why = "no accept button found")
+                else -> if (!clicked) {
+                    steps--
+                    lookAgain("no accept button found") { handle(host) }
+                }
             }
         }
     }
@@ -174,7 +216,8 @@ class PortalService : Service() {
             if (finished) return@evaluateJavascript
             PortalLog.add(this, "  learned steps on $host: $done of ${learned.size - cursor} done")
             if (done == 0) {
-                if (!clicked) finish(ok = false, why = "the learned button is not on the page any more")
+                steps--
+                lookAgain("the learned button is not on the page any more") { replay(host, learned) }
                 return@evaluateJavascript
             }
             cursor += done
@@ -183,6 +226,13 @@ class PortalService : Service() {
             // a button that stays on the same page: go on after a moment
             if (cursor < learned.size) main.postDelayed({ if (seq == pageSeq && !finished) replay(host, learned) }, 2500)
         }
+    }
+
+    /** Pages built by scripts show their button late: look a few more times before giving up. */
+    private fun lookAgain(why: String, again: () -> Unit) {
+        if (++misses >= MAX_MISSES) return finish(ok = false, why = why)
+        val seq = pageSeq
+        main.postDelayed({ if (seq == pageSeq && !finished) again() }, 2000)
     }
 
     /**
@@ -214,7 +264,10 @@ class PortalService : Service() {
         val host = portalHost ?: "Wi-Fi"
         PortalLog.add(this, "auto-login " + when (ok) { true -> "done"; false -> "failed: $why"; null -> "stopped" })
         when (ok) {
-            true -> WifiLoginNotice.done(this, auto = true, host = host)
+            true -> {
+                PortalNet.recheck(this, network)
+                WifiLoginNotice.done(this, auto = true, host = host)
+            }
             false -> {
                 Log.w(TAG, "$host: $why")
                 WifiLoginNotice.manual(this, network, startUrl, host, why)
@@ -223,7 +276,7 @@ class PortalService : Service() {
         }
         web?.destroy()
         web = null
-        getSystemService<ConnectivityManager>()?.bindProcessToNetwork(null)
+        PortalNet.release(this, this)
         stopSelf()
     }
 
@@ -254,6 +307,8 @@ class PortalService : Service() {
         fun isCheckHost(host: String) = host == "connectivitycheck.gstatic.com" ||
             host == "captive.apple.com" || host == "detectportal.firefox.com"
         private const val MAX_STEPS = 4
+        private const val MAX_MISSES = 5
+        private const val MAX_LOAD_ERRORS = 4
         private var REPLAY_JS: String? = null
 
         /** True when a check page shows something else (a portal answering in its place). */

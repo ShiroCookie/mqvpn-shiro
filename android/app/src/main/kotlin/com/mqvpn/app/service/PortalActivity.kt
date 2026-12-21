@@ -4,18 +4,20 @@ package com.mqvpn.app.service
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
-import android.net.ConnectivityManager
+import android.content.Intent
 import android.net.Network
 import android.net.Uri
+import android.net.http.SslError
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
+import android.webkit.SslErrorHandler
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
-import androidx.core.content.getSystemService
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -51,18 +53,18 @@ class PortalActivity : Activity() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(PortalService.EXTRA_NETWORK)
         }
-        val cm = getSystemService<ConnectivityManager>()
-        if (net == null || cm == null || !cm.bindProcessToNetwork(net)) {
+        if (net == null || !PortalNet.acquire(this, this, net)) {
             PortalLog.add(this, "login page: no Wi-Fi to open it on")
             finish()
             return
         }
         network = net
-        val url = intent.getStringExtra(PortalService.EXTRA_URL) ?: CaptiveProbe.START_URL
-        PortalLog.add(this, "login page opened by hand ($url)")
+        // by hand now: a running auto-login must not press buttons at the same time
+        stopService(Intent(this, PortalService::class.java))
         PortalService.webViewDir()
         val record = assets.open("portal_record.js").bufferedReader().use { it.readText() }
         web = WebView(this).apply {
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             addJavascriptInterface(Learn(), "MqvpnLearn")
@@ -82,12 +84,49 @@ class PortalActivity : Activity() {
                         PortalLog.add(this@PortalActivity, "  load error ${request.url.host}: ${error.description}")
                     }
                 }
+
+                override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) =
+                    askCertificate(handler, error)
             }
-            loadUrl(url)
         }
         setContentView(web)
         Toast.makeText(this, "Log in as usual – mqvpn can remember the clicks for next time", Toast.LENGTH_LONG).show()
-        main.postDelayed(::poll, 2000)
+        openPortal(net, intent.getStringExtra(PortalService.EXTRA_URL))
+    }
+
+    /** Known portal address, else ask all check pages: Google's alone may come through (then: a blank page). */
+    private fun openPortal(net: Network, known: String?) {
+        checker.execute {
+            val r = if (known == null) CaptiveProbe.run(net) else null
+            main.post {
+                if (closed) return@post
+                val url = known ?: (r as? CaptiveProbe.Result.Portal)?.url ?: CaptiveProbe.START_URL
+                PortalLog.add(
+                    this,
+                    "login page opened by hand ($url)" + (r?.let { ", own check says ${CaptiveProbe.describe(it)}" } ?: ""),
+                )
+                if (r == CaptiveProbe.Result.Open) {
+                    web?.loadData("<h3>No login page</h3><p>This Wi-Fi lets everything through right now.</p>", "text/html", "utf-8")
+                } else {
+                    web?.loadUrl(url)
+                }
+                main.postDelayed(::poll, 2000)
+            }
+        }
+    }
+
+    /** Hotspots often have broken certificates; like Android's own login page: ask, never silently. */
+    private fun askCertificate(handler: SslErrorHandler, error: SslError) {
+        val host = Uri.parse(error.url).host
+        PortalLog.add(this, "  bad certificate on $host (${error.primaryError})")
+        if (isFinishing) return handler.cancel()
+        AlertDialog.Builder(this)
+            .setTitle("Certificate problem")
+            .setMessage("The login page on $host can't prove who it is. Only go on if you don't enter a password there.")
+            .setPositiveButton("Continue anyway") { _, _ -> handler.proceed() }
+            .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
+            .setOnCancelListener { handler.cancel() }
+            .show()
     }
 
     /** Called from the page's JavaScript (a WebView thread). */
@@ -136,6 +175,7 @@ class PortalActivity : Activity() {
     private fun loggedIn() {
         closed = true
         PortalLog.add(this, "login page: Wi-Fi open now")
+        PortalNet.recheck(this, network)
         WifiLoginNotice.done(this, auto = false)
         val learned = PortalRecipes.tidy(steps)
         val where = site ?: learned.firstOrNull()?.host?.let(WifiLoginPrefs::approvable)
@@ -173,7 +213,7 @@ class PortalActivity : Activity() {
         checker.shutdownNow()
         web?.destroy()
         web = null
-        getSystemService<ConnectivityManager>()?.bindProcessToNetwork(null)
+        PortalNet.release(this, this)
         super.onDestroy()
     }
 }

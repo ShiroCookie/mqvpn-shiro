@@ -40,6 +40,11 @@ class CaptiveProbeTest {
     }
 
     @Test
+    fun authenticationRequiredIsPortal() {
+        assertEquals(Result.Portal(google), CaptiveProbe.classify(google, 511, null, ""))
+    }
+
+    @Test
     fun errorsAreUnknown() {
         assertEquals(Result.Unknown, CaptiveProbe.classify(apple, 302, null, ""))
         assertEquals(Result.Unknown, CaptiveProbe.classify(apple, 503, null, "busy"))

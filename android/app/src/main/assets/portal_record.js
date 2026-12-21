@@ -26,12 +26,12 @@
       text: txt(el), href: tag === 'a' ? (el.getAttribute('href') || '') : '',
       checked: (type === 'checkbox' || type === 'radio') ? !!el.checked : null
     };
-    try { MqvpnLearn.click(location.host, JSON.stringify(step)); } catch (x) {}
+    try { MqvpnLearn.click(location.hostname, JSON.stringify(step)); } catch (x) {}
   }, true);
   document.addEventListener('input', function (e) {
     var el = e.target;
     if (el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && TEXTY.test(el.type || 'text')))) {
-      try { MqvpnLearn.typed(location.host); } catch (x) {}
+      try { MqvpnLearn.typed(location.hostname); } catch (x) {}
     }
   }, true);
 })();

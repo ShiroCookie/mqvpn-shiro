@@ -39,6 +39,7 @@ internal object CaptiveProbe {
     fun classify(url: String, code: Int, location: String?, body: String): Result {
         val check = CHECKS.firstOrNull { it.url == url } ?: return Result.Unknown
         if (check.ok(code, body)) return Result.Open
+        if (code == 511) return Result.Portal(url) // Network Authentication Required
         if (code in 300..399) {
             if (location.isNullOrBlank()) return Result.Unknown
             return Result.Portal(URL(URL(url), location).toString())
@@ -50,6 +51,7 @@ internal object CaptiveProbe {
     /** Any portal answer wins (some portals let one check through); blocking, call off the main thread. */
     fun run(network: Network?): Result {
         var open = false
+        lastError = null
         for (c in CHECKS) {
             when (val r = fetch(network, c.url)) {
                 is Result.Portal -> return r

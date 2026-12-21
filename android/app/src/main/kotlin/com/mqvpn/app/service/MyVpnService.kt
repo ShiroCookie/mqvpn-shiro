@@ -100,6 +100,9 @@ class MyVpnService : MqvpnVpnService() {
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
 
+        // Before the tunnel is up: with only a login Wi-Fi around it could never come up.
+        if (config.wifiLoginBypass) wifiLogin.start() else wifiLogin.stop()
+
         if (restart) restartTunnel(config) else startTunnel(config)
         return START_STICKY
     }

@@ -349,7 +349,11 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             val cm = ctx.getSystemService<ConnectivityManager>() ?: return null
             @Suppress("DEPRECATION")
             return cm.allNetworks.firstOrNull { n ->
-                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                // the VPN also reports Wi-Fi as a transport when it runs over it
+                val caps = cm.getNetworkCapabilities(n)
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             }
         }
 
