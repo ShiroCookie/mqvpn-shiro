@@ -26,6 +26,12 @@ internal object CaptiveProbe {
         Check("http://detectportal.firefox.com/success.txt") { code, body -> code == 200 && body.startsWith("success") },
     )
 
+    fun describe(r: Result): String = when (r) {
+        Result.Open -> "open"
+        Result.Unknown -> "no answer"
+        is Result.Portal -> "login page at ${r.url}"
+    }
+
     /** First check URL – what the login WebView loads when no portal URL is known. */
     val START_URL: String get() = CHECKS.first().url
 

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -598,11 +599,29 @@ private fun WifiAutoAcceptRows(editable: Boolean) {
         auto = v
         com.mqvpn.app.service.WifiLoginPrefs.setAutoAccept(ctx, v)
     }
+    var learned by remember { mutableStateOf(com.mqvpn.app.service.PortalRecipes.all(ctx)) }
+    var showLog by remember { mutableStateOf(false) }
+    var noWifi by remember { mutableStateOf(false) }
     if (auto) {
         Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
             Text("Accepted automatically on", color = c.t2, fontSize = 12.sp)
-            if (hosts.isEmpty()) Text("No portals yet", color = c.t2, fontSize = 12.sp)
-            for (h in hosts) {
+            if (hosts.isEmpty() && learned.isEmpty()) Text("No portals yet", color = c.t2, fontSize = 12.sp)
+            for ((site, steps) in learned.toSortedMap()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(site, color = c.text, fontSize = 13.sp)
+                        Text(
+                            "learned: " + steps.joinToString(", ") { it.describe() },
+                            color = c.t2, fontSize = 11.5.sp, lineHeight = 15.sp,
+                        )
+                    }
+                    TextButton({
+                        com.mqvpn.app.service.PortalRecipes.remove(ctx, site)
+                        learned = com.mqvpn.app.service.PortalRecipes.all(ctx)
+                    }, enabled = editable) { Text("Remove", color = c.accent, fontSize = 12.sp) }
+                }
+            }
+            for (h in hosts.filter { it !in learned.keys }) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(h, color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     TextButton({
@@ -612,5 +631,61 @@ private fun WifiAutoAcceptRows(editable: Boolean) {
                 }
             }
         }
+    }
+    Hairline()
+    Row(
+        Modifier.fillMaxWidth().clickable {
+            noWifi = !com.mqvpn.app.service.WifiLoginWatcher.openLoginPage(ctx)
+        }.padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Open Wi-Fi login page", color = c.text, fontSize = 13.sp)
+            Text(
+                if (noWifi) "No Wi-Fi connected"
+                else "Over the Wi-Fi, around the VPN. mqvpn remembers your clicks and can do them by itself next time",
+                color = c.t2, fontSize = 12.sp, lineHeight = 16.sp,
+            )
+        }
+        Text("›", color = c.t2, fontSize = 18.sp)
+    }
+    Hairline()
+    Row(
+        Modifier.fillMaxWidth().clickable { showLog = true }.padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text("Wi-Fi login log", color = c.text, fontSize = 13.sp)
+            Text("What mqvpn saw and did on login pages – copy it when one fails", color = c.t2, fontSize = 12.sp)
+        }
+        Text("›", color = c.t2, fontSize = 18.sp)
+    }
+    if (showLog) {
+        val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+        var text by remember { mutableStateOf(com.mqvpn.app.service.PortalLog.read(ctx).ifBlank { "Nothing yet." }) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showLog = false },
+            title = { Text("Wi-Fi login log") },
+            text = {
+                Text(
+                    text,
+                    fontSize = 11.sp, lineHeight = 14.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton({ clip.setText(androidx.compose.ui.text.AnnotatedString(text)) }) { Text("Copy") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton({
+                        com.mqvpn.app.service.PortalLog.clear(ctx)
+                        text = "Nothing yet."
+                    }) { Text("Clear") }
+                    TextButton({ showLog = false }) { Text("Close") }
+                }
+            },
+        )
     }
 }

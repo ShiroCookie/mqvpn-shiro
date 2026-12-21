@@ -3,22 +3,31 @@ package com.mqvpn.app.service
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.core.content.getSystemService
+import org.json.JSONObject
 import java.util.concurrent.Executors
 
 /**
  * The Wi-Fi login page by hand, shown by mqvpn itself (process ":portal", bound to the
  * Wi-Fi). Needed when Android saw no portal – then its own "Sign in to network" page
  * never comes, and a browser would go through the VPN and never see the login page.
- * Closes by itself once the check pages come through.
+ *
+ * Learning mode: assets/portal_record.js reports each click (never what is typed).
+ * When the login works, mqvpn offers to do the same clicks by itself next time
+ * (PortalRecipes, replayed by PortalService). Closes by itself once the check pages
+ * come through.
  */
 class PortalActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
@@ -26,8 +35,13 @@ class PortalActivity : Activity() {
     private var web: WebView? = null
     private var network: Network? = null
     private var closed = false
+    private var sawPortal = false
+    private var firstCheck = true
+    private val steps = mutableListOf<PortalStep>()
+    private var typed = false
+    private var site: String? = null
 
-    @SuppressLint("SetJavaScriptEnabled")
+    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "Wi-Fi login"
@@ -39,19 +53,57 @@ class PortalActivity : Activity() {
         }
         val cm = getSystemService<ConnectivityManager>()
         if (net == null || cm == null || !cm.bindProcessToNetwork(net)) {
+            PortalLog.add(this, "login page: no Wi-Fi to open it on")
             finish()
             return
         }
         network = net
+        val url = intent.getStringExtra(PortalService.EXTRA_URL) ?: CaptiveProbe.START_URL
+        PortalLog.add(this, "login page opened by hand ($url)")
         PortalService.webViewDir()
+        val record = assets.open("portal_record.js").bufferedReader().use { it.readText() }
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
-            webViewClient = WebViewClient()
-            loadUrl(intent.getStringExtra(PortalService.EXTRA_URL) ?: CaptiveProbe.START_URL)
+            addJavascriptInterface(Learn(), "MqvpnLearn")
+            webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView, url: String) {
+                    val host = Uri.parse(url).host?.lowercase() ?: return
+                    PortalLog.add(this@PortalActivity, "  page $host")
+                    view.evaluateJavascript(record, null)
+                }
+            }
+            loadUrl(url)
         }
         setContentView(web)
-        main.postDelayed(::poll, 4000)
+        Toast.makeText(this, "Log in as usual – mqvpn can remember the clicks for next time", Toast.LENGTH_LONG).show()
+        main.postDelayed(::poll, 2000)
+    }
+
+    /** Called from the page's JavaScript (a WebView thread). */
+    private inner class Learn {
+        @JavascriptInterface
+        fun click(host: String, json: String) {
+            val step = try {
+                PortalStep.fromJson(host.lowercase(), JSONObject(json))
+            } catch (_: Exception) {
+                return
+            }
+            main.post {
+                steps += step
+                sawPortal = true
+                if (site == null && !PortalService.isCheckHost(step.host)) site = WifiLoginPrefs.approvable(step.host)
+                PortalLog.add(this@PortalActivity, "  learned: ${step.describe()} on ${step.host}")
+            }
+        }
+
+        @JavascriptInterface
+        fun typed(host: String) {
+            main.post {
+                if (!typed) PortalLog.add(this@PortalActivity, "  something typed on $host – not repeatable")
+                typed = true
+            }
+        }
     }
 
     private fun poll() {
@@ -61,14 +113,42 @@ class PortalActivity : Activity() {
             val open = CaptiveProbe.run(net) == CaptiveProbe.Result.Open
             main.post {
                 if (closed) return@post
-                if (open) {
-                    WifiLoginNotice.done(this, auto = false)
-                    finish()
-                } else {
-                    main.postDelayed(::poll, 3000)
+                if (firstCheck) {
+                    firstCheck = false
+                    if (!open) sawPortal = true
+                    else Toast.makeText(this, "This Wi-Fi lets everything through right now", Toast.LENGTH_SHORT).show()
                 }
+                if (open && sawPortal) loggedIn() else main.postDelayed(::poll, 2500)
             }
         }
+    }
+
+    private fun loggedIn() {
+        closed = true
+        PortalLog.add(this, "login page: Wi-Fi open now")
+        WifiLoginNotice.done(this, auto = false)
+        val learned = PortalRecipes.tidy(steps)
+        val where = site ?: learned.firstOrNull()?.host?.let(WifiLoginPrefs::approvable)
+        if (learned.isEmpty() || where == null || isFinishing) return finish()
+        if (typed) {
+            Toast.makeText(this, "This login needs typing – mqvpn can't do it alone", Toast.LENGTH_LONG).show()
+            return finish()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Do this by itself next time?")
+            .setMessage(
+                "On $where mqvpn would:\n\n" + learned.joinToString("\n") { "• " + it.describe() } +
+                    "\n\nIt only repeats these clicks – it never types anything.",
+            )
+            .setPositiveButton("Yes, automatically") { _, _ ->
+                PortalRecipes.save(this, where, learned)
+                PortalLog.add(this, "learned ${learned.size} step(s) for $where")
+                Toast.makeText(this, "Learned – next time mqvpn logs in on $where", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+            .setNegativeButton("No") { _, _ -> finish() }
+            .setOnCancelListener { finish() }
+            .show()
     }
 
     @Deprecated("Deprecated in Java")

@@ -15,6 +15,7 @@ import android.util.Log
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.core.content.getSystemService
+import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -24,7 +25,8 @@ import org.json.JSONTokener
  * network, so the page loads over the hotel/train Wi-Fi and the rest of the app
  * (tunnel, hotspot proxy) is untouched. A hidden WebView loads the portal and runs
  * assets/portal_accept.js, which ticks terms boxes and presses the accept button but
- * never types anything. Success = Android marks the Wi-Fi validated.
+ * never types anything; clicks learned in PortalActivity (PortalRecipes) are replayed
+ * instead where there are some. Success = the check pages come through.
  */
 class PortalService : Service() {
     private val main = Handler(Looper.getMainLooper())
@@ -36,6 +38,10 @@ class PortalService : Service() {
     private var startUrl: String? = null
     private var clicked = false
     private var finished = true
+    /** Learned clicks for this portal (PortalRecipes) and how far they got. */
+    private var recipe: List<PortalStep>? = null
+    private var cursor = 0
+    private var pageSeq = 0
     private val checker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -70,14 +76,18 @@ class PortalService : Service() {
         portalHost = null
         startUrl = url
         clicked = false
+        recipe = null
+        cursor = 0
         finished = false
+        PortalLog.add(this, "auto-login started (${url ?: "Android's portal check"})")
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String) {
                     // let scripts on the page settle before looking at it
-                    main.postDelayed({ onPage(url) }, 1500)
+                    val seq = ++pageSeq
+                    main.postDelayed({ if (seq == pageSeq) onPage(url) }, 1500)
                 }
             }
             loadUrl(url ?: CaptiveProbe.START_URL)
@@ -89,10 +99,31 @@ class PortalService : Service() {
     private fun onPage(url: String) {
         if (finished) return
         val host = Uri.parse(url).host?.lowercase() ?: return
-        if (isCheckHost(host)) return // not redirected (yet)
-        portalHost = host
+        PortalLog.add(this, "  page $host")
+        if (isCheckHost(host)) {
+            // Either not redirected (yet), or the portal answers in place of the check
+            // page (DNS points it at the portal): then its page is the login page.
+            web?.evaluateJavascript(IN_PLACE_JS) { raw ->
+                if (!finished && raw == "true") {
+                    PortalLog.add(this, "  portal answers in place on $host")
+                    handle(host)
+                }
+            }
+            return
+        }
+        handle(host)
+    }
+
+    private fun handle(host: String) {
+        if (portalHost == null) portalHost = host
+        val learned = recipe ?: PortalRecipes.find(this, host)?.second?.also {
+            recipe = it
+            PortalLog.add(this, "  using ${it.size} learned step(s)")
+        }
+        if (learned != null) return replay(host, learned)
         if (!WifiLoginPrefs.matches(hosts, host)) {
             // not approved: ask the user once, with "always accept on <host>"
+            PortalLog.add(this, "  $host not approved – asking")
             WifiLoginNotice.askConsent(this, network!!, host, startUrl)
             return finish(ok = null)
         }
@@ -104,6 +135,7 @@ class PortalService : Service() {
             } catch (e: Exception) {
                 null
             }
+            PortalLog.add(this, "  script on $host: ${r?.optString("action") ?: "error"} ${r?.optString("detail").orEmpty()}")
             when (r?.optString("action")) {
                 "clicked" -> {
                     clicked = true
@@ -113,6 +145,33 @@ class PortalService : Service() {
                 "needs_input" -> finish(ok = false, why = "the page wants an entry (${r.optString("detail")})")
                 else -> if (steps == 1) finish(ok = false, why = "no accept button found")
             }
+        }
+    }
+
+    /** Next learned steps on this page; a button that loads no new page is retried. */
+    private fun replay(host: String, learned: List<PortalStep>) {
+        if (cursor >= learned.size) return
+        if (++steps > MAX_STEPS + learned.size) return
+        val todo = JSONArray(learned.drop(cursor).map { it.toJson() })
+        val js = REPLAY_JS ?: assets.open("portal_replay.js").bufferedReader().use { it.readText() }.also { REPLAY_JS = it }
+        val seq = pageSeq
+        web?.evaluateJavascript(js.replace("__STEPS__", todo.toString())) { raw ->
+            val done = try {
+                JSONObject(JSONTokener(raw).nextValue() as String).optInt("done")
+            } catch (_: Exception) {
+                0
+            }
+            if (finished) return@evaluateJavascript
+            PortalLog.add(this, "  learned steps on $host: $done of ${learned.size - cursor} done")
+            if (done == 0) {
+                if (!clicked) finish(ok = false, why = "the learned button is not on the page any more")
+                return@evaluateJavascript
+            }
+            cursor += done
+            clicked = true
+            WifiLoginNotice.working(this, host)
+            // a button that stays on the same page: go on after a moment
+            if (cursor < learned.size) main.postDelayed({ if (seq == pageSeq && !finished) replay(host, learned) }, 2500)
         }
     }
 
@@ -143,6 +202,7 @@ class PortalService : Service() {
         finished = true
         main.removeCallbacksAndMessages(null)
         val host = portalHost ?: "Wi-Fi"
+        PortalLog.add(this, "auto-login " + when (ok) { true -> "done"; false -> "failed: $why"; null -> "stopped" })
         when (ok) {
             true -> WifiLoginNotice.done(this, auto = true, host = host)
             false -> {
@@ -184,6 +244,13 @@ class PortalService : Service() {
         fun isCheckHost(host: String) = host == "connectivitycheck.gstatic.com" ||
             host == "captive.apple.com" || host == "detectportal.firefox.com"
         private const val MAX_STEPS = 4
+        private var REPLAY_JS: String? = null
+
+        /** True when a check page shows something else (a portal answering in its place). */
+        private const val IN_PLACE_JS =
+            "(function(){var t=(document.body&&document.body.innerText||'').trim();" +
+                "return t.length>0&&!/^success$/i.test(t)&&!/<TITLE>Success/i.test(document.documentElement.outerHTML)" +
+                "&&document.querySelectorAll('a,button,input,form').length>0;})()"
         private const val TIMEOUT_MS = 45_000L
     }
 }

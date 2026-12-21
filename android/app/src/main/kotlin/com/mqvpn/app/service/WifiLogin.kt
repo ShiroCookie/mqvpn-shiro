@@ -241,6 +241,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
     private val probed = mutableSetOf<Network>()
     /** Portals found by our own check: Android already calls them validated. */
     private val own = mutableSetOf<Network>()
+    private val seen = mutableMapOf<Network, String>()
     private var probes: ScheduledExecutorService? = null
     private var registered = false
 
@@ -249,13 +250,18 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             val portal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)
             val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             synchronized(waiting) {
+                val state = (if (portal) "portal" else if (validated) "validated" else "not validated")
+                if (seen[network] != state) {
+                    seen[network] = state
+                    PortalLog.add(ctx, "Wi-Fi $network: Android says $state")
+                }
                 if (portal) {
                     loginNeeded(network, null)
                 } else if (validated && network !in own && waiting.remove(network)) {
                     // with auto-accept the :portal process reports itself
                     if (!auto.remove(network)) WifiLoginNotice.done(ctx, auto = false)
-                } else if (validated && probed.add(network)) {
-                    // Android says fine – check with other pages, now and once more later
+                } else if (probed.add(network)) {
+                    // Android says fine, or has not decided: check with other pages, soon and later
                     for (delay in PROBE_DELAYS_S) probes?.schedule({ probe(network) }, delay, TimeUnit.SECONDS)
                 }
             }
@@ -266,6 +272,8 @@ internal class WifiLoginWatcher(private val ctx: Context) {
                 auto.remove(network)
                 probed.remove(network)
                 own.remove(network)
+                seen.remove(network)
+                PortalLog.add(ctx, "Wi-Fi $network gone")
                 if (waiting.remove(network) && waiting.isEmpty()) WifiLoginNotice.cancel(ctx)
             }
         }
@@ -277,6 +285,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
         }
         val r = CaptiveProbe.run(network)
         Log.i("WifiLogin", "own portal check: $r")
+        PortalLog.add(ctx, "Wi-Fi $network: own check says ${CaptiveProbe.describe(r)}")
         if (r is CaptiveProbe.Result.Portal) {
             synchronized(waiting) {
                 if (network in probed) loginNeeded(network, r.url)
@@ -288,6 +297,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
     private fun loginNeeded(network: Network, url: String?) {
         if (!waiting.add(network)) return
         if (url != null) own += network
+        PortalLog.add(ctx, "Wi-Fi $network: login needed" + (url?.let { " ($it)" } ?: ""))
         if (WifiLoginPrefs.autoAccept(ctx)) {
             auto += network
             startPortal(ctx, network, url)
@@ -326,12 +336,32 @@ internal class WifiLoginWatcher(private val ctx: Context) {
             auto.clear()
             probed.clear()
             own.clear()
+            seen.clear()
         }
         WifiLoginNotice.cancel(ctx)
     }
 
     companion object {
-        private val PROBE_DELAYS_S = listOf(3L, 30L)
+        private val PROBE_DELAYS_S = listOf(3L, 12L, 30L)
+
+        /** The Wi-Fi network now, for "Open Wi-Fi login page" in the app. */
+        fun currentWifi(ctx: Context): Network? {
+            val cm = ctx.getSystemService<ConnectivityManager>() ?: return null
+            @Suppress("DEPRECATION")
+            return cm.allNetworks.firstOrNull { n ->
+                cm.getNetworkCapabilities(n)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+        }
+
+        fun openLoginPage(ctx: Context): Boolean {
+            val net = currentWifi(ctx) ?: return false
+            ctx.startActivity(
+                Intent(ctx, PortalActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    .putExtra(PortalService.EXTRA_NETWORK, net),
+            )
+            return true
+        }
 
         fun startPortal(ctx: Context, network: Network, url: String?) {
             try {
@@ -343,6 +373,7 @@ internal class WifiLoginWatcher(private val ctx: Context) {
                 )
             } catch (e: Exception) {
                 Log.w("WifiLogin", "auto-accept not started: $e")
+                PortalLog.add(ctx, "auto-login could not start: $e")
                 WifiLoginNotice.needed(ctx, network, url)
             }
         }
