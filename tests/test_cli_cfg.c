@@ -79,7 +79,7 @@ static const struct {
 struct field {
     const char *name;
     size_t off, size;
-    int strings; /* 1 = const char * or an array of them */
+    int strings; /* 1 = const char * or an array of them, 2 = the users table */
 };
 #define FIELD(T, kind, x)                             \
     {                                                 \
@@ -156,9 +156,7 @@ static const struct field server_fields[] = {
     SN(allow_client_scheduler),
     SN(scheduler),
     SS(auth_key),
-    SS(user_names),
-    SS(user_keys),
-    SS(user_ips),
+    FIELD(mqvpn_server_cfg_t, 2, users),
     SN(n_users),
     SN(max_clients),
     SS(control_addr),
@@ -205,7 +203,12 @@ dump(const void *cfg, const struct field *fields, size_t n)
     for (size_t i = 0; i < n; i++) {
         const unsigned char *p = (const unsigned char *)cfg + fields[i].off;
         fprintf(m, "%s=", fields[i].name);
-        if (fields[i].strings) {
+        if (fields[i].strings == 2) {
+            const mqvpn_user_spec_t *u;
+            memcpy(&u, p, sizeof(u));
+            for (int j = 0; j < MQVPN_CONFIG_MAX_USERS; j++)
+                fprintf(m, "%s:%s:%s,", u[j].name, u[j].key, u[j].ip);
+        } else if (fields[i].strings) {
             for (size_t j = 0; j < fields[i].size / sizeof(char *); j++) {
                 const char *s;
                 memcpy(&s, p + j * sizeof(s), sizeof(s));
@@ -337,6 +340,24 @@ test_persistent_without_server(void)
         !strstr(d, "\nserver_port=00000000\n")) {
         fprintf(stderr, "FAIL persistent_without_server: rc=%d cfg=\n%s\n", rc,
                 d ? d : "(not reached)");
+        g_fail++;
+    }
+    free(d);
+}
+
+/* A user of the config file reaches the server cfg whole. */
+static void
+test_file_user_reaches_server(void)
+{
+    mqvpn_file_config_t f;
+    base_config(&f);
+    snprintf(f.users[0].name, sizeof(f.users[0].name), "alice");
+    snprintf(f.users[0].key, sizeof(f.users[0].key), "ka");
+    snprintf(f.users[0].ip, sizeof(f.users[0].ip), "10.0.0.9");
+    f.n_users = 1;
+    char *d = run_mode(&f, "server");
+    if (!strstr(d, "\nusers=alice:ka:10.0.0.9,") || !strstr(d, "\nn_users=01000000\n")) {
+        fprintf(stderr, "FAIL file_user_reaches_server: cfg=\n%s\n", d);
         g_fail++;
     }
     free(d);
@@ -762,6 +783,7 @@ main(void)
     free(base_server);
     test_persistent_requires_enabled();
     test_persistent_without_server();
+    test_file_user_reaches_server();
     test_from_json_minimal();
     test_from_json_non_default_names();
     test_from_json_failures();

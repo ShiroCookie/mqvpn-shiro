@@ -20,12 +20,11 @@ import com.mqvpn.sdk.runtime.MqvpnExecutor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.io.FileInputStream
 import java.net.InetAddress
 
 /**
  * One connect's worth of components: the native client, the network
- * monitor and its paths, the TUN and its bridge, and the state machine.
+ * monitor and its paths, the TUN, and the state machine.
  * Made by [MqvpnVpnService.startTunnel], dropped whole by its teardown, so
  * nothing of one session leaks into the next. Executor thread only, except
  * where a method says otherwise.
@@ -47,11 +46,10 @@ internal class Session(
     private var tunnel: MqvpnTunnel? = null
     private var monitor: NetworkMonitor? = null
     private var pathManager: PathManager? = null
-    private var bridge: TunnelBridge? = null
+
+    // Ours to close; the native reactor reads and writes it (MqvpnTunnel.setTun).
     private var tunPfd: ParcelFileDescriptor? = null
     private var reactorHandle = 0L
-    /** The reactor reads the TUN ([MqvpnConfig.nativeTunPath] took effect). */
-    private var nativeTun = false
 
     private val statsSampler = StatsSampler(STATS_INTERVAL_MS)
     private var lastReorderStatsMs = 0L
@@ -134,23 +132,19 @@ internal class Session(
         return result
     }
 
-    /**
-     * [nextTimerMs, tunReadable, isIdle] for the poller, null before open().
-     * The poller asks after every tick, so this is also where the bridge
-     * learns that backpressure is over.
-     */
+    /** [nextTimerMs, isIdle] for the poller, null before open(). */
     fun interest(): IntArray? = tunnel?.getInterest()?.let {
         val wait = statsSampler.capWait(it.nextTimerMs, SystemClock.elapsedRealtime())
-        pollerInterest(it, wait) { bridge?.onTunReadable() }
+        intArrayOf(wait, if (it.isIdle) 1 else 0)
     }
 
     /**
      * Budget for the native engine loop (MqvpnConfig.nativeEngineLoop): up to
      * the next stats sample, at most 100 ms; 0 = loop in Kotlin (option off,
-     * or the TUN is not read natively, which needs the Kotlin interest hook).
+     * or no TUN attached yet).
      */
     fun nativeRunMs(): Int {
-        if (!nativeTun || !config.nativeEngineLoop) return 0
+        if (tunPfd == null || !config.nativeEngineLoop) return 0
         return statsSampler.capWait(NATIVE_RUN_MAX_MS, SystemClock.elapsedRealtime())
     }
 
@@ -169,8 +163,6 @@ internal class Session(
         val t = tunnel
         try {
             monitor?.stop()
-            bridge?.stop()
-            stopNativeTun()
             t?.disconnect()
             t?.tick() // send CONNECTION_CLOSE
         } finally {
@@ -178,7 +170,7 @@ internal class Session(
                 t?.destroy() // reactor: stop polling → harvest → client_destroy → forget
             } finally {
                 pathManager?.closeAllFds() // sockets are ours; closed AFTER the destroy
-                tunPfd?.close()
+                tunPfd?.close() // so is the TUN: the destroy made the reactor forget it
                 SessionStore.publish(service) { resetMetrics() }
                 machine.closed()
             }
@@ -220,37 +212,21 @@ internal class Session(
             return
         }
 
-        t.setTunActive(true, pfd.fd)
-
-        // On reconnect: stop the old bridge or native reader, close the old TUN
-        bridge?.stop()
-        bridge = null
-        stopNativeTun()
+        // The reactor reads and writes the TUN from here on. On a reconnect
+        // this replaces the previous TUN, which is closed only afterwards, so
+        // the reactor never holds a closed fd.
+        val rc = t.setTun(pfd.fd)
+        if (rc != 0) {
+            Log.e(TAG, "setTun failed: $rc")
+            pfd.close()
+            machine.failed(MqvpnError.TunCreationFailed("TUN could not be attached (error $rc)"))
+            executor.enqueue { t.disconnect() }
+            return
+        }
         tunPfd?.close()
         tunPfd = pfd
 
-        if (config.nativeTunPath && NativeBridge.reactorSetTun(reactorHandle, pfd.fd) == 0) {
-            // the reactor reads the TUN inside its poll(); no Kotlin reader
-            nativeTun = true
-            Log.i(TAG, "native TUN uplink on")
-        } else {
-            if (config.nativeTunPath) Log.w(TAG, "native TUN uplink unavailable; using the Kotlin reader")
-            bridge = TunnelBridge(executor, t::onTunPacket).also {
-                it.startTunReader(FileInputStream(pfd.fileDescriptor), mtu, scope)
-                it.startSender(scope)
-            }
-        }
-
         machine.connected(info)
-    }
-
-    /** Engine thread: the reactor stops reading the TUN (before the fd is closed). */
-    private fun stopNativeTun() {
-        if (!nativeTun) return
-        nativeTun = false
-        NativeBridge.reactorSetTun(reactorHandle, -1)
-        val s = NativeBridge.reactorTunStats(reactorHandle)
-        Log.i(TAG, "native TUN uplink off: wakeups=${s[0]} packets=${s[1]} backpressure_stops=${s[2]}")
     }
 
     override fun onNativeTunnelClosed(errorCode: Int) = machine.tunnelClosed(errorCode)
@@ -298,10 +274,4 @@ internal class StatsSampler(private val intervalMs: Long) {
 
     fun capWait(waitMs: Int, nowMs: Long): Int =
         if (!due) waitMs else minOf(waitMs.toLong(), (lastMs + intervalMs - nowMs).coerceAtLeast(1)).toInt()
-}
-
-/** What the poller gets for [interest]; tun_readable also ends the bridge's backpressure wait. */
-internal fun pollerInterest(interest: MqvpnTunnel.Interest, wait: Int, onTunReadable: () -> Unit): IntArray {
-    if (interest.tunReadable) onTunReadable()
-    return intArrayOf(wait, if (interest.tunReadable) 1 else 0, if (interest.isIdle) 1 else 0)
 }

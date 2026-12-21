@@ -1405,13 +1405,14 @@ svr_create_udp_socket(const char *addr, int port, struct sockaddr_storage *out_a
 
     memset(out_addr, 0, sizeof(*out_addr));
     if (af == AF_INET6) {
-        /* Listen = [::]:port → dual-stack: IPv4 clients arrive as
-         * ::ffff:a.b.c.d on the same socket, so one connection may have
-         * paths over IPv4 and IPv6 (the Android client takes IPv6 where a
-         * network has it natively). A specific IPv6 address stays IPv6-only. */
-        int v6only = IN6_IS_ADDR_UNSPECIFIED(&addr6) ? 0 : 1;
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only));
-        if (!v6only) LOG_INF("listening dual-stack (IPv4 and IPv6)");
+        /* [::] also takes IPv4 clients, as IPv4-mapped addresses, so one
+         * server serves both families; a specific IPv6 address stays IPv6 only */
+        int v6only = !IN6_IS_ADDR_UNSPECIFIED(&addr6);
+        if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) < 0) {
+            LOG_ERR("IPV6_V6ONLY: %s", strerror(errno));
+            close(fd);
+            return -1;
+        }
         struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)out_addr;
         sin6->sin6_family = AF_INET6;
         sin6->sin6_port = htons((uint16_t)port);
@@ -1491,15 +1492,12 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
         mqvpn_config_set_tls_cert(lib_cfg, cfg->cert_file, cfg->key_file);
     if (cfg->auth_key) mqvpn_config_set_auth_key(lib_cfg, cfg->auth_key);
     for (int i = 0; i < cfg->n_users; i++) {
-        if (cfg->user_names[i] && cfg->user_keys[i]) {
-            const char *uip = cfg->user_ips[i];
-            if (mqvpn_config_add_user_ip(lib_cfg, cfg->user_names[i], cfg->user_keys[i],
-                                         uip) != MQVPN_OK) {
-                LOG_ERR("invalid user '%s' (fixed IP %s)", cfg->user_names[i],
-                        uip ? uip : "none");
-                mqvpn_config_free(lib_cfg);
-                return 1;
-            }
+        const mqvpn_user_spec_t *u = &cfg->users[i];
+        const char *uip = u->ip[0] ? u->ip : NULL;
+        if (mqvpn_config_add_user_ip(lib_cfg, u->name, u->key, uip) != MQVPN_OK) {
+            LOG_ERR("invalid user '%s' (fixed IP %s)", u->name, uip ? uip : "none");
+            mqvpn_config_free(lib_cfg);
+            return 1;
         }
     }
     mqvpn_config_set_max_clients(lib_cfg, cfg->max_clients);

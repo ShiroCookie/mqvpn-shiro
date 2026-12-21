@@ -71,7 +71,7 @@ abstract class MqvpnVpnService : VpnService() {
             tickFn = { session?.tick() ?: 0 },
             // No session: idle — the engine thread waits up to 25 s for the
             // next enqueue instead of spinning a 1 ms poll() a thousand times a second.
-            interestFn = { session?.interest() ?: intArrayOf(25_000, 0, 1) },
+            interestFn = { session?.interest() ?: intArrayOf(25_000, 1) },
             clientFn = { session?.clientHandle ?: 0L },
             onBadFd = { handle -> session?.handleBadFd(handle) },
             nativeRunMsFn = { session?.nativeRunMs() ?: 0 })
@@ -144,7 +144,7 @@ abstract class MqvpnVpnService : VpnService() {
                 return@enqueue
             }
             // the native TUN path also drops the loop's 1 ms floor for due timers
-            executor.minWaitMs = if (config.nativeTunPath) 0 else 1
+            executor.minWaitMs = 0 // the reactor reads the TUN itself (upstream #634)
             // this block runs on the engine thread: the priority applies to it
             runCatching {
                 android.os.Process.setThreadPriority(
@@ -321,6 +321,10 @@ abstract class MqvpnVpnService : VpnService() {
      *
      * Called from the executor thread (NOT the UI thread).
      * Called once per connection, and again on reconnect.
+     *
+     * The SDK owns the returned descriptor: it switches it to non-blocking,
+     * reads and writes it on the executor thread, and closes it when done.
+     * Do not read, write or close it from the app.
      *
      * @return ParcelFileDescriptor for the TUN device.
      * @throws Exception if TUN creation fails (triggers Error state).

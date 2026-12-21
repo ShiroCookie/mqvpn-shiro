@@ -158,13 +158,6 @@ object NativeBridge {
     external fun clientDisconnect(client: Long): Int
 
     /**
-     * mqvpn_client_set_tun_active(client, active, tunFd).
-     * tunFd >= 0 when activating (Android VpnService TUN fd).
-     * tunFd = -1 when deactivating.
-     */
-    external fun clientSetTunActive(client: Long, active: Boolean, tunFd: Int): Int
-
-    /**
      * Socket stream lane: relays an accepted SOCKS5 client socket [fd] (its
      * CONNECT request already read) through a mqvpn-tcp stream to [ip]:[port],
      * without the TUN. 0 = the library owns [fd] now; otherwise the caller
@@ -244,16 +237,6 @@ object NativeBridge {
     external fun reactorWait(reactor: Long, client: Long, timeoutMs: Int): Int
 
     /**
-     * Native TUN uplink: the reactor polls [tunFd] and feeds it to the client
-     * inside [reactorWait]; -1 turns it off (do that before closing the fd).
-     * The fd is borrowed and made non-blocking. Engine thread. 0, or -1.
-     */
-    external fun reactorSetTun(reactor: Long, tunFd: Int): Int
-
-    /** Native TUN uplink counters: [wakeups, packets, errAgainStops]. */
-    external fun reactorTunStats(reactor: Long): LongArray
-
-    /**
      * The next path handle whose fd was found closed behind the platform
      * (POLLNVAL), delivered once, or -1. The caller removes the path, drops
      * the fd from its ledger WITHOUT closing it, and reports the release.
@@ -266,7 +249,7 @@ object NativeBridge {
      * untouched (the caller closes it). The fd is borrowed: never closed here.
      * [flags] = mqvpn_path_desc_t.flags ([PATH_FLAG_BACKUP]).
      */
-    /** mqvpn_android_reactor_run: the engine loop in C until a wake, a bad fd or [budgetMs]. Engine thread. */
+    /** mqvpn_mobile_reactor_run: the engine loop in C until a wake, a bad fd or [budgetMs]. Engine thread. */
     external fun reactorRun(reactor: Long, client: Long, budgetMs: Int): Int
 
     external fun reactorAddPath(reactor: Long, client: Long, fd: Int, iface: String, flags: Int): Long
@@ -288,10 +271,21 @@ object NativeBridge {
     external fun reactorPathReleased(reactor: Long, client: Long, pathHandle: Long): Int
 
     /**
+     * Makes [tunFd] (the VpnService TUN) the client's TUN, in place of the
+     * current one if there is one: the reactor switches it to non-blocking,
+     * reads it inside [reactorWait], writes the packets for the device to
+     * it, and tells the library the TUN is active. The caller keeps owning
+     * the fd; it closes a replaced one after this returns, and the last one
+     * after [reactorClientDestroy]. 0, or -1 (MQVPN_ERR_INVALID_ARG) if the
+     * fd is not open (the current TUN is then kept).
+     */
+    external fun reactorSetTun(reactor: Long, client: Long, tunFd: Int): Int
+
+    /**
      * Whole-client teardown: stop polling, harvest RX totals,
      * mqvpn_client_destroy() (finalises every attached bind ctx), forget the
-     * table, release the callback GlobalRef. Close the path fds AFTER this.
-     * The [client] handle is invalid afterwards.
+     * table and the TUN, release the callback GlobalRef. Close the path fds
+     * and the TUN AFTER this. The [client] handle is invalid afterwards.
      */
     external fun reactorClientDestroy(reactor: Long, client: Long)
 
@@ -312,11 +306,6 @@ object NativeBridge {
      * API 30+ (fdsan double close). Any thread.
      */
     external fun closeFd(fd: Int): Int
-
-    // ---- I/O feed (TUN only; path receive happens inside reactorWait) ----
-
-    /** mqvpn_client_on_tun_packet(client, pkt, offset, len) */
-    external fun onTunPacket(client: Long, pkt: ByteArray, offset: Int, len: Int): Int
 
     // ---- Query ----
 

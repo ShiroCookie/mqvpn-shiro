@@ -39,11 +39,11 @@ data class DemoSettings(
      * renaming a PathType needs a migration.
      */
     val backupPaths: Set<String> = setOf(PathType.CELLULAR.name),
-    /** Experimental: TUN read in the native reactor (MqvpnConfig.nativeTunPath). */
+    /** No effect since upstream #634 (the reactor always reads the TUN); kept for stored settings. */
     val nativeTunPath: Boolean = false,
     /** Experimental: ACK-only packets on the lowest-RTT path (MqvpnConfig.ackOnFastestPath). */
     val ackOnFastestPath: Boolean = false,
-    /** Experimental: engine loop in C (MqvpnConfig.nativeEngineLoop; needs nativeTunPath). */
+    /** Experimental: engine loop in C (MqvpnConfig.nativeEngineLoop). */
     val nativeEngineLoop: Boolean = false,
     /** Experimental: engine thread at audio priority (MqvpnConfig.engineHighPriority). */
     val engineHighPriority: Boolean = false,
@@ -213,7 +213,7 @@ data class DemoSettings(
             socksPass = socksPass,
             nativeTunPath = nativeTunPath,
             ackOnFastestPath = ackOnFastestPath,
-            nativeEngineLoop = nativeTunPath && nativeEngineLoop,
+            nativeEngineLoop = nativeEngineLoop,
             engineHighPriority = engineHighPriority,
             socksBlockQuic = socksEnabled && socksBlockQuic,
             pathHealth = pathHealth,

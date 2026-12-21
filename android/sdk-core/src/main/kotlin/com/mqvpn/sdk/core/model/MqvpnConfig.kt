@@ -101,10 +101,9 @@ data class MqvpnConfig(
     /** Bluetooth networks are backups; see [wifiPathBackup]. */
     val bluetoothPathBackup: Boolean = false,
     /**
-     * Experimental: read the TUN in the native reactor, in the same poll() as
-     * the path sockets, instead of the Kotlin reader -> channel -> engine
-     * thread -> JNI copy per packet; the engine loop then also skips its 1 ms
-     * minimum wait when a timer is already due. Fixed when the tunnel starts.
+     * No effect any more: since upstream #634 the native reactor always reads
+     * the TUN (this was our experimental switch for the same). Kept so stored
+     * settings and callers stay compatible.
      */
     val nativeTunPath: Boolean = false,
     /**
@@ -114,7 +113,7 @@ data class MqvpnConfig(
      */
     val ackOnFastestPath: Boolean = false,
     /**
-     * Experimental (needs [nativeTunPath]): the engine loop itself runs in C
+     * Experimental: the engine loop itself runs in C
      * (reactor run): tick, interest and wait repeat natively with microsecond
      * waits, so sub-millisecond pacing/ACK wakes are not rounded up to 1 ms
      * and no JNI call or allocation happens per round. Kotlin only gets the

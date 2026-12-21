@@ -470,15 +470,9 @@ fun SettingsScreen(
                         color = c.t2, fontSize = 11.5.sp, lineHeight = 16.sp, modifier = Modifier.padding(vertical = 8.dp),
                     )
                     ToggleRow(
-                        "Native packet path",
-                        "Read outgoing packets in native code, without the Kotlin hop per packet (recommended)",
-                        s.nativeTunPath, editable, last = false,
-                    ) { v -> settingsVm.update { it.copy(nativeTunPath = v) } }
-                    ToggleRow(
                         "Native engine loop",
-                        if (s.nativeTunPath) "Run the whole engine loop in C with microsecond timers — no JNI call per round"
-                        else "Needs the native packet path",
-                        s.nativeTunPath && s.nativeEngineLoop, editable && s.nativeTunPath, last = false,
+                        "Run the whole engine loop in C with microsecond timers — no JNI call per round",
+                        s.nativeEngineLoop, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(nativeEngineLoop = v) } }
                     ToggleRow(
                         "High-priority engine",
