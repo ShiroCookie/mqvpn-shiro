@@ -3,7 +3,7 @@
 // reads a real TUN, tun_output writes it), so ping/iperf through mq0 measure
 // what the phone's loop would do. LOOP=kotlin mimics MqvpnPoller (tick,
 // interest in ms, reactor_wait(ms), zero-wait streak of 8 then 1 ms);
-// LOOP=native calls mqvpn_android_reactor_run(100 ms) (µs waits).
+// LOOP=native calls mqvpn_mobile_reactor_run(100 ms) (µs waits).
 //
 //   engine_loop_probe <server-ip> <port> <key> <iface> [iface2 ...]
 // Then in the same netns: ping -I mq0 45.10.0.10 / iperf3 -c 45.10.0.10.
@@ -28,7 +28,7 @@
 #include <unistd.h>
 
 static mqvpn_client_t *g_client;
-static mqvpn_android_reactor_t *g_r;
+static mqvpn_mobile_reactor_t *g_r;
 static int g_tun = -1;
 
 static void
@@ -58,8 +58,7 @@ cfg_ready(const mqvpn_tunnel_info_t *i, void *c)
              "ip route replace 45.10.0.0/24 dev mq0",
              ip, i->assigned_prefix, i->mtu);
     if (system(cmd) != 0) fprintf(stderr, "tun setup failed: %s\n", cmd);
-    mqvpn_client_set_tun_active(g_client, 1, g_tun);
-    mqvpn_android_reactor_set_tun(g_r, g_tun);
+    mqvpn_mobile_reactor_set_tun(g_r, g_client, g_tun); /* also set_tun_active */
     printf("tunnel up: %s mtu %d\n", ip, i->mtu);
     fflush(stdout);
 }
@@ -119,8 +118,8 @@ main(int argc, char **argv)
     mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
     g_client = c;
     mqvpn_config_free(cfg);
-    g_r = mqvpn_android_reactor_new();
-    for (int i = 4; i < argc; i++) mqvpn_android_reactor_add_path(g_r, c, bound_socket(argv[i]), argv[i], 1, 1, 0);
+    g_r = mqvpn_mobile_reactor_new();
+    for (int i = 4; i < argc; i++) mqvpn_mobile_reactor_add_path(g_r, c, bound_socket(argv[i]), argv[i], 1, 1, 0, NULL);
 
     struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(atoi(argv[2]))};
     inet_pton(AF_INET, argv[1], &sa.sin_addr);
@@ -137,7 +136,7 @@ main(int argc, char **argv)
         mqvpn_client_tick(c);
         rounds++;
         if (native) {
-            int n = mqvpn_android_reactor_run(g_r, c, 100);
+            int n = mqvpn_mobile_reactor_run(g_r, c, 100);
             if (n > 0) rounds += n;
             returns++;
         } else {
@@ -151,7 +150,7 @@ main(int argc, char **argv)
             else if (in.next_timer_ms > 0) { streak = 0; ms = in.next_timer_ms; }
             else if (streak < 8) { streak++; ms = 0; }
             else { streak = 0; ms = 1; }
-            mqvpn_android_reactor_wait(g_r, c, ms);
+            mqvpn_mobile_reactor_wait(g_r, c, ms);
         }
         if (getenv("STATS") && time(NULL) - last >= 5) {
             double now = cpu_s();

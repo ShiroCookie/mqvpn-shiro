@@ -46,8 +46,8 @@ eine Leitung beim Verbinden, nach dem Aufbau eine **neue** Leitung anmelden,
 Pfadzustände ausgeben. Bauen (nach `./build.sh`):
 
 ```
-I="-I third_party/yyjson -I src -I include -I src/platform/android -I third_party/lwip/src/include -I src/hybrid/lwip_port"
-gcc -O2 -std=gnu11 -Dyyjson_api="" $I lab/late_path_probe.c src/platform/android/reactor.c -o /tmp/late_path_probe \
+I="-I third_party/yyjson -I src -I include -I src/platform/mobile -I third_party/lwip/src/include -I src/hybrid/lwip_port"
+gcc -O2 -std=gnu11 -Dyyjson_api="" $I lab/late_path_probe.c src/platform/mobile/reactor.c src/platform/mobile/reactor_linux.c -o /tmp/late_path_probe \
   build/libmqvpn.a third_party/xquic/build/libxquic-static.a \
   third_party/xquic/third_party/boringssl/build/libssl.a third_party/xquic/third_party/boringssl/build/libcrypto.a \
   build/liblwip_core.a -lpthread -ldl -lm -lstdc++

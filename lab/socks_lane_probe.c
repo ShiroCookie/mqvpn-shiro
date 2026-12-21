@@ -18,6 +18,7 @@
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,8 +194,8 @@ main(int argc, char **argv)
     mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
     g_client = c;
     mqvpn_config_free(cfg);
-    mqvpn_android_reactor_t *r = mqvpn_android_reactor_new();
-    for (int i = 5; i < argc; i++) mqvpn_android_reactor_add_path(r, c, bound_socket(argv[i]), argv[i], 0, 0, 0);
+    mqvpn_mobile_reactor_t *r = mqvpn_mobile_reactor_new();
+    for (int i = 5; i < argc; i++) mqvpn_mobile_reactor_add_path(r, c, bound_socket(argv[i]), argv[i], 0, 0, 0, NULL);
 
     struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(atoi(argv[2]))};
     inet_pton(AF_INET, argv[1], &sa.sin_addr);
@@ -226,7 +227,7 @@ main(int argc, char **argv)
         mqvpn_client_get_interest(c, &in);
         int t = in.next_timer_ms;
         if (t < 0 || t > 20) t = 20;
-        mqvpn_android_reactor_wait(r, c, t);
+        mqvpn_mobile_reactor_wait(r, c, t);
         if (time(NULL) != last && getenv("STATS")) {
             last = time(NULL);
             printf("flows=%d\n", mqvpn_client_stream_count(c));

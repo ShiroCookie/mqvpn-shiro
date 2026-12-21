@@ -4,7 +4,7 @@ This branch adds to the upstream Android app:
 
 | Change | Where | Status |
 |---|---|---|
-| **Native packet path**: the TUN is read in the native reactor, in the same `poll()` as the path sockets, up to 128 packets per wakeup, backpressure via `MQVPN_ERR_AGAIN`; the engine loop drops its 1 ms floor for due timers (with a guard) | `src/platform/android/reactor.c`, `Session.kt`, `MqvpnPoller.kt` | Switch, off by default. Field test: bonding over 100 Mbit/s on a 100 Mbit/s DSL + cellular, where the Kotlin path stayed well below |
+| **Native packet path** (now upstream): since upstream #634 the native reactor (`src/platform/mobile/`) always reads the TUN; our switch for the same is gone. The engine loop keeps dropping its 1 ms floor for due timers (with a guard) | `src/platform/mobile/reactor.c`, `MqvpnPoller.kt` | Always on. Field test of our version: bonding over 100 Mbit/s on a 100 Mbit/s DSL + cellular, where the Kotlin path stayed well below |
 | **ACKs on fastest path**: `mqvpn_config_set_ack_any_path` → xquic `mp_ack_on_any_path` | `src/mqvpn_conn_settings.c`, INI `[Multipath] AckAnyPath` | Switch, off by default. Lab and field: **not** better (lab bonding 81–82 → 65–76 Mbit/s) |
 | **Session history**: every finished session with duration, data, peak/average, latency, loss, reconnects, settings, end reason; survives a killed process (checkpoint every 30 s) | `android/app/.../history/` | On |
 | **Wi-Fi / cellular statistics**: live split of the running connection, split bar and per-link down/up/active time per session, usage card for today / 7 / 30 days incl. cellular data | `UsageSummary.kt`, `UsageCards.kt` | On |

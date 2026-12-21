@@ -41,7 +41,20 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 - Stand: Upstream **v0.22.0** (`4ef2775e`) gemergt (07.12.2026, Branch `merge-0.22`). Darin: xquic `b1fbf64`, Reorder schiebt das Fenster statt weit vorauseilende Pakete zu verwerfen (#547), Server verwirft doppelte Redundant-Kopien (`RedundantDedup`, #574), Hybrid verweigert Egress zu den eigenen Server-Adressen (#550), keine verbotenen ICMP-Fehler (#549), Kill-Switch-Fixes, Management-API/`mqvpnctl`/Client als Dienst (#581/#584/#585, später für die Linux-GUI). Neuer Test `test_cli_cfg` + Lint `check_config_docs.sh`: eigene Config-Keys in die Feldtabellen des Tests und in `website/{,ja/}guide/configuration.md` eintragen. `platform_linux.c` hat jetzt `platform_ctx_t *ctx` (Lab-Hooks auf `ctx->`).
 - Upstream **v0.23.0-beta1** (`dae14670`) gemergt (09.12.2026, Branch `merge-0.23` auf `merge-0.22`): `bytes_rx` zählt jetzt am Socket für jeden Weg (#593, deshalb kein `c->bytes_rx += len` mehr vor `wg_gateway_takes`), Sende-Fehler je Pfad gedrosselt geloggt (#594), `Negotiated` (Reorder/TCP boost wirklich aktiv, #595) → in der App auf der Stats-Seite, Fehlergründe über Mgmt (#596). Konflikt nur `mqvpn_client.c`.
 - Upstream **v0.24.0** gemergt (14.12.2026, Branch `merge-0.24` auf `merge-0.23`, ohne Konflikte): xquic `94eca5a` – wlb behält die Flow-Zuordnung, wenn eine Leitung zurückkommt (#616; vorher landeten alle Flows auf der zurückkehrenden, evtl. schmalen Leitung). Labor `lab/path_return_test.sh` (A 150 + B 30, B schläft per IdleSleep, Download mit 4 Strömen weckt B): alt und neu gleich (~150 Mbit/s), der Fehler tritt bei uns nicht auf – IdleSleep/PathHealth legen beim Zurückkommen einen neuen Pfad an. Upstream heißt jetzt `mqvpn/mqvpn` (Remote umgestellt), xquic `mqvpn/xquic`. Rest: Windows, Doku, CI.
-- Upstream-Fix **#636** per Cherry-Pick übernommen (15.12.2026, exp28): eine Verbindung, die wir zum Neuverbinden schließen (`close_requested`), endet bei fehlgeschlagenem Senden sofort statt 120 s (xquic-Idle-Timeout) den nächsten Versuch aufzuhalten; auch unser Pfad-ID-Wächter setzt `close_requested`. Offen: **#634** (Upstream liest das Android-TUN jetzt selbst im nativen Reactor, TunnelBridge entfällt – entspricht unserem nativen TUN-Pfad) erst mit dem nächsten Release mergen, eigenen Lesepfad/Schalter dann durch upstreams ersetzen, SOCKS-Lane/WG-Gateway/SOCKS-UDP-Pollfds dort einhängen, Labor-Vergleich alt/neu.
+- Upstream-Fix **#636** per Cherry-Pick übernommen (15.12.2026, exp28).
+- Upstream **main `09520504`** (v0.24.0 + 50 Commits, noch kein Release) gemergt (21.12.2026, exp33): u. a. #651/#656/#654
+  (nicht in schließende Verbindung senden, Pfad-ID-Wächter-Close ohne sendbares CONNECTION_CLOSE beenden, µs-Wecker
+  beim Verbinden), **#383 offiziell** (ersetzt unseren Handport; `path_ids_used` bleibt für IdleSleep), #565
+  (dgram_fq nach Wartezeit), #657 (xquic `5bd7f8f`, größere Stream-Frames im Hybrid-Lane), #658, #645/#655/#622,
+  #663 (= unser exp22-Dual-Stack), Reorder-Fix, **#634 + Reaktor-Umbau**: `src/platform/android/reactor.*` →
+  `src/platform/mobile/reactor.c` (Kern) + `reactor_linux.c`/`reactor_darwin.c` (OS-Hälfte, `reactor_os.h`), der
+  Reaktor liest das TUN immer selbst (TunnelBridge weg). Unsere Teile dort neu eingehängt: Stream-Lane-Fds
+  (SOCKS-Lane, WG-Gateway, SOCKS-UDP) in `reactor_os_wait` (ppoll, µs-Timeout), `mqvpn_mobile_reactor_run`
+  (Schalter „Native engine loop“). Unser Schalter „Native packet path“ ist entfallen (`nativeTunPath` bleibt als
+  wirkungsloses Feld). Client-Sendehälfte jetzt in `src/dgram_tx.c` (`conn->tx.redundant_tx`, `conn->tx.h3_conn`).
+  NDK jetzt **r30** (`30.0.16248370`, auch im Release-Workflow). Labor danach unverändert: Bonding 85–86, SOCKS-Lane
+  85,5, WG-Gateway 121/120, Call mit SmallUdpCopies 0 %/p99 21,5 ms, DATAGRAM-Grenze 50+20 Ping p50 64→53.
+  Sandbox: `client_reconnects_when_path_ids_run_out_and_its_close_cannot_be_sent` braucht IPv6-Sockets (scheitert nur hier).
 - Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
   Docker (unwichtig; `test_server_info` scheitert nur in der Sandbox). Upstream-PR #383 (Pfad-IDs aus →
@@ -169,17 +182,17 @@ Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 ## Bauen
 
 Android (ohne Android Studio): JDK 17, SDK `platforms;android-37.0`,
-`ndk;28.2.13676358`, `cmake;3.22.1`, Gradle-Wrapper aus dem Repo.
+`ndk;30.0.16248370`, `cmake;3.22.1`, Gradle-Wrapper aus dem Repo.
 
 ```
 git submodule update --init --recursive
-bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/28.2.13676358
+bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/30.0.16248370
 cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
 ```
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp32`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp33`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag kommt aus `versionName` + `versionNameSuffix` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag = volle versionName ohne „v“, z. B. `0.24.0-exp27`, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. Debug-`versionCode` = Upstream-Code × 100 + exp-Nummer (`androidComponents` in app/build.gradle.kts, z. B. 5227). APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh

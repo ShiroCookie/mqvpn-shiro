@@ -81,7 +81,7 @@ show(mqvpn_client_t *c, const char *when)
 }
 
 static void
-run_for(mqvpn_android_reactor_t *r, mqvpn_client_t *c, int ms)
+run_for(mqvpn_mobile_reactor_t *r, mqvpn_client_t *c, int ms)
 {
     int64_t end = now_ms() + ms;
     while (now_ms() < end) {
@@ -90,7 +90,7 @@ run_for(mqvpn_android_reactor_t *r, mqvpn_client_t *c, int ms)
         mqvpn_client_get_interest(c, &in);
         int t = in.next_timer_ms;
         if (t < 0 || t > 50) t = 50;
-        mqvpn_android_reactor_wait(r, c, t);
+        mqvpn_mobile_reactor_wait(r, c, t);
     }
 }
 
@@ -119,25 +119,25 @@ main(int argc, char **argv)
     mqvpn_client_t *c = mqvpn_client_new(cfg, &cbs, NULL);
     g_client = c;
     mqvpn_config_free(cfg);
-    mqvpn_android_reactor_t *r = mqvpn_android_reactor_new();
+    mqvpn_mobile_reactor_t *r = mqvpn_mobile_reactor_new();
 
     struct sockaddr_in sa = {.sin_family = AF_INET, .sin_port = htons(atoi(argv[2]))};
     inet_pton(AF_INET, argv[1], &sa.sin_addr);
 
     printf("== start with only %s (request_server_scheduler=%d)\n", argv[4], req);
-    mqvpn_android_reactor_add_path(r, c, bound_socket(argv[4]), argv[4], 0, 0, 0);
+    mqvpn_mobile_reactor_add_path(r, c, bound_socket(argv[4]), argv[4], 0, 0, 0, NULL);
     if (getenv("BOTH_AT_START")) { /* the case that works on the phone: two paths at connect */
-        mqvpn_path_handle_t h = mqvpn_android_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0);
+        mqvpn_path_handle_t h = mqvpn_mobile_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0, NULL);
         mqvpn_client_set_server_addr(c, (struct sockaddr *)&sa, sizeof(sa));
         mqvpn_client_connect(c);
         run_for(r, c, 5000);
         show(c, "both, after 5 s");
-        mqvpn_android_reactor_remove_path(r, c, h);
+        mqvpn_mobile_reactor_remove_path(r, c, h);
         run_for(r, c, 2000);
-        mqvpn_android_reactor_path_released(r, c, h);
+        mqvpn_mobile_reactor_path_released(r, c, h);
         show(c, "late iface removed");
         printf("== %s comes back (new path)\n", argv[5]);
-        mqvpn_android_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0);
+        mqvpn_mobile_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0, NULL);
         run_for(r, c, 10000);
         show(c, "+10 s");
         return 0;
@@ -148,7 +148,7 @@ main(int argc, char **argv)
     show(c, "after 5 s");
 
     printf("== %s appears (new path)\n", argv[5]);
-    mqvpn_android_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0);
+    mqvpn_mobile_reactor_add_path(r, c, bound_socket(argv[5]), argv[5], 0, 0, 0, NULL);
     run_for(r, c, 1000);
     show(c, "+1 s");
     run_for(r, c, 9000);
