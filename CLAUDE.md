@@ -174,7 +174,11 @@ NAT auf die Tunnel-IPv6 des Handys; Konfig wieder mit v6-DNS. WireGuard-Labor (I
 
 Offen (exp22, Labor `MQVPN_PATH_PEER_cb=<tote Adresse>`): in den ~6 s bis zum Rückfall bricht der Durchsatz der ganzen Verbindung ein (19–32 statt ~66 Mbit/s), schon vor 0.22 – Pfad im Wartezustand sollte keine Last bekommen.
 
-Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
+Offene Ideen: **Einstellungen exportieren/importieren** (Nutzerwunsch 21.12.2026, für neues/zweites Handy): alles in
+eine Datei – `DemoSettings` (Server, Auth-Key, Pfade, Bonding, Netz, Performance, ausgenommene Apps), Hotspot-Proxy-
+Zugangsdaten, WireGuard-Gateway (Schlüssel + Geräte, damit das Tablet nicht neu eingerichtet werden muss),
+WLAN-Login (`WifiLoginPrefs`, `PortalRecipes`), evtl. Sitzungs-Historie; enthält Geheimnisse → mit Passwort
+verschlüsseln, Import mit Vorschau. Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 (Akku, Netzwechsel, Standby).
