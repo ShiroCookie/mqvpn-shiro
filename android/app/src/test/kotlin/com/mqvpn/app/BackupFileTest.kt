@@ -62,7 +62,9 @@ class BackupFileTest {
         }
         assertThrows(BackupException::class.java) { BackupFile.open("PK\u0003\u0004 something else entirely, long enough".toByteArray(), "password1") }
         assertThrows(BackupException::class.java) { BackupFile.open(ByteArray(3), "password1") }
-        assertThrows(BackupException::class.java) { BackupFile.open(file.copyOf(41), "password1") }
+        for (n in listOf(41, 56, 57, file.size - 1)) { // cut off
+            assertThrows(BackupException::class.java) { BackupFile.open(file.copyOf(n), "password1") }
+        }
     }
 
     /** Every setting survives: phone A's store → file → phone B's settings. Fails if a new field is not stored. */

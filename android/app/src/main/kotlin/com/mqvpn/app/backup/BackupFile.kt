@@ -7,7 +7,6 @@ import com.mqvpn.app.service.PortalStep
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
-import java.security.GeneralSecurityException
 import java.security.SecureRandom
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
@@ -43,6 +42,7 @@ object BackupFile {
     private const val ROUNDS = 600_000
     private const val MAX_ROUNDS = 5_000_000
     private const val HEADER = 8 + 4 + 16 + 12
+    private const val TAG = 16
     private const val FORMAT = 1
 
     fun seal(d: BackupData, password: String, rounds: Int = ROUNDS): ByteArray {
@@ -64,13 +64,14 @@ object BackupFile {
         val rounds = b.int
         val salt = ByteArray(16).also { b.get(it) }
         val iv = ByteArray(12).also { b.get(it) }
-        if (rounds !in 1..MAX_ROUNDS) throw BackupException("The backup is damaged")
+        if (rounds !in 1..MAX_ROUNDS || file.size < HEADER + TAG) throw BackupException("The backup is damaged")
         val plain = try {
             val c = Cipher.getInstance("AES/GCM/NoPadding")
             c.init(Cipher.DECRYPT_MODE, key(password, salt, rounds), GCMParameterSpec(128, iv))
             c.updateAAD(file, 0, HEADER)
             c.doFinal(file, HEADER, file.size - HEADER)
-        } catch (_: GeneralSecurityException) {
+        } catch (_: Exception) {
+            // mostly AEADBadTagException; some crypto providers throw unchecked ones for damaged data
             throw BackupException("Wrong password, or the file is damaged")
         }
         return try {
