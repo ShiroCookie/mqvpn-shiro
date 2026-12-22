@@ -12,6 +12,7 @@ import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.Negotiated
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ReorderStats
+import com.mqvpn.sdk.core.model.ServerLookup
 import com.mqvpn.sdk.core.model.VpnStats
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,7 @@ class MqvpnManager(private val context: Context) {
     val paths: StateFlow<List<PathInfo>> = SessionStore.paths.asStateFlow()
     val reorderStats: StateFlow<ReorderStats> = SessionStore.reorderStats.asStateFlow()
     val negotiated: StateFlow<Negotiated> = SessionStore.negotiated.asStateFlow()
+    val serverLookup: StateFlow<ServerLookup> = SessionStore.serverLookup.asStateFlow()
 
     /**
      * Prepare VPN permission. Returns null if already granted,

@@ -3,6 +3,8 @@
 
 package com.mqvpn.app.ui
 
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.background
 import kotlinx.coroutines.delay
 import com.mqvpn.app.data.ApplyKind
@@ -92,7 +94,12 @@ fun AppShell(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostCont
     val start = rememberSaveable { startDestination(settings) }
     val prompt by settingsVm.linkPrompt.collectAsState()
     val editable by settingsVm.isEditable.collectAsState()
-    NavHost(nav, startDestination = start) {
+    // Pages switch at once: the default is a 700 ms cross-fade of two full pages.
+    NavHost(
+        nav, startDestination = start,
+        enterTransition = { EnterTransition.None }, exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None }, popExitTransition = { ExitTransition.None },
+    ) {
         composable("setup") {
             SetupScreen(vm, settingsVm, onDone = {
                 // Never leave a dead Setup in the back stack; singleTop avoids a duplicate "main" when re-run from Settings.

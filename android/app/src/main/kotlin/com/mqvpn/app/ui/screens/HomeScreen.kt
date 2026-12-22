@@ -57,9 +57,11 @@ import com.mqvpn.app.data.splitChoice
 import com.mqvpn.app.ui.MqvpnViewModel
 import com.mqvpn.app.ui.SettingsViewModel
 import com.mqvpn.app.ui.Tone
+import com.mqvpn.app.ui.connectingLine
 import com.mqvpn.app.ui.fmtElapsed
 import com.mqvpn.app.ui.fmtMbps
 import com.mqvpn.app.ui.pathCardViews
+import com.mqvpn.app.ui.serverIpSuffix
 import com.mqvpn.app.ui.serverSchedulerLine
 import com.mqvpn.app.ui.statusView
 import com.mqvpn.app.ui.theme.LocalMqColors
@@ -88,6 +90,9 @@ fun HomeScreen(
     val connectError by vm.connectError.collectAsStateWithLifecycle()
     val saveError by settingsVm.saveError.collectAsStateWithLifecycle()
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
+
+    val lookup by vm.serverLookup.collectAsStateWithLifecycle()
+    val host = draft?.serverAddress.orEmpty()
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -180,7 +185,7 @@ fun HomeScreen(
         Text(status.title, color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 22.dp))
         Text(
-            status.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
+            if (canCancel) connectingLine(host, lookup) else status.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
             color = when (status.tone) { Tone.OK -> c.green; Tone.WARN -> c.orange; Tone.MUTED -> c.t2 },
             modifier = Modifier.padding(top = 5.dp).alpha(if (status.pulsing) 0.7f else 1f),
         )
@@ -255,7 +260,8 @@ fun HomeScreen(
         Text(
             buildAnnotatedString {
                 append("Server ")
-                withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(draft?.serverAddress.orEmpty()) }
+                withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(host) }
+                append(serverIpSuffix(host, lookup))
                 append(" ")
                 withStyle(SpanStyle(color = c.accent)) { append("Change") }
             },

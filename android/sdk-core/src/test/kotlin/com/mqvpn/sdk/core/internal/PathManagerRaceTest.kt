@@ -69,6 +69,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ ->
                 bindCalls.incrementAndGet()
@@ -105,6 +106,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { closed.add(it) },
@@ -116,6 +118,26 @@ class PathManagerRaceTest {
         pm.handleEvent(NetworkEvent.Available(path))
         assertEquals("addPath failed → the fd is closed by its owner", listOf(FAKE_FD), closed)
         assertTrue(readPathHandles(pm).isEmpty())
+    }
+
+    @Test
+    fun `a failed lookup is reported and binds nothing`() = runBlocking {
+        val monitor = NetworkMonitor(RuntimeEnvironment.getApplication())
+        val net = newNetwork(netId = 250)
+        val path = NetworkPath(net, PathType.WIFI, "wifi-250", isMetered = false)
+        injectActiveNetwork(monitor, net, path)
+        val reported = mutableListOf<String?>()
+        val pm = PathManager(
+            executor = syncExecutor, tunnel = createDummyTunnel(), networkMonitor = monitor,
+            protector = { true }, serverHost = "vpn.example.org", serverPort = 443,
+            onFatal = { fail("no fatal expected: $it") },
+            bindUdp = { _, _, _, _ -> fail("no bind without an address"); -1 },
+            resolve = { _, _ -> null },
+            onServerAddress = { reported.add(it) },
+        )
+        pm.handleEvent(NetworkEvent.Available(path))
+        assertEquals(listOf<String?>(null), reported)
+        assertFalse("the next network event retries", monitor.activeNetworks.containsKey(net))
     }
 
     @Test
@@ -133,6 +155,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { },
@@ -172,6 +195,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { closed.add(it) },
@@ -200,6 +224,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fatal.add(it) },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { closed.add(it) },
@@ -243,6 +268,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { },
@@ -269,6 +295,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fatal.add(it) },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { },
@@ -302,6 +329,7 @@ class PathManagerRaceTest {
             protector = { true },
             serverHost = "1.2.3.4",
             serverPort = 443,
+            resolve = { _, host -> host },
             onFatal = { fail("no fatal expected: $it") },
             bindUdp = { _, _, _, _ -> FAKE_FD },
             closeFd = { closed.add(it) },

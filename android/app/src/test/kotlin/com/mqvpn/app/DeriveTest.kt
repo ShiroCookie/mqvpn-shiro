@@ -11,6 +11,9 @@ import com.mqvpn.app.ui.fmtElapsed
 import com.mqvpn.app.ui.fmtMbps
 import com.mqvpn.app.ui.pathCardViews
 import com.mqvpn.app.ui.statusView
+import com.mqvpn.sdk.core.model.ServerLookup
+import com.mqvpn.app.ui.connectingLine
+import com.mqvpn.app.ui.serverIpSuffix
 import com.mqvpn.sdk.core.model.MqvpnError
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.PathInfo
@@ -50,6 +53,17 @@ class DeriveTest {
             assertEquals("Contacting server…", v.sub)
             assertTrue(v.pulsing)
         }
+    }
+
+    @Test fun connectingLineShowsTheResolvedAddress() {
+        val h = "vpn.example.org"
+        assertEquals("Contacting server…", connectingLine(h, ServerLookup()))
+        assertEquals("Contacting $h\n203.0.113.5", connectingLine(h, ServerLookup("203.0.113.5")))
+        assertEquals("Contacting 203.0.113.5…", connectingLine("203.0.113.5", ServerLookup("203.0.113.5")))
+        assertTrue(connectingLine(h, ServerLookup(failed = true)).startsWith("Can't find $h"))
+        assertEquals(" (203.0.113.5)", serverIpSuffix(h, ServerLookup("203.0.113.5")))
+        assertEquals("", serverIpSuffix("203.0.113.5", ServerLookup("203.0.113.5")))
+        assertEquals("", serverIpSuffix(h, ServerLookup()))
     }
 
     @Test fun errorShowsMessage() {

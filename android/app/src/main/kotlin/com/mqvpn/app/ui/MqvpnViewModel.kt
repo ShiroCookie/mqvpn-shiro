@@ -116,6 +116,9 @@ class MqvpnViewModel(
     /** Whether the server actually took Reorder / TCP boost on this connection (upstream #595). */
     val negotiated: StateFlow<com.mqvpn.sdk.core.model.Negotiated> = manager.negotiated
 
+    /** The address the server name resolved to in this session. */
+    val serverLookup: StateFlow<com.mqvpn.sdk.core.model.ServerLookup> = manager.serverLookup
+
     init {
         viewModelScope.launch {
             manager.vpnState.collect {

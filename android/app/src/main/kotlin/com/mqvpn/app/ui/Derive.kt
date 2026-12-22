@@ -5,6 +5,7 @@ package com.mqvpn.app.ui
 
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.PathInfo
+import com.mqvpn.sdk.core.model.ServerLookup
 import com.mqvpn.sdk.network.PathType
 import java.util.Locale
 
@@ -26,6 +27,21 @@ fun statusView(state: MqvpnState, elapsed: String?): StatusView = when (state) {
         "Not Connected", "Tap the button to connect and protect your traffic", Tone.MUTED, false,
     )
 }
+
+/** The line under "Connecting…": what the server name resolved to, or that it could not be resolved. */
+fun connectingLine(host: String, lookup: ServerLookup): String {
+    val ip = lookup.address
+    return when {
+        ip == null && lookup.failed -> "Can't find $host – no answer from DNS yet"
+        ip == null -> "Contacting server…"
+        ip == host -> "Contacting $ip…"
+        else -> "Contacting $host\n$ip"
+    }
+}
+
+/** " (address)" behind the server name; empty when unknown or when the server is entered as an address. */
+fun serverIpSuffix(host: String, lookup: ServerLookup): String =
+    lookup.address?.takeIf { it != host }?.let { " ($it)" }.orEmpty()
 
 data class PathCardView(
     val key: String, val name: String, val sub: String,

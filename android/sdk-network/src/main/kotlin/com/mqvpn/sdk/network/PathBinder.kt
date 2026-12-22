@@ -84,6 +84,14 @@ object PathBinder {
     fun preferIpv4(addrs: List<InetAddress>): InetAddress =
         addrs.firstOrNull { it is Inet4Address } ?: addrs.first()
 
+    /** [host]'s address as seen on [network], IPv4 first ([preferIpv4]); null = lookup failed. Blocking. */
+    fun resolve(network: Network, host: String): String? = try {
+        preferIpv4(network.getAllByName(host).toList()).hostAddress
+    } catch (e: Exception) {
+        Log.w(TAG, "lookup of the server failed on $network: ${e.message}")
+        null
+    }
+
     /**
      * Create a UDP socket bound to [network], returning a detached raw fd.
      *

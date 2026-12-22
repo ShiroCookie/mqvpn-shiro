@@ -93,6 +93,11 @@ internal class Session(
                 bindPreferV6 = if (!config.ipv6Transport) null else { net, host, prot ->
                     com.mqvpn.sdk.network.PathBinder.bindAndDetachUdpPreferV6(net, host, prot)
                 },
+                onServerAddress = { ip ->
+                    SessionStore.publish(service) {
+                        serverLookup.value = com.mqvpn.sdk.core.model.ServerLookup(ip, failed = ip == null)
+                    }
+                },
             )
             pathManager = pm
             // a refused network request throws here

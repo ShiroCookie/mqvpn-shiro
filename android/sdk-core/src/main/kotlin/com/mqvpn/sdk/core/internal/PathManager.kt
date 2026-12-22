@@ -65,6 +65,10 @@ internal class PathManager(
      * (MqvpnConfig.ipv6Transport): socket + per-path server address.
      */
     private val bindPreferV6: ((Network, String, (Int) -> Boolean) -> com.mqvpn.sdk.network.PathBinder.Bound)? = null,
+    /** The server's address on a network, null = lookup failed. Blocking (IO thread). */
+    private val resolve: (Network, String) -> String? = PathBinder::resolve,
+    /** The address the connection uses, or null after a failed lookup while there is none. Engine thread. */
+    private val onServerAddress: (String?) -> Unit = {},
 ) {
     private var connected = false
     private val pathHandles = mutableMapOf<Network, Long>()  // network → pathHandle
@@ -88,8 +92,16 @@ internal class PathManager(
         val name = event.path.name
 
         // Step 1: Create socket (blocking I/O, runs on IO thread)
+        // One lookup, on this network, for the socket's family, the peer and the UI.
+        val serverIp = resolve(network, serverHost)
+        if (serverIp == null) {
+            Log.e(TAG, "Cannot resolve the server on $name, will retry on next event")
+            handOver { if (!connected) onServerAddress(null) }
+            networkMonitor.removeNetwork(network)
+            return
+        }
         val bound = bindPreferV6?.invoke(network, serverHost, protector)
-        val fd = bound?.fd ?: bindUdp(network, serverHost, serverPort, protector)
+        val fd = bound?.fd ?: bindUdp(network, serverIp, serverPort, protector)
         val v6Peer = bound?.ipv6Peer
         if (fd < 0) {
             Log.e(TAG, "Failed to bind socket for $name, will retry on next event")
@@ -118,7 +130,10 @@ internal class PathManager(
 
             // the connection's address first (the per-path one falls back to
             // it), the path's own before the handshake leaves on it
-            if (!connected) tunnel.setServerAddr(serverHost, serverPort)
+            if (!connected) {
+                tunnel.setServerAddr(serverIp, serverPort)
+                onServerAddress(serverIp)
+            }
             if (v6Peer != null) {
                 val rc = tunnel.setPathPeer(h, v6Peer, serverPort)
                 Log.i(TAG, "Path $name talks IPv6 to ${v6Peer.hostAddress} ($rc)")
