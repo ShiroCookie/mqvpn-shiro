@@ -83,6 +83,11 @@ class SessionRecorder(
         }
     }
 
+    /** Sessions from a backup; the ones already here stay. */
+    fun merge(sessions: List<SessionRecord>) {
+        scope.launch { publish(store.merge(sessions)) }
+    }
+
     fun clear() {
         scope.launch {
             store.clear()

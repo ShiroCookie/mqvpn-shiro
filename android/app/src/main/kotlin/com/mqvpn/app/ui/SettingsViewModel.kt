@@ -180,6 +180,15 @@ class SettingsViewModel @Inject constructor(
         return true
     }
 
+    /** All settings from a backup. False: locked (connecting), not valid, or not saved. */
+    suspend fun replaceAll(next: DemoSettings): Boolean {
+        if (!next.isValid() || !update { next }) return false
+        savedState[ADDRESS_TEXT_KEY] = null // the box shows the restored server
+        _keyShown.value = false
+        flush()
+        return _saveError.value == null
+    }
+
     /**
      * What the draft would change in the running session (NONE without one).
      * A session started before this process (app restarted while the VPN ran)

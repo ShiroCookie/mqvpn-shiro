@@ -132,6 +132,8 @@ fun HomeScreen(
 
     val isOn = state is MqvpnState.Connected
     val isConnecting = state is MqvpnState.Connecting || pending
+    // The service is running and tries (or retries): the button stops it, like the notification does.
+    val canCancel = state is MqvpnState.Connecting || state is MqvpnState.Reconnecting
     val status = statusView(state, elapsed?.let(::fmtElapsed))
     val last = history.samples.lastOrNull()
     // A backup path stays Standby even while it carries the traffic after a failover, so list it too.
@@ -149,10 +151,10 @@ fun HomeScreen(
             Box(
                 Modifier.size(148.dp).shadow(14.dp, CircleShape, ambientColor = btnColor, spotColor = btnColor)
                     .clip(CircleShape).background(btnColor)
-                    .alpha(if (!isOn && !canConnect) 0.5f else 1f)
-                    .clickable(enabled = !isConnecting && (state is MqvpnState.Connected || state is MqvpnState.Reconnecting || canConnect)) {
+                    .alpha(if (!isOn && !canCancel && !canConnect) 0.5f else 1f)
+                    .clickable(enabled = canCancel || (!isConnecting && (isOn || canConnect))) {
                         when (state) {
-                            is MqvpnState.Connected, is MqvpnState.Reconnecting -> vm.disconnect()
+                            is MqvpnState.Connected, is MqvpnState.Reconnecting, is MqvpnState.Connecting -> vm.disconnect()
                             is MqvpnState.Disconnected, is MqvpnState.Error -> {
                                 vm.beginConnect()
                                 val needsNotificationPermission =
@@ -166,12 +168,11 @@ fun HomeScreen(
                                     startConnectFlow()
                                 }
                             }
-                            else -> {}
                         }
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Filled.PowerSettingsNew, contentDescription = if (isOn) "Disconnect" else "Connect",
+                Icon(Icons.Filled.PowerSettingsNew, contentDescription = if (isOn) "Disconnect" else if (canCancel) "Cancel" else "Connect",
                     tint = Color.White, modifier = Modifier.size(52.dp))
             }
             if (isConnecting) CircularProgressIndicator(Modifier.size(164.dp), color = c.accent, strokeWidth = 3.dp)
@@ -183,6 +184,9 @@ fun HomeScreen(
             color = when (status.tone) { Tone.OK -> c.green; Tone.WARN -> c.orange; Tone.MUTED -> c.t2 },
             modifier = Modifier.padding(top = 5.dp).alpha(if (status.pulsing) 0.7f else 1f),
         )
+        if (canCancel) {
+            Text("Tap the button to cancel", color = c.t2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+        }
         connectError?.let {
             Text(it, color = c.red, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
         }

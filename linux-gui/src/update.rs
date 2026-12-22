@@ -43,12 +43,13 @@ fn pubkey() -> Option<[u8; 32]> {
     Some(k)
 }
 
-/// "0.24.0-exp28" → [0, 24, 0, 28]; None for anything else.
-fn version_key(tag: &str) -> Option<Vec<u64>> {
-    let (ver, exp) = tag.trim().trim_start_matches('v').split_once("-exp")?;
-    let mut k: Vec<u64> = ver.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    k.push(exp.parse().ok()?);
-    Some(k)
+/// Eigene Version "1.2.3" → [1, 2, 3, 0]; ältere Builds "0.24.0-exp28" → [0, 24, 0, 28]
+/// (also immer älter als 1.0.0). None für alles andere, z. B. Upstreams "v0.25.0".
+fn version_key(tag: &str) -> Option<[u64; 4]> {
+    let (ver, exp) = tag.trim().split_once("-exp").unwrap_or((tag.trim(), "0"));
+    let mut p = ver.split('.').map(|p| p.parse().ok());
+    let k = [p.next()??, p.next()??, p.next()??, exp.parse().ok()?];
+    p.next().is_none().then_some(k)
 }
 
 pub fn is_newer(tag: &str, than: &str) -> bool {
@@ -213,6 +214,14 @@ mod tests {
         assert!(!is_newer("0.24.0-exp27", "0.24.0-exp28"));
         assert!(!is_newer("v0.25.0", "0.24.0-exp28"));
         assert!(!is_newer("0.25.0-exp1", ""));
+        assert!(is_newer("1.0.0", "0.24.0-exp37"));
+        assert!(is_newer("1.0.1", "1.0.0"));
+        assert!(is_newer("1.10.0", "1.9.3"));
+        assert!(!is_newer("1.0.0", "1.0.0"));
+        assert!(!is_newer("0.24.0-exp38", "1.0.0"));
+        assert!(!is_newer("1.0", "0.24.0-exp37"));
+        assert!(!is_newer("1.0.0.1", "0.24.0-exp37"));
+        assert!(!is_newer("v1.1.0", "1.0.0"));
     }
 
     #[test]

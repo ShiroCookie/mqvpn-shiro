@@ -5,6 +5,11 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// mqvpn-shiro's own version: release tag, app version and versionCode all come from
+// this line. Raise it for every release: 1.0.1 = fixes, 1.1.0 = new features. The
+// upstream version (defaultConfig.versionName below) only says what it is based on.
+val shiroVersion = "1.0.0"
+
 android {
     namespace = "com.mqvpn.app"
     // Compose 1.13 (BOM 2026.11.01) requires compiling against API 37.1.
@@ -68,7 +73,6 @@ android {
         // (own id, own settings, own VPN profile).
         debug {
             applicationIdSuffix = ".exp"
-            versionNameSuffix = "-exp37"
             // mqvpn-shiro releases: CI signs the exp build with the fork's own key
             // (MQVPN_KEYSTORE_* env); local builds keep the Android debug key.
             if (haveSigning) signingConfig = signingConfigs.getByName("release")
@@ -90,15 +94,16 @@ android {
     }
 }
 
-// Private fork: exp builds get versionCode = upstream code * 100 + exp number
-// (52 + exp27 -> 5227), so every exp build is a real update for Android and
-// Obtainium, and a new upstream base always sorts above the old exp builds.
+// The fork's builds: versionName = shiroVersion, versionCode = 1.2.3 -> 10203. That is
+// above every older "0.24.0-expNN" build (upstream code * 100 + NN, last 5237).
 androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
-        val exp = android.buildTypes.getByName("debug").versionNameSuffix
-            ?.removePrefix("-exp")?.toIntOrNull() ?: 0
-        val base = android.defaultConfig.versionCode ?: 0
-        variant.outputs.forEach { it.versionCode.set(base * 100 + exp) }
+        val (major, minor, patch) = shiroVersion.split('.').map { it.toInt() }
+        require(minor < 100 && patch < 100) { "shiroVersion $shiroVersion: parts must stay below 100" }
+        variant.outputs.forEach {
+            it.versionName.set(shiroVersion)
+            it.versionCode.set(major * 10_000 + minor * 100 + patch)
+        }
     }
 }
 
@@ -129,6 +134,7 @@ dependencies {
 
     // Test
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517") // android.jar's org.json is only a stub in JVM tests
     testImplementation("io.mockk:mockk:1.14.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }

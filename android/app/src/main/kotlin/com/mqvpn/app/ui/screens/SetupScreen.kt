@@ -58,7 +58,7 @@ import com.mqvpn.sdk.network.PathType
 
 // Copy: mqvpn-desktop/src/screens/Setup.svelte; headline and VPN-permission note per the approved Android mock.
 @Composable
-fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () -> Unit, modifier: Modifier = Modifier) {
+fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () -> Unit, onRestore: () -> Unit, modifier: Modifier = Modifier) {
     val c = LocalMqColors.current
     var step by rememberSaveable { mutableStateOf(0) }
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
@@ -172,6 +172,7 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (step == 0) {
                 PrimaryButton("Get Started", true) { step = 1 }
+                TextButton(onRestore, Modifier.fillMaxWidth()) { Text("Restore from a backup", color = c.accent, fontSize = 13.sp) }
                 TextButton(onDone, Modifier.fillMaxWidth()) { Text("Skip setup", color = c.t2, fontSize = 13.sp) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

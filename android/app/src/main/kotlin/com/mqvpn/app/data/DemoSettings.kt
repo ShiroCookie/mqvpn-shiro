@@ -41,7 +41,7 @@ data class DemoSettings(
     val backupPaths: Set<String> = setOf(PathType.CELLULAR.name),
     /** No effect since upstream #634 (the reactor always reads the TUN); kept for stored settings. */
     val nativeTunPath: Boolean = false,
-    /** Experimental: ACK-only packets on the lowest-RTT path (MqvpnConfig.ackOnFastestPath). */
+    /** No effect any more (slower in every test, switch removed); kept for stored settings. */
     val ackOnFastestPath: Boolean = false,
     /** Experimental: engine loop in C (MqvpnConfig.nativeEngineLoop). */
     val nativeEngineLoop: Boolean = false,
@@ -71,7 +71,6 @@ data class DemoSettings(
     val excludedRoutes: String = "",
     /** Apps that bypass the VPN: package names, comma separated. */
     val excludedApps: String = "",
-    /** SOCKS5 proxy for hotspot / USB tethered devices while the tunnel is up. */
     /** WireGuard gateway for hotspot devices (stock WireGuard app on a tablet). */
     val wgEnabled: Boolean = false,
     val wgPort: Int = 51820,
@@ -80,6 +79,7 @@ data class DemoSettings(
     val wgPub: String = "",
     /** Devices: "name|privateKey|publicKey" entries separated by ';'. */
     val wgDevices: String = "",
+    /** SOCKS5/HTTP proxy for hotspot / USB tethered devices while the tunnel is up. */
     val socksEnabled: Boolean = false,
     val socksPort: Int = 1080,
     val socksUser: String = "",
@@ -212,7 +212,6 @@ data class DemoSettings(
             socksUser = socksUser.trim(),
             socksPass = socksPass,
             nativeTunPath = nativeTunPath,
-            ackOnFastestPath = ackOnFastestPath,
             nativeEngineLoop = nativeEngineLoop,
             engineHighPriority = engineHighPriority,
             socksBlockQuic = socksEnabled && socksBlockQuic,

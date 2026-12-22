@@ -10,10 +10,12 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.mutablePreferencesOf
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.IOException
 import javax.inject.Inject
@@ -110,57 +112,77 @@ class SettingsRepository @Inject constructor(
 
     val settings: Flow<DemoSettings> = dataStore.data
         .catch { if (it is IOException) emit(emptyPreferences()) else throw it }
-        .map { prefs ->
-            val defaults = DemoSettings()
-            DemoSettings(
-                serverAddress = prefs[Keys.SERVER_ADDRESS] ?: defaults.serverAddress,
-                serverPort = prefs[Keys.SERVER_PORT] ?: defaults.serverPort,
-                tlsServerName = prefs[Keys.TLS_SERVER_NAME] ?: defaults.tlsServerName,
-                authKey = prefs[Keys.AUTH_KEY] ?: defaults.authKey,
-                insecure = prefs[Keys.INSECURE] ?: defaults.insecure,
-                killSwitch = prefs[Keys.KILL_SWITCH] ?: defaults.killSwitch,
-                reorderEnabled = prefs[Keys.REORDER_ENABLED] ?: defaults.reorderEnabled,
-                reorderProfile = prefs[Keys.REORDER_PROFILE] ?: defaults.reorderProfile,
-                reorderPorts = prefs[Keys.REORDER_PORTS] ?: defaults.reorderPorts,
-                redundantEnabled = prefs[Keys.REDUNDANT_ENABLED] ?: defaults.redundantEnabled,
-                redundantPorts = prefs[Keys.REDUNDANT_PORTS] ?: defaults.redundantPorts,
-                hybridEnabled = prefs[Keys.HYBRID_ENABLED] ?: defaults.hybridEnabled,
-                hybridTcpMode = prefs[Keys.HYBRID_TCP_MODE] ?: defaults.hybridTcpMode,
-                bluetoothPathEnabled = prefs[Keys.BLUETOOTH_PATH_ENABLED] ?: defaults.bluetoothPathEnabled,
-                nativeTunPath = prefs[Keys.NATIVE_TUN_PATH] ?: defaults.nativeTunPath,
-                ackOnFastestPath = prefs[Keys.ACK_ON_FASTEST_PATH] ?: defaults.ackOnFastestPath,
-                nativeEngineLoop = prefs[Keys.NATIVE_ENGINE_LOOP] ?: defaults.nativeEngineLoop,
-                engineHighPriority = prefs[Keys.ENGINE_HIGH_PRIORITY] ?: defaults.engineHighPriority,
-                socksBlockQuic = prefs[Keys.SOCKS_BLOCK_QUIC] ?: defaults.socksBlockQuic,
-                pathHealth = prefs[Keys.PATH_HEALTH] ?: defaults.pathHealth,
-                idleSleep = prefs[Keys.IDLE_SLEEP] ?: defaults.idleSleep,
-                smallUdpCopies = prefs[Keys.SMALL_UDP_COPIES] ?: defaults.smallUdpCopies,
-                ipv6Transport = prefs[Keys.IPV6_TRANSPORT] ?: defaults.ipv6Transport,
-                wifiLoginBypass = prefs[Keys.WIFI_LOGIN_BYPASS] ?: defaults.wifiLoginBypass,
-                autoApply = prefs[Keys.AUTO_APPLY] ?: defaults.autoApply,
-                pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
-                pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
-                pathEthernet = prefs[Keys.PATH_ETHERNET] ?: defaults.pathEthernet,
-                autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: defaults.autoReconnect,
-                scheduler = prefs[Keys.SCHEDULER] ?: defaults.scheduler,
-                backupPaths = prefs[Keys.BACKUP_PATHS] ?: defaults.backupPaths,
-                serverPin = prefs[Keys.SERVER_PIN] ?: defaults.serverPin,
-                dnsServers = prefs[Keys.DNS_SERVERS] ?: defaults.dnsServers,
-                pathMtu = prefs[Keys.PATH_MTU] ?: defaults.pathMtu,
-                excludedRoutes = prefs[Keys.EXCLUDED_ROUTES] ?: defaults.excludedRoutes,
-                excludedApps = prefs[Keys.EXCLUDED_APPS] ?: defaults.excludedApps,
-                wgEnabled = prefs[Keys.WG_ENABLED] ?: defaults.wgEnabled,
-                wgPort = prefs[Keys.WG_PORT] ?: defaults.wgPort,
-                wgKey = prefs[Keys.WG_KEY] ?: defaults.wgKey,
-                wgPub = prefs[Keys.WG_PUB] ?: defaults.wgPub,
-                wgDevices = prefs[Keys.WG_DEVICES] ?: defaults.wgDevices,
-                socksEnabled = prefs[Keys.SOCKS_ENABLED] ?: defaults.socksEnabled,
-                socksPort = prefs[Keys.SOCKS_PORT] ?: defaults.socksPort,
-                socksUser = prefs[Keys.SOCKS_USER] ?: defaults.socksUser,
-                socksPass = prefs[Keys.SOCKS_PASS] ?: defaults.socksPass,
-                pmtud = prefs[Keys.PMTUD] ?: defaults.pmtud,
-            )
+        .map { fromPrefs(it) }
+
+    private fun fromPrefs(prefs: Preferences): DemoSettings {
+        val defaults = DemoSettings()
+        return DemoSettings(
+        serverAddress = prefs[Keys.SERVER_ADDRESS] ?: defaults.serverAddress,
+        serverPort = prefs[Keys.SERVER_PORT] ?: defaults.serverPort,
+        tlsServerName = prefs[Keys.TLS_SERVER_NAME] ?: defaults.tlsServerName,
+        authKey = prefs[Keys.AUTH_KEY] ?: defaults.authKey,
+        insecure = prefs[Keys.INSECURE] ?: defaults.insecure,
+        killSwitch = prefs[Keys.KILL_SWITCH] ?: defaults.killSwitch,
+        reorderEnabled = prefs[Keys.REORDER_ENABLED] ?: defaults.reorderEnabled,
+        reorderProfile = prefs[Keys.REORDER_PROFILE] ?: defaults.reorderProfile,
+        reorderPorts = prefs[Keys.REORDER_PORTS] ?: defaults.reorderPorts,
+        redundantEnabled = prefs[Keys.REDUNDANT_ENABLED] ?: defaults.redundantEnabled,
+        redundantPorts = prefs[Keys.REDUNDANT_PORTS] ?: defaults.redundantPorts,
+        hybridEnabled = prefs[Keys.HYBRID_ENABLED] ?: defaults.hybridEnabled,
+        hybridTcpMode = prefs[Keys.HYBRID_TCP_MODE] ?: defaults.hybridTcpMode,
+        bluetoothPathEnabled = prefs[Keys.BLUETOOTH_PATH_ENABLED] ?: defaults.bluetoothPathEnabled,
+        nativeTunPath = prefs[Keys.NATIVE_TUN_PATH] ?: defaults.nativeTunPath,
+        ackOnFastestPath = prefs[Keys.ACK_ON_FASTEST_PATH] ?: defaults.ackOnFastestPath,
+        nativeEngineLoop = prefs[Keys.NATIVE_ENGINE_LOOP] ?: defaults.nativeEngineLoop,
+        engineHighPriority = prefs[Keys.ENGINE_HIGH_PRIORITY] ?: defaults.engineHighPriority,
+        socksBlockQuic = prefs[Keys.SOCKS_BLOCK_QUIC] ?: defaults.socksBlockQuic,
+        pathHealth = prefs[Keys.PATH_HEALTH] ?: defaults.pathHealth,
+        idleSleep = prefs[Keys.IDLE_SLEEP] ?: defaults.idleSleep,
+        smallUdpCopies = prefs[Keys.SMALL_UDP_COPIES] ?: defaults.smallUdpCopies,
+        ipv6Transport = prefs[Keys.IPV6_TRANSPORT] ?: defaults.ipv6Transport,
+        wifiLoginBypass = prefs[Keys.WIFI_LOGIN_BYPASS] ?: defaults.wifiLoginBypass,
+        autoApply = prefs[Keys.AUTO_APPLY] ?: defaults.autoApply,
+        pathWifi = prefs[Keys.PATH_WIFI] ?: defaults.pathWifi,
+        pathCellular = prefs[Keys.PATH_CELLULAR] ?: defaults.pathCellular,
+        pathEthernet = prefs[Keys.PATH_ETHERNET] ?: defaults.pathEthernet,
+        autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: defaults.autoReconnect,
+        scheduler = prefs[Keys.SCHEDULER] ?: defaults.scheduler,
+        backupPaths = prefs[Keys.BACKUP_PATHS] ?: defaults.backupPaths,
+        serverPin = prefs[Keys.SERVER_PIN] ?: defaults.serverPin,
+        dnsServers = prefs[Keys.DNS_SERVERS] ?: defaults.dnsServers,
+        pathMtu = prefs[Keys.PATH_MTU] ?: defaults.pathMtu,
+        excludedRoutes = prefs[Keys.EXCLUDED_ROUTES] ?: defaults.excludedRoutes,
+        excludedApps = prefs[Keys.EXCLUDED_APPS] ?: defaults.excludedApps,
+        wgEnabled = prefs[Keys.WG_ENABLED] ?: defaults.wgEnabled,
+        wgPort = prefs[Keys.WG_PORT] ?: defaults.wgPort,
+        wgKey = prefs[Keys.WG_KEY] ?: defaults.wgKey,
+        wgPub = prefs[Keys.WG_PUB] ?: defaults.wgPub,
+        wgDevices = prefs[Keys.WG_DEVICES] ?: defaults.wgDevices,
+        socksEnabled = prefs[Keys.SOCKS_ENABLED] ?: defaults.socksEnabled,
+        socksPort = prefs[Keys.SOCKS_PORT] ?: defaults.socksPort,
+        socksUser = prefs[Keys.SOCKS_USER] ?: defaults.socksUser,
+        socksPass = prefs[Keys.SOCKS_PASS] ?: defaults.socksPass,
+        pmtud = prefs[Keys.PMTUD] ?: defaults.pmtud,
+        )
+    }
+
+    /**
+     * Everything stored, by key name (Boolean, Int, String or Set of String), for the
+     * backup: a setting added later is in it without further code.
+     */
+    suspend fun exportEntries(): Map<String, Any> = dataStore.data.first().asMap().mapKeys { it.key.name }
+
+    /** Settings from [exportEntries] (maybe of another app version: unknown keys are ignored, missing ones default). */
+    fun fromEntries(entries: Map<String, Any>): DemoSettings {
+        val p = mutablePreferencesOf()
+        for ((k, v) in entries) when (v) {
+            is Boolean -> p[booleanPreferencesKey(k)] = v
+            is Int -> p[intPreferencesKey(k)] = v
+            is String -> p[stringPreferencesKey(k)] = v
+            is Set<*> -> p[stringSetPreferencesKey(k)] = v.filterIsInstance<String>().toSet()
         }
+        return fromPrefs(p)
+    }
 
     suspend fun save(newSettings: DemoSettings) {
         dataStore.edit { prefs ->

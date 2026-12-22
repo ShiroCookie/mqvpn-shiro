@@ -37,6 +37,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -50,7 +52,12 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.app.data.ServerAddressField
+import com.mqvpn.app.ui.screens.AdvancedScreen
+import com.mqvpn.app.ui.screens.BackupScreen
 import com.mqvpn.app.ui.screens.HomeScreen
+import com.mqvpn.app.ui.screens.HotspotScreen
+import com.mqvpn.app.ui.screens.NetworkScreen
+import com.mqvpn.app.ui.screens.WifiLoginScreen
 import com.mqvpn.app.ui.screens.AppsBypassScreen
 import com.mqvpn.app.ui.screens.WgGatewayScreen
 import com.mqvpn.app.ui.screens.HybridDetailScreen
@@ -90,14 +97,28 @@ fun AppShell(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostCont
             SetupScreen(vm, settingsVm, onDone = {
                 // Never leave a dead Setup in the back stack; singleTop avoids a duplicate "main" when re-run from Settings.
                 nav.navigate("main") { popUpTo("setup") { inclusive = true }; launchSingleTop = true }
-            })
+            }, onRestore = { nav.navigate("restore") })
         }
         composable("main") { MainTabs(vm, settingsVm, nav) }
-        composable("reorderDetail") { ReorderDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
-        composable("redundantDetail") { RedundantDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
-        composable("wgGateway") { WgGatewayScreen(settingsVm, onBack = { nav.popBackStack() }) }
-        composable("appsBypass") { AppsBypassScreen(settingsVm, onBack = { nav.popBackStack() }) }
-        composable("hybridDetail") { HybridDetailScreen(settingsVm, onBack = { nav.popBackStack() }) }
+        val back: () -> Unit = { nav.popBackStack() }
+        val open: (String) -> Unit = { nav.navigate(it) }
+        fun page(route: String, content: @Composable () -> Unit) =
+            composable(route) { SettingsPage(vm, settingsVm, content) }
+        page("hotspot") { HotspotScreen(settingsVm, open, back) }
+        page("wifiLogin") { WifiLoginScreen(settingsVm, back) }
+        page("network") { NetworkScreen(settingsVm, open, back) }
+        page("advanced") { AdvancedScreen(vm, settingsVm, open, back) }
+        page("backup") { BackupScreen(settingsVm, onBack = back, onRestored = back) }
+        composable("restore") {
+            BackupScreen(settingsVm, onBack = back, restoreOnly = true, onRestored = {
+                nav.navigate("main") { popUpTo("setup") { inclusive = true }; launchSingleTop = true }
+            })
+        }
+        page("reorderDetail") { ReorderDetailScreen(settingsVm, onBack = back) }
+        page("redundantDetail") { RedundantDetailScreen(settingsVm, onBack = back) }
+        page("wgGateway") { WgGatewayScreen(settingsVm, onBack = back) }
+        page("appsBypass") { AppsBypassScreen(settingsVm, onBack = back) }
+        page("hybridDetail") { HybridDetailScreen(settingsVm, onBack = back) }
     }
     prompt?.let {
         LinkPromptDialog(
@@ -157,13 +178,22 @@ private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: Nav
     }
 }
 
+/** A page behind Settings: with the apply bar, or a change made here would wait until the user goes back. */
+@Composable
+private fun SettingsPage(vm: MqvpnViewModel, settingsVm: SettingsViewModel, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize().background(LocalMqColors.current.win)) {
+        Box(Modifier.weight(1f)) { content() }
+        ApplyBar(vm, settingsVm, Modifier.navigationBarsPadding())
+    }
+}
+
 /**
  * Settings changed during a session: shows what applying takes and applies
  * (auto: a moment after the last edit, so typing in a field does not
  * reconnect on every key).
  */
 @Composable
-private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel) {
+private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Modifier = Modifier) {
     val c = LocalMqColors.current
     val kind by settingsVm.pendingApply.collectAsState()
     val draft by settingsVm.draft.collectAsState()
@@ -177,7 +207,7 @@ private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel) {
         }
     }
     Row(
-        Modifier.fillMaxWidth().background(c.accent.copy(alpha = 0.12f)).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().background(c.accent.copy(alpha = 0.12f)).then(modifier).padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(

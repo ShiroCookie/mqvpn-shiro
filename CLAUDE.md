@@ -186,11 +186,20 @@ NAT auf die Tunnel-IPv6 des Handys; Konfig wieder mit v6-DNS. WireGuard-Labor (I
 
 Offen (exp22, Labor `MQVPN_PATH_PEER_cb=<tote Adresse>`): in den ~6 s bis zum Rückfall bricht der Durchsatz der ganzen Verbindung ein (19–32 statt ~66 Mbit/s), schon vor 0.22 – Pfad im Wartezustand sollte keine Last bekommen.
 
-Offene Ideen: **Einstellungen exportieren/importieren** (Nutzerwunsch 21.12.2026, für neues/zweites Handy): alles in
-eine Datei – `DemoSettings` (Server, Auth-Key, Pfade, Bonding, Netz, Performance, ausgenommene Apps), Hotspot-Proxy-
-Zugangsdaten, WireGuard-Gateway (Schlüssel + Geräte, damit das Tablet nicht neu eingerichtet werden muss),
-WLAN-Login (`WifiLoginPrefs`, `PortalRecipes`), evtl. Sitzungs-Historie; enthält Geheimnisse → mit Passwort
-verschlüsseln, Import mit Vorschau. Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
+**1.0.0 (22.12.2026, vorher „expNN“):** eigene Version `shiroVersion` in `android/app/build.gradle.kts` (eine Zeile: Release-Tag,
+versionName, versionCode 1.2.3 → 10203; alte exp-Builds höchstens 5237). Patch = Fehler, Minor = Neues. „expNN“ in dieser Datei = ältere
+Builds. App-ID bleibt `org.mqvpn.app.exp` (sonst wären Einstellungen weg). Linux-GUI `version_key` kennt beide Formate; GUIs bis exp37
+erkennen Tags ohne „-exp“ nicht → einmal von Hand aktualisieren.
+Einstellungen: Hauptseite nur Server, Protection, Aufteilung + „More“ (`NavRow`); Rest in `SettingsPages.kt` (Routen `hotspot`, `wifiLogin`,
+`network`, `advanced`) und `BackupScreen` (`backup`, aus dem Setup `restore`); `SettingsPage` in AppShell hängt die ApplyBar an jede
+Unterseite (sonst griff „Apply automatically“ erst nach dem Zurückgehen). „ACKs on fastest path“ entfernt (`ackOnFastestPath` wirkungslos),
+Bluetooth-Schalter nur noch unter Paths. **Neue Einstellung = Feld + Key in `SettingsRepository`**, dann ist sie automatisch im Backup
+(`BackupFileTest.everySettingReachesTheOtherPhone` prüft per Reflection jedes Feld).
+Backup: `backup/BackupFile.kt` (PBKDF2-SHA256 600k + AES-256-GCM, Kopf authentifiziert), `BackupViewModel`; Inhalt = alle DataStore-Schlüssel,
+WLAN-Login (`WifiLoginPrefs`, `PortalRecipes`), Sitzungen; Import mit Vorschau, Sitzungen/Rezepte werden ergänzt, Rest ersetzt.
+Home: der große Knopf bricht auch bei Connecting/Reconnecting ab (war gesperrt, ging nur über die Benachrichtigung).
+
+Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
 (Akku, Netzwechsel, Standby).
@@ -207,9 +216,9 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 ```
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
-  F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Bei jeder ausgelieferten APK `versionNameSuffix` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `-exp37`).
-- **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag kommt aus `versionName` + `versionNameSuffix` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag = volle versionName ohne „v“, z. B. `0.24.0-exp27`, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. Debug-`versionCode` = Upstream-Code × 100 + exp-Nummer (`androidComponents` in app/build.gradle.kts, z. B. 5227). APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
+  F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.0.0`).
+- **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

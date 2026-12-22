@@ -19,7 +19,7 @@ Everything here is experimental, comes without support, and may change or break 
 | Flaky links | PathHealth parks a dead path instead of losing packets on it |
 | Battery | Mobile data path sleeps while the screen is off and the link is idle |
 | Hotspot devices | WireGuard gateway, SOCKS5 + HTTP proxy (incl. UDP) with TCP boost, IPv6 for hotspot devices |
-| Android app | Wi-Fi login pages work while the VPN runs, terms on approved portals (WIFIonICE, hotel, supermarket hotspots) accepted automatically, apps that bypass the VPN, IPv6 transport per path, session history and statistics, shows the build (e.g. `0.24.0-exp27`) |
+| Android app | Wi-Fi login pages work while the VPN runs, terms on approved portals (WIFIonICE, hotel, supermarket hotspots) accepted automatically, apps that bypass the VPN, IPv6 transport per path, session history and statistics, encrypted backup of all settings |
 | Linux desktop app | Kill switch, backup lines (failover), import of `mqvpn://` links, client built in, signed auto-update from this repo's releases |
 | Tooling | Latency lab with network namespaces (`lab/`), home-server scripts (`homelab/`), Linux GUI (`linux-gui/`) |
 

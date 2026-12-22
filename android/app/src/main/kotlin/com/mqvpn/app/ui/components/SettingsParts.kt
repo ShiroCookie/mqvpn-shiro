@@ -80,6 +80,19 @@ fun ToggleRow(
     }
 }
 
+/** Opens a page; [alert] replaces the caption when something behind it needs fixing. */
+@Composable
+fun NavRow(title: String, caption: String, alert: String? = null, onOpen: () -> Unit) {
+    val c = LocalMqColors.current
+    Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = c.text, fontSize = 13.sp)
+            Text(alert ?: caption, color = if (alert != null) c.red else c.t2, fontSize = 11.sp, lineHeight = 15.sp, modifier = Modifier.padding(top = 2.dp))
+        }
+        Text("›", color = c.t2, fontSize = 18.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
 /** Detail pages are NavHost destinations outside the shell Scaffold, so they apply the insets themselves. */
 @Composable
 fun DetailScreen(title: String, onBack: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
@@ -90,7 +103,7 @@ fun DetailScreen(title: String, onBack: () -> Unit, content: @Composable ColumnS
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onBack) { Text("‹ Settings", color = c.accent, fontSize = 14.sp) }
+            TextButton(onBack) { Text("‹ Back", color = c.accent, fontSize = 14.sp) }
         }
         Text(title, color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         content()

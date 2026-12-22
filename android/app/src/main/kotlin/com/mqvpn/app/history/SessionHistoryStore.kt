@@ -26,6 +26,13 @@ class SessionHistoryStore(private val dir: File, private val maxRecords: Int = 2
         return all
     }
 
+    /** Adds sessions from a backup that are not here yet; returns the new list (oldest first). */
+    fun merge(more: List<SessionRecord>): List<SessionRecord> {
+        val all = (load() + more).distinctBy { it.startMs }.sortedBy { it.startMs }.takeLast(maxRecords)
+        if (all.isNotEmpty()) writeAtomic(historyFile, all.joinToString("\n") { SessionHistoryCodec.encode(it) } + "\n")
+        return all
+    }
+
     fun clear() {
         historyFile.delete()
         ongoingFile.delete()

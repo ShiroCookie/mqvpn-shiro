@@ -113,6 +113,9 @@ object PortalRecipes {
 
     fun save(ctx: Context, site: String, steps: List<PortalStep>) = write(ctx, all(ctx) + (site to steps))
 
+    /** From a backup: its recipes win over the ones here. */
+    fun merge(ctx: Context, more: Map<String, List<PortalStep>>) = write(ctx, all(ctx) + more)
+
     fun remove(ctx: Context, site: String) = write(ctx, all(ctx) - site)
 
     /** The recipe for a page on [host], if any (same site or a sub-host of it). */

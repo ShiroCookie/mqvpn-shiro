@@ -2,8 +2,8 @@
 # Linux server binary, and publish both as a GitHub release.
 #
 # Trigger: manual only (Actions -> Private release -> Run workflow, pick the
-# branch). The release tag is the app's full versionName (versionName +
-# versionNameSuffix, e.g. 0.24.0-exp27) and is created on the built commit; if a
+# branch). The release tag is the fork's own version (shiroVersion in
+# android/app/build.gradle.kts, e.g. 1.0.0) and is created on the built commit; if a
 # release with that tag exists, its files are replaced. Releases are normal
 # (latest) releases with one APK, so Obtainium (GitHub source + token for the
 # private repo) finds them and compares the tag with the installed versionName.
@@ -14,7 +14,7 @@
 # (store password; the key password is the same for PKCS12 keystores). The
 # alias is read from the keystore. Without them the build stops.
 #
-# Upstream's release.yml only reacts to v* tags, so it does not run for exp* tags.
+# Upstream's release.yml only reacts to v* tags, so it does not run for ours.
 
 name: Private release
 
@@ -43,10 +43,8 @@ jobs:
       - id: v
         run: |
           f=android/app/build.gradle.kts
-          name=$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' $f | head -1)
-          suffix=$(sed -n 's/.*versionNameSuffix = "\(-exp[0-9]*\)".*/\1/p' $f)
-          [ -n "$name" ] && [ -n "$suffix" ] || { echo "::error::versionName or versionNameSuffix -expNN not found"; exit 1; }
-          tag="$name$suffix"
+          tag=$(sed -n 's/^val shiroVersion = "\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' $f)
+          [ -n "$tag" ] || { echo "::error::shiroVersion x.y.z not found in $f"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   server:
