@@ -205,6 +205,10 @@ Standardnetz im Engine-Thread); `MqvpnManager.serverLookup` → Home zeigt Name 
 **1.1.1:** Anzeige zeigt die Adresse, zu der jede Leitung gerade wirklich sendet (`mqvpn_client_get_path_peer` → `PathInfo.serverIp`; Home +
 je Leitung unter Paths „IPv6 to …“; nach dem 6-s-Rückfall IPv4). Androids Zurück-Vorschau (predictive back, verkleinertes Fenster) ist per
 `enableOnBackInvokedCallback="false"` aus; Zurück führt von jedem Reiter erst auf Home.
+**1.1.2:** Rückfall IPv6 → IPv4 (`tick_path_peer`) lief nur bei stehender Verbindung → erster Aufbau hing ewig an einer toten IPv6-Adresse.
+Jetzt in jedem Zustand, 2 s nach dem ersten gesendeten Paket (vor xquics Wiederholung bei 2,25 s, Handshake-Wächter 5 s), sofort bei
+Sendefehler; „funktioniert“ = irgendein Paket empfangen; bei Reconnect/Pfad-Neuanlage wird die eigene Adresse neu geprüft, ein Rückfall
+bleibt bis zum neuen Netz. Labor `lab/peer_fallback_test.sh`: tote Adresse nie → 2,3 s (die „6 s“ weiter oben sind damit überholt).
 
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
@@ -224,7 +228,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.1.1`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.1.2`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh

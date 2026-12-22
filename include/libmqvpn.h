@@ -1244,8 +1244,9 @@ MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 /* Per-path server address: path sends to addr instead of the connection's
  * server address (mqvpn_client_set_server_addr), e.g. the server's IPv6
  * address on a network with native IPv6 while the connection uses IPv4
- * (the server must listen dual-stack: Listen = [::]:port). If the path is
- * not ACTIVE within 6 s it falls back to the connection's address (IPv4-
+ * (the server must listen dual-stack: Listen = [::]:port). If nothing comes
+ * back within 2 s of the first packet (first handshake included), or addr
+ * cannot be sent to, it falls back to the connection's address (IPv4-
  * mapped when addr is IPv6, so the path socket must be a dual-stack IPv6
  * socket then). addr NULL / len 0 clears. Tick thread. */
 MQVPN_API int mqvpn_client_set_path_peer(mqvpn_client_t *client, mqvpn_path_handle_t path,

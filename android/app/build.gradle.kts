@@ -8,7 +8,7 @@ plugins {
 // mqvpn-shiro's own version: release tag, app version and versionCode all come from
 // this line. Raise it for every release: 1.0.1 = fixes, 1.1.0 = new features. The
 // upstream version (defaultConfig.versionName below) only says what it is based on.
-val shiroVersion = "1.1.1"
+val shiroVersion = "1.1.2"
 
 android {
     namespace = "com.mqvpn.app"

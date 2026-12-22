@@ -244,7 +244,7 @@ fun NetworkScreen(settingsVm: SettingsViewModel, onNavigate: (String) -> Unit, o
                 Column {
                     ToggleRow(
                         "Prefer IPv6 to the server",
-                        "Networks that reach the server over native IPv6 (mobile data mostly) use it – no carrier NAT in between. Needs an AAAA record and Listen = [::]:port on the server; a connection that gets no IPv6 answer switches back to IPv4 after 6 s",
+                        "Networks that reach the server over native IPv6 (mobile data mostly) use it – no carrier NAT in between. Needs an AAAA record and Listen = [::]:port on the server; a connection that gets no IPv6 answer switches back to IPv4 after 2 s",
                         s.ipv6Transport, editable, last = true,
                     ) { v -> settingsVm.update { it.copy(ipv6Transport = v) } }
                 }

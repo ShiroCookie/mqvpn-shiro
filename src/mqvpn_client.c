@@ -1222,6 +1222,16 @@ client_reset_path_runtime(mqvpn_client_t *c, path_entry_t *p)
     path_on_event(c, p, PATH_EVENT_CONN_RESET, &ctx);
 }
 
+/* The path starts over: an own server address that worked before must prove
+ * itself again, it may be why the path died. A fallback stays. */
+static void
+path_peer_recheck(mqvpn_client_t *c, int i)
+{
+    if (i < 0 || i >= MQVPN_MAX_PATHS || !(c->path_peer[i].state & 1)) return;
+    c->path_peer[i].state = 1;
+    c->path_peer[i].since_us = 0;
+}
+
 static void
 client_reset_paths_for_reconnect(mqvpn_client_t *c)
 {
@@ -1230,6 +1240,7 @@ client_reset_paths_for_reconnect(mqvpn_client_t *c)
     c->hold_extra_paths = 0;
     for (int i = 0; i < c->n_paths; i++) {
         client_reset_path_runtime(c, &c->paths[i]);
+        path_peer_recheck(c, i);
     }
     /* Try the next configured path next time so a dead first path
      * (e.g. interface up but no upstream connectivity) doesn't trap us. */
@@ -1463,6 +1474,27 @@ path_peer_pick(mqvpn_client_t *c, const path_entry_t *p, const struct sockaddr *
     }
 }
 
+/* Send on p to its server address. An own address that cannot even be sent
+ * to (no IPv6 route) falls back at once, with the same datagrams. */
+static int
+path_peer_send(mqvpn_client_t *c, path_entry_t *p, const mqvpn_datagram_t *bufs,
+               unsigned n, const struct sockaddr *peer, socklen_t peerlen)
+{
+    int i = (int)(p - c->paths);
+    if (c->path_peer[i].state == 1 && c->path_peer[i].since_us == 0)
+        c->path_peer[i].since_us = client_now_us(c); /* the try starts now */
+    path_peer_pick(c, p, &peer, &peerlen);
+    int k = path_transport_send(c, p, bufs, n, peer, peerlen);
+    if (k == MQVPN_TX_FAILED && c->path_peer[i].state == 1) {
+        c->path_peer[i].state = 2;
+        LOG_W(c, "path %s: cannot send to its own server address, using the connection's",
+              p->name);
+        path_peer_pick(c, p, &peer, &peerlen);
+        k = path_transport_send(c, p, bufs, n, peer, peerlen);
+    }
+    return k;
+}
+
 static ssize_t
 cb_write_socket_ex(uint64_t path_id, const unsigned char *buf, size_t size,
                    const struct sockaddr *peer, socklen_t peerlen, void *conn_user_data)
@@ -1475,8 +1507,7 @@ cb_write_socket_ex(uint64_t path_id, const unsigned char *buf, size_t size,
     if (!p || !p->transport_attached) return path_send_dead_retcode(conn);
 
     mqvpn_datagram_t d = {buf, size};
-    path_peer_pick(c, p, &peer, &peerlen);
-    int k = path_transport_send(c, p, &d, 1, peer, peerlen);
+    int k = path_peer_send(c, p, &d, 1, peer, peerlen);
     if (k >= 1) return (ssize_t)size;
     if (k == MQVPN_TX_WOULD_BLOCK) return XQC_SOCKET_EAGAIN;
     return path_send_dead_retcode(conn);
@@ -1511,8 +1542,7 @@ cb_write_mmsg_ex(uint64_t path_id, const struct iovec *msg_iov, unsigned int vle
         bufs[i].data = (const uint8_t *)msg_iov[i].iov_base;
         bufs[i].len = msg_iov[i].iov_len;
     }
-    path_peer_pick(c, p, &peer, &peerlen);
-    int k = path_transport_send(c, p, bufs, vlen, peer, peerlen);
+    int k = path_peer_send(c, p, bufs, vlen, peer, peerlen);
     if (k >= 1) return (ssize_t)k;
     if (k == MQVPN_TX_WOULD_BLOCK) return XQC_SOCKET_EAGAIN;
     return path_send_dead_retcode(conn);
@@ -5283,6 +5313,10 @@ mqvpn_client_on_socket_recv(mqvpn_client_t *c, mqvpn_path_handle_t path,
     /* a path with its own server address: xquic knows only the connection's */
     if (pe) {
         int i = (int)(pe - c->paths);
+        if (i >= 0 && i < MQVPN_MAX_PATHS && c->path_peer[i].state == 1) {
+            c->path_peer[i].state = 3; /* the socket has talked to nobody else */
+            LOG_I(c, "path %s: own server address works", pe->name);
+        }
         if (i >= 0 && i < MQVPN_MAX_PATHS && c->path_peer[i].state && c->server_addrlen) {
             peer = (const struct sockaddr *)&c->server_addr;
             peer_len = c->server_addrlen;
@@ -5308,6 +5342,7 @@ tick_drive_retry_timer(mqvpn_client_t *c, path_entry_t *p, int idx, uint64_t now
 {
     if (p->state != PATH_LC_DEGRADED && p->state != PATH_LC_CREATE_WAIT) return;
     if (p->recreate_after_us == 0 || now < p->recreate_after_us) return;
+    path_peer_recheck(c, idx);
 
     uint64_t new_id = 0;
     activate_result_t r = activate_via_xquic_classify(c, p, 0, &new_id);
@@ -5554,25 +5589,25 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
 }
 
 /* ─── Per-path server address (mqvpn_client_set_path_peer) ───
- * A path trying its own address (IPv6) that is not ACTIVE after
+ * A path trying its own address (IPv6) that has received nothing after
  * PATH_PEER_TRY_US falls back to the connection's server address (in the
  * path socket's family), e.g. when the server's firewall lets only IPv4 in.
- * Once ACTIVE on its own address it keeps it. */
-#define PATH_PEER_TRY_US 6000000ULL
+ * Runs in every state: the first handshake may be what gets no answer.
+ * 2 s: xquic repeats an unanswered handshake packet after about 0.75 and
+ * 2.25 s, and the handshake watchdog reconnects after 5 s, so the second
+ * repeat must already go to the fallback. An address that answered is kept
+ * until the path or the connection starts over. */
+#define PATH_PEER_TRY_US 2000000ULL
 
 static void
 tick_path_peer(mqvpn_client_t *c, uint64_t now)
 {
     for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
-        if (c->path_peer[i].state != 1) continue;
-        const path_entry_t *p = &c->paths[i];
-        if (p->state == PATH_LC_ACTIVE && p->xquic_path_live) {
-            c->path_peer[i].state = 3;
-            LOG_I(c, "path %s: own server address works", p->name);
-        } else if (now - c->path_peer[i].since_us >= PATH_PEER_TRY_US) {
+        if (c->path_peer[i].state != 1 || c->path_peer[i].since_us == 0) continue;
+        if (now - c->path_peer[i].since_us >= PATH_PEER_TRY_US) {
             c->path_peer[i].state = 2;
             LOG_W(c, "path %s: no answer on its own server address, using the connection's",
-                  p->name);
+                  c->paths[i].name);
         }
     }
 }
@@ -5608,8 +5643,7 @@ mqvpn_client_set_path_peer(mqvpn_client_t *c, mqvpn_path_handle_t path,
         memcpy(&c->path_peer[i].fallback, &c->server_addr, c->server_addrlen);
         c->path_peer[i].fallback_len = c->server_addrlen;
     }
-    c->path_peer[i].state = 1;
-    c->path_peer[i].since_us = client_now_us(c);
+    c->path_peer[i].state = 1; /* since_us: set by the first packet sent */
     return MQVPN_OK;
 }
 
@@ -5903,7 +5937,6 @@ tick_path_recovery(mqvpn_client_t *c)
     tick_check_all_validations(c, now);
     tick_path_health(c, now);
     tick_idle_sleep(c, now);
-    tick_path_peer(c, now);
     for (int i = 0; i < c->n_paths; i++) {
         path_entry_t *p = &c->paths[i];
         client_path_residence_check(c, p, now);
@@ -6127,6 +6160,7 @@ mqvpn_client_tick(mqvpn_client_t *c)
 
     tick_handshake_watchdog(c);
     tick_path_id_watchdog(c);
+    tick_path_peer(c, client_now_us(c)); /* before xquic resends */
     if (c->wg) wg_gw_tick(c->wg, client_now_us(c));
     /* normally drained from dgram_write_notify; this only keeps a queue that
      * missed one from waiting forever */
