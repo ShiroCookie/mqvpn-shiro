@@ -107,6 +107,12 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                         Column(Modifier.weight(1f)) {
                             Text(card.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                             Text(card.sub, color = c.t2, fontSize = 11.sp)
+                            if (live && on && card.serverIp.isNotEmpty()) {
+                                Text(
+                                    "${if (':' in card.serverIp) "IPv6" else "IPv4"} to ${card.serverIp}",
+                                    color = c.t2, fontSize = 11.sp,
+                                )
+                            }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))

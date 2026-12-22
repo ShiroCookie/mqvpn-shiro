@@ -1579,8 +1579,8 @@ JNI_FN(getPaths)(JNIEnv *env, jobject thiz, jlong client)
 
     for (int i = 0; i < n_paths; i++) {
         /* Each path: [handle(Long), status(Int), iface(String),
-         *   bytesTx(Long), bytesRx(Long), srttMs(Long)] */
-        jobjectArray inner = (*env)->NewObjectArray(env, 6, objClass, NULL);
+         *   bytesTx(Long), bytesRx(Long), srttMs(Long), server(String, "" = none)] */
+        jobjectArray inner = (*env)->NewObjectArray(env, 7, objClass, NULL);
         if (!inner) return NULL;
         jobject v =
             (*env)->CallStaticObjectMethod(env, longCls, longOf, (jlong)paths[i].handle);
@@ -1597,6 +1597,20 @@ JNI_FN(getPaths)(JNIEnv *env, jobject thiz, jlong client)
         if (jni_store_element(env, inner, 4, v) < 0) return NULL;
         v = (*env)->CallStaticObjectMethod(env, longCls, longOf, (jlong)paths[i].srtt_ms);
         if (jni_store_element(env, inner, 5, v) < 0) return NULL;
+        struct sockaddr_storage ss;
+        socklen_t slen = sizeof(ss);
+        char ip[INET6_ADDRSTRLEN] = "";
+        if (mqvpn_client_get_path_peer((const mqvpn_client_t *)(intptr_t)client,
+                                       paths[i].handle, (struct sockaddr *)&ss,
+                                       &slen) == MQVPN_OK &&
+            slen > 0) {
+            const void *a = ss.ss_family == AF_INET
+                                ? (const void *)&((struct sockaddr_in *)&ss)->sin_addr
+                                : (const void *)&((struct sockaddr_in6 *)&ss)->sin6_addr;
+            if (!inet_ntop(ss.ss_family, a, ip, sizeof(ip))) ip[0] = '\0';
+        }
+        v = (*env)->NewStringUTF(env, ip);
+        if (jni_store_element(env, inner, 6, v) < 0) return NULL;
 
         (*env)->SetObjectArrayElement(env, outer, i, inner);
         (*env)->DeleteLocalRef(env, inner);

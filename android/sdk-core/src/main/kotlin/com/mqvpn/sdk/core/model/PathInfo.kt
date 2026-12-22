@@ -13,4 +13,6 @@ data class PathInfo(
     val bytesTx: Long,
     val bytesRx: Long,
     val srttMs: Long,
+    /** The server address this path sends to right now (IPv4 or IPv6), "" = not known. */
+    val serverIp: String = "",
 )

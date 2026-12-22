@@ -28,20 +28,25 @@ fun statusView(state: MqvpnState, elapsed: String?): StatusView = when (state) {
     )
 }
 
+/** The addresses the paths talk to right now (IPv4 and IPv6 can differ per path), else the resolved one. */
+fun serverIps(paths: List<PathInfo>, lookup: ServerLookup): List<String> =
+    paths.filter { it.status != PATH_STATUS_CLOSED }.map { it.serverIp }.filter { it.isNotEmpty() }.distinct()
+        .ifEmpty { listOfNotNull(lookup.address) }
+
 /** The line under "Connecting…": what the server name resolved to, or that it could not be resolved. */
-fun connectingLine(host: String, lookup: ServerLookup): String {
-    val ip = lookup.address
+fun connectingLine(host: String, lookup: ServerLookup, paths: List<PathInfo> = emptyList()): String {
+    val ips = serverIps(paths, lookup)
     return when {
-        ip == null && lookup.failed -> "Can't find $host – no answer from DNS yet"
-        ip == null -> "Contacting server…"
-        ip == host -> "Contacting $ip…"
-        else -> "Contacting $host\n$ip"
+        ips.isEmpty() && lookup.failed -> "Can't find $host – no answer from DNS yet"
+        ips.isEmpty() -> "Contacting server…"
+        ips == listOf(host) -> "Contacting $host…"
+        else -> "Contacting $host\n${ips.joinToString("\n")}"
     }
 }
 
 /** " (address)" behind the server name; empty when unknown or when the server is entered as an address. */
-fun serverIpSuffix(host: String, lookup: ServerLookup): String =
-    lookup.address?.takeIf { it != host }?.let { " ($it)" }.orEmpty()
+fun serverIpSuffix(host: String, lookup: ServerLookup, paths: List<PathInfo> = emptyList()): String =
+    serverIps(paths, lookup).filter { it != host }.takeIf { it.isNotEmpty() }?.joinToString(", ", " (", ")").orEmpty()
 
 data class PathCardView(
     val key: String, val name: String, val sub: String,
@@ -49,6 +54,8 @@ data class PathCardView(
     /** Validated, so it can carry traffic: active, or a backup path (standby until the others fail). */
     val connected: Boolean,
     val rateBps: Long, val barFraction: Float,
+    /** The server address this connection talks to, "" = not in use. */
+    val serverIp: String = "",
 )
 
 private val FIXED_TRANSPORTS = listOf(PathType.WIFI, PathType.CELLULAR, PathType.ETHERNET, PathType.BLUETOOTH)
@@ -75,6 +82,7 @@ fun ifaceDisplayName(iface: String): String = ifaceType(iface).let { if (it == P
 
 private const val PATH_STATUS_ACTIVE = 1 // see pathStatusName in EventLog.kt
 private const val PATH_STATUS_STANDBY = 3
+private const val PATH_STATUS_CLOSED = 4
 
 /** Unavailable sub-lines: desktop "No cable" (backend.ts:86) and the phone mock's Bluetooth line. */
 private fun PathType.unavailableSub() = when (this) {
@@ -108,6 +116,7 @@ fun pathCardViews(paths: List<PathInfo>, available: Set<PathType>, sample: Bandw
             connected = mine.any { it.status == PATH_STATUS_ACTIVE || it.status == PATH_STATUS_STANDBY },
             rateBps = rate,
             barFraction = if (max > 0) rate.toFloat() / max else 0f,
+            serverIp = mine.firstOrNull { it.status != PATH_STATUS_CLOSED }?.serverIp.orEmpty(),
         )
     }
 }

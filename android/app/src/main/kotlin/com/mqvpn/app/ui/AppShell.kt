@@ -5,6 +5,7 @@ package com.mqvpn.app.ui
 
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import kotlinx.coroutines.delay
 import com.mqvpn.app.data.ApplyKind
@@ -141,6 +142,8 @@ fun AppShell(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostCont
 private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostController) {
     val c = LocalMqColors.current
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    // Back goes to Home first, from there out of the app.
+    BackHandler(enabled = tab != Tab.HOME) { tab = Tab.HOME }
     Scaffold(
         containerColor = c.win,
         bottomBar = {

@@ -145,6 +145,7 @@ class MqvpnTunnel internal constructor(
                 bytesTx = a[3] as Long,
                 bytesRx = a[4] as Long,
                 srttMs = a[5] as Long,
+                serverIp = a[6] as String,
             )
         }
     }

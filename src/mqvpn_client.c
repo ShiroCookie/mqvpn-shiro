@@ -5613,6 +5613,35 @@ mqvpn_client_set_path_peer(mqvpn_client_t *c, mqvpn_path_handle_t path,
     return MQVPN_OK;
 }
 
+int
+mqvpn_client_get_path_peer(const mqvpn_client_t *client, mqvpn_path_handle_t path,
+                           struct sockaddr *addr, socklen_t *len)
+{
+    if (!client || !addr || !len) return MQVPN_ERR_INVALID_ARG;
+    mqvpn_client_t *c = (mqvpn_client_t *)client; /* read only below */
+    const path_entry_t *p = find_path_by_handle(c, path);
+    if (!p) return MQVPN_ERR_INVALID_ARG;
+    const struct sockaddr *peer = (const struct sockaddr *)&c->server_addr;
+    socklen_t n = c->server_addrlen;
+    path_peer_pick(c, p, &peer, &n);
+    struct sockaddr_in s4;
+    if (n >= sizeof(struct sockaddr_in6) && peer->sa_family == AF_INET6) {
+        const struct sockaddr_in6 *s6 = (const struct sockaddr_in6 *)peer;
+        if (IN6_IS_ADDR_V4MAPPED(&s6->sin6_addr)) {
+            memset(&s4, 0, sizeof(s4));
+            s4.sin_family = AF_INET;
+            s4.sin_port = s6->sin6_port;
+            memcpy(&s4.sin_addr, &s6->sin6_addr.s6_addr[12], 4);
+            peer = (const struct sockaddr *)&s4;
+            n = sizeof(s4);
+        }
+    }
+    if (*len < n) return MQVPN_ERR_INVALID_ARG;
+    memcpy(addr, peer, n);
+    *len = n;
+    return MQVPN_OK;
+}
+
 /* ─── Idle sleep (config.idle_sleep) ───
  *
  * Battery: every packet on a cellular path, keep-alive included, keeps the

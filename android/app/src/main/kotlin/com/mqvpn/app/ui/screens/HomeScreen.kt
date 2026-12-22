@@ -185,7 +185,7 @@ fun HomeScreen(
         Text(status.title, color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
             modifier = Modifier.padding(top = 22.dp))
         Text(
-            if (canCancel) connectingLine(host, lookup) else status.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
+            if (canCancel) connectingLine(host, lookup, paths) else status.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
             color = when (status.tone) { Tone.OK -> c.green; Tone.WARN -> c.orange; Tone.MUTED -> c.t2 },
             modifier = Modifier.padding(top = 5.dp).alpha(if (status.pulsing) 0.7f else 1f),
         )
@@ -261,7 +261,7 @@ fun HomeScreen(
             buildAnnotatedString {
                 append("Server ")
                 withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.Medium)) { append(host) }
-                append(serverIpSuffix(host, lookup))
+                append(serverIpSuffix(host, lookup, paths))
                 append(" ")
                 withStyle(SpanStyle(color = c.accent)) { append("Change") }
             },

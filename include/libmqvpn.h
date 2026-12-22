@@ -1251,6 +1251,13 @@ MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 MQVPN_API int mqvpn_client_set_path_peer(mqvpn_client_t *client, mqvpn_path_handle_t path,
                                          const struct sockaddr *addr, socklen_t len);
 
+/* The server address path sends to right now: its own one, the connection's
+ * after a fallback or without one (IPv4-mapped is returned as IPv4). *len: in
+ * the size of addr, out the length written, 0 = no address yet. */
+MQVPN_API int mqvpn_client_get_path_peer(const mqvpn_client_t *client,
+                                         mqvpn_path_handle_t path, struct sockaddr *addr,
+                                         socklen_t *len);
+
 /* ─── WireGuard gateway ───
  * Lets other devices (a tablet on the hotspot) use this tunnel with a stock
  * WireGuard app. udp_fd: a bound, non-blocking UDP socket the gateway takes

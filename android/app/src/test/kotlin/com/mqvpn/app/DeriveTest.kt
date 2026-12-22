@@ -66,6 +66,19 @@ class DeriveTest {
         assertEquals("", serverIpSuffix(h, ServerLookup()))
     }
 
+    @Test fun eachPathShowsTheAddressItReallyUses() {
+        val h = "vpn.example.org"
+        val v4 = ServerLookup("203.0.113.5")
+        val wifi = path("wifi-1").copy(serverIp = "203.0.113.5")
+        val cell = path("cellular-2").copy(serverIp = "2001:db8::5")
+        assertEquals(" (2001:db8::5)", serverIpSuffix(h, v4, listOf(cell)))
+        assertEquals(" (203.0.113.5, 2001:db8::5)", serverIpSuffix(h, v4, listOf(wifi, cell)))
+        assertEquals("Contacting $h\n2001:db8::5", connectingLine(h, v4, listOf(cell)))
+        assertEquals(" (203.0.113.5)", serverIpSuffix(h, v4, listOf(wifi, cell.copy(status = 4))))
+        val cards = pathCardViews(listOf(wifi, cell), setOf(PathType.WIFI, PathType.CELLULAR), null)
+        assertEquals("2001:db8::5", cards.first { it.type == PathType.CELLULAR }.serverIp)
+    }
+
     @Test fun errorShowsMessage() {
         val v = statusView(MqvpnState.Error(MqvpnError.AuthFailed("PSK authentication failed")), null)
         assertEquals("Not Connected", v.title)

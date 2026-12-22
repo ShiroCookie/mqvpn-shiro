@@ -5512,6 +5512,58 @@ TEST(set_server_addr_learns_dialed_address)
     mqvpn_client_destroy(c);
 }
 
+TEST(get_path_peer_reports_the_address_in_use)
+{
+    mqvpn_client_t *c = make_test_client();
+    ASSERT_EQ(c != NULL, 1);
+    mqvpn_path_handle_t h =
+        mqvpn_client_add_path(c, NULL, fake_path_ops(), next_fake(), NULL);
+    ASSERT_EQ(h >= 0, 1);
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    ASSERT_EQ(mqvpn_client_get_path_peer(c, h, (struct sockaddr *)&ss, &len), MQVPN_OK);
+    ASSERT_EQ(len, 0); /* no server address yet */
+
+    struct sockaddr_in s4;
+    memset(&s4, 0, sizeof(s4));
+    s4.sin_family = AF_INET;
+    s4.sin_port = htons(443);
+    ASSERT_EQ(inet_pton(AF_INET, "192.0.2.7", &s4.sin_addr), 1);
+    ASSERT_EQ(mqvpn_client_set_server_addr(c, (struct sockaddr *)&s4, sizeof(s4)),
+              MQVPN_OK);
+    len = sizeof(ss);
+    ASSERT_EQ(mqvpn_client_get_path_peer(c, h, (struct sockaddr *)&ss, &len), MQVPN_OK);
+    ASSERT_EQ(len, sizeof(s4));
+    ASSERT_EQ(memcmp(&((struct sockaddr_in *)&ss)->sin_addr, &s4.sin_addr, 4), 0);
+
+    struct sockaddr_in6 s6;
+    memset(&s6, 0, sizeof(s6));
+    s6.sin6_family = AF_INET6;
+    s6.sin6_port = htons(443);
+    ASSERT_EQ(inet_pton(AF_INET6, "2001:db8::7", &s6.sin6_addr), 1);
+    ASSERT_EQ(mqvpn_client_set_path_peer(c, h, (struct sockaddr *)&s6, sizeof(s6)),
+              MQVPN_OK);
+    len = sizeof(ss);
+    ASSERT_EQ(mqvpn_client_get_path_peer(c, h, (struct sockaddr *)&ss, &len), MQVPN_OK);
+    ASSERT_EQ(ss.ss_family, AF_INET6);
+    ASSERT_EQ(memcmp(&((struct sockaddr_in6 *)&ss)->sin6_addr, &s6.sin6_addr, 16), 0);
+
+    /* IPv4-mapped (what a dual-stack socket falls back to) reads as IPv4 */
+    ASSERT_EQ(inet_pton(AF_INET6, "::ffff:192.0.2.9", &s6.sin6_addr), 1);
+    ASSERT_EQ(mqvpn_client_set_path_peer(c, h, (struct sockaddr *)&s6, sizeof(s6)),
+              MQVPN_OK);
+    len = sizeof(ss);
+    ASSERT_EQ(mqvpn_client_get_path_peer(c, h, (struct sockaddr *)&ss, &len), MQVPN_OK);
+    ASSERT_EQ(ss.ss_family, AF_INET);
+    ASSERT_EQ(memcmp(&((struct sockaddr_in *)&ss)->sin_addr,
+                     (const uint8_t[]){192, 0, 2, 9}, 4),
+              0);
+    len = 4; /* too small */
+    ASSERT_EQ(mqvpn_client_get_path_peer(c, h, (struct sockaddr *)&ss, &len),
+              MQVPN_ERR_INVALID_ARG);
+    mqvpn_client_destroy(c);
+}
+
 TEST(set_server_addr_reads_only_what_it_is_given)
 {
     /* Exact-size heap buffers, so ASan sees any read past addrlen. A length
@@ -6753,6 +6805,7 @@ main(void)
     run_client_ctx2_short_dropped();
     run_client_ctx4_dropped();
     run_set_server_addr_learns_dialed_address();
+    run_get_path_peer_reports_the_address_in_use();
     run_set_server_addr_reads_only_what_it_is_given();
 
     /* Server info tests */
