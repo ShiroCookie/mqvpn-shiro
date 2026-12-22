@@ -607,8 +607,8 @@ main(void)
         };
         poll(pfds, 2, 5);
     }
-    /* The server releases the session when xquic destroys the connection,
-     * after its closing period, so this wait runs on real time too. */
+    /* The server releases the session as soon as the connection starts
+     * closing (cb_conn_closing); wait in case the client saw the close first. */
     for (int i = 0;
          rc == 0 && i < PUMP_BUDGET_ITERS && mqvpn_server_get_n_clients(svr) != 0; i++) {
         pump_once(svr, svr_tctx, &cli_addr, cli_fd);
