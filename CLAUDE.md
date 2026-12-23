@@ -22,6 +22,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 ## Git
 
 - `origin` = `ShiroCookie/mqvpn-shiro` (öffentlich, Historie anonymisiert am 14.12.2026), `upstream` = `mqvpn/mqvpn`.
+  Seit 23.12.2026 (1.2.2) ein **echter GitHub-Fork** (vorher eigenständig, jetzt `mqvpn-shiro-alt` mit den Releases bis 1.2.1):
+  Commits bleiben dort auch nach dem Löschen erreichbar → vor jedem Push auf Persönliches achten. PRs ans Original: Branch von
+  `upstream/main`, nur die eine Änderung, keine Attribution-/Sitzungszeilen (CONTRIBUTING), Nutzer sieht Text und öffnet selbst;
+  eigene PRs nie versehentlich gegen das Original. An sind nur die Workflows „Private release“ und „gitleaks“.
   Das alte private Repo `mqvpn-private` bleibt nur als Backup (ungefilterte Historie) – dort nicht weiterarbeiten.
   **Historie nie komplett umschreiben** (`git filter-repo` über alles entfernt die Signaturen der Upstream-Commits →
   neue Hashes → keine gemeinsame Basis mit upstream mehr; so passiert am 14.12., am 15.12. repariert). Wenn nötig nur
@@ -239,7 +243,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.2.1`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.2.2`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
