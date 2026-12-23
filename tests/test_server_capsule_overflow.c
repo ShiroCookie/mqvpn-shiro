@@ -17,9 +17,11 @@
  * it with a raw xquic H3 client (the same plumbing as
  * test_server_double_connectip.c). After the tunnel is established, the
  * client sends:
- *   1. a capsule that exactly fills MAX_CAPSULE_BUF, with two ADDRESS_REQUESTs
- *      right behind it: each fits, so the last request must be answered;
- *   2. a capsule longer than MAX_CAPSULE_BUF, never completed: the connection
+ *   1. a capsule longer than MAX_CAPSULE_BUF of a type the server does not
+ *      know, an ADDRESS_REQUEST that exactly fills MAX_CAPSULE_BUF and two
+ *      short ones: the first is skipped and the others fit, so the last
+ *      request must be answered;
+ *   2. an ADDRESS_REQUEST longer than MAX_CAPSULE_BUF, never completed: the connection
  *      must be closed and the session released.
  *
  * No root, no TUN device: two loopback UDP sockets only.
@@ -362,8 +364,7 @@ pump_wait(mqvpn_server_t *svr, void *svr_tctx, int svr_fd, struct sockaddr_in *c
 #define OVERSIZE_CAPSULE_LEN  70000
 #define OVERSIZE_PAYLOAD_SENT 68000 /* > 64 KiB, < the declared length */
 
-/* A capsule of a reserved type (RFC 9297 Section 5.4), which the server skips,
- * that takes the whole 64 KiB buffer with its 5-byte header. */
+/* With its 5-byte header it takes the whole 64 KiB buffer. */
 #define FITTING_CAPSULE_LEN (65536 - 5)
 
 static int
@@ -565,16 +566,23 @@ main(void)
         rc = 1;
     }
 
-    /* 6. A capsule that just fits and two ADDRESS_REQUESTs, sent back to back:
-     * the server must neither count the bytes behind the first capsule against
-     * the buffer limit nor lose the second request of one read. */
+    /* 6. An unknown capsule longer than the buffer (a reserved type, RFC 9297
+     * Section 5.4), an ADDRESS_REQUEST that just fits and two short ones, sent
+     * back to back. The 0xff bytes parse as no capsule the buffer could hold,
+     * so a server that loses the framing does not find it again. */
     static const uint8_t requests[] = {
         0x02, 0x07, REQUEST_ID - 1, 0x04, 0, 0, 0, 0, 32,
         0x02, 0x07, REQUEST_ID,     0x04, 0, 0, 0, 0, 32,
     };
-    static uint8_t fitting[5 + FITTING_CAPSULE_LEN + sizeof(requests)];
-    put_capsule_hdr(fitting, 0x17, FITTING_CAPSULE_LEN);
-    memcpy(fitting + 5 + FITTING_CAPSULE_LEN, requests, sizeof(requests));
+    static uint8_t
+        fitting[5 + OVERSIZE_CAPSULE_LEN + 5 + FITTING_CAPSULE_LEN + sizeof(requests)];
+    uint8_t *p = fitting;
+    put_capsule_hdr(p, 0x17, OVERSIZE_CAPSULE_LEN);
+    memset(p + 5, 0xff, OVERSIZE_CAPSULE_LEN);
+    p += 5 + OVERSIZE_CAPSULE_LEN;
+    put_capsule_hdr(p, 0x02, FITTING_CAPSULE_LEN);
+    p += 5 + FITTING_CAPSULE_LEN;
+    memcpy(p, requests, sizeof(requests));
     size_t fitting_sent = 0;
     for (int i = 0;
          rc == 0 && i < PUMP_BUDGET_ITERS && !g_conn_closed && !g_request_answered; i++) {
