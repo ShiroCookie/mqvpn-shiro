@@ -4,6 +4,7 @@
 package com.mqvpn.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -46,6 +48,8 @@ import com.mqvpn.app.data.SplitChoice
 import com.mqvpn.app.data.roleOf
 import com.mqvpn.app.data.splitChoice
 import com.mqvpn.app.data.withRole
+import com.mqvpn.app.service.WifiLoginWatcher
+import com.mqvpn.app.service.WifiReason
 import com.mqvpn.app.ui.MqvpnViewModel
 import com.mqvpn.app.ui.SettingsViewModel
 import com.mqvpn.app.ui.components.LAST_PATH_CAPTION
@@ -68,6 +72,8 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
     val draft by settingsVm.draft.collectAsStateWithLifecycle()
     val editable by settingsVm.isEditable.collectAsStateWithLifecycle()
     val s = draft ?: return
+    val wifiReason by WifiLoginWatcher.reason.collectAsStateWithLifecycle()
+    val ctx = LocalContext.current
     var blocked by remember { mutableStateOf(false) }
     val cards = pathCardViews(paths, available, history.samples.lastOrNull())
     // Only the failover scheduler keeps a backup path idle, so the third choice shows under Backup alone.
@@ -94,7 +100,9 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
             val t = TRANSPORTS.first { it.type == card.type }
             val on = t.get(s)
             val live = state is MqvpnState.Connected
+            val reason = wifiReason.takeIf { card.type == PathType.WIFI && on }
             val (label, dot) = when {
+                reason != null -> "Not used" to c.t2
                 !card.available -> "Unavailable" to c.sep
                 !on -> "Off" to c.t2
                 card.active -> "Active" to c.green
@@ -106,8 +114,8 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                         Icon(card.type.icon(), contentDescription = null, tint = if (on && card.available) c.accent else c.t2, modifier = Modifier.size(22.dp))
                         Column(Modifier.weight(1f)) {
                             Text(card.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text(card.sub, color = c.t2, fontSize = 11.sp)
-                            if (live && on && card.serverIp.isNotEmpty()) {
+                            Text(reason?.text ?: card.sub, color = c.t2, fontSize = 11.sp)
+                            if (live && on && reason == null && card.serverIp.isNotEmpty()) {
                                 Text(
                                     "${if (':' in card.serverIp) "IPv6" else "IPv4"} to ${card.serverIp}",
                                     color = c.t2, fontSize = 11.sp,
@@ -127,13 +135,19 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                             Text("${fmtMbps(card.rateBps)} Mbps", color = c.t2, fontSize = 11.sp, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
                         }
                     }
+                    if (reason == WifiReason.LOGIN) {
+                        Text(
+                            "Open login page", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { WifiLoginWatcher.openLoginPage(ctx) }.padding(vertical = 6.dp),
+                        )
+                    }
                     // also for a connection that is not there now: the choice applies when it appears
                     if (backupMode) {
                         Segmented(ROLE_OPTIONS, s.roleOf(t.type, on), editable) { want -> apply { it.withRole(t.type, want, t.set) } }
                     } else {
                         UseOffSegmented(on, editable) { want -> apply { t.set(it, want) } }
                     }
-                    if (!card.available && on) {
+                    if (!card.available && on && reason == null) {
                         Text("Used as soon as it is available", color = c.t2, fontSize = 11.sp)
                     }
                 }

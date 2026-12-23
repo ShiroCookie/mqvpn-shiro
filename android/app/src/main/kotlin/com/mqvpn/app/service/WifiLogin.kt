@@ -11,6 +11,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import java.util.concurrent.Executors
@@ -19,6 +20,11 @@ import java.util.concurrent.TimeUnit
 import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import com.mqvpn.app.R
+import com.mqvpn.sdk.network.NetworkMonitor
+import com.mqvpn.sdk.network.PathType
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Wi-Fi login pages (captive portals) while the VPN runs (MqvpnConfig.wifiLoginBypass).
@@ -248,6 +254,8 @@ internal class WifiLoginWatcher(
     private val onLoggedIn: (Network) -> Unit = {},
     /** The Wi-Fi is open, but Android still has not validated it: use it anyway. */
     private val onAdmit: (Network) -> Unit = {},
+    /** The Wi-Fi is open, but its path was given up: start it again. */
+    private val onRenew: (Network) -> Unit = {},
 ) {
     private val cm = ctx.getSystemService<ConnectivityManager>()
     private val waiting = mutableSetOf<Network>()
@@ -258,6 +266,12 @@ internal class WifiLoginWatcher(
     /** Logged in as far as we can tell, while Android still says portal / not validated. */
     private val open = mutableSetOf<Network>()
     private val seen = mutableMapOf<Network, String>()
+    /** What the last check of a stalled Wi-Fi found ([stalled]). */
+    private val verdict = mutableMapOf<Network, WifiReason>()
+    private val checkedAt = mutableMapOf<Network, Long>()
+    private val renewedAt = mutableMapOf<Network, Long>()
+    /** Names of the Wi-Fi paths that work, validated or not. */
+    private var carrying: Set<String> = emptySet()
     private var probes: ScheduledExecutorService? = null
     private var registered = false
 
@@ -281,6 +295,7 @@ internal class WifiLoginWatcher(
                     // Android says fine, or has not decided: check with other pages, soon and later
                     for (delay in PROBE_DELAYS_S) probes?.schedule({ probe(network) }, delay, TimeUnit.SECONDS)
                 }
+                publish()
             }
         }
 
@@ -291,8 +306,12 @@ internal class WifiLoginWatcher(
                 own.remove(network)
                 open.remove(network)
                 seen.remove(network)
+                verdict.remove(network)
+                checkedAt.remove(network)
+                renewedAt.remove(network)
                 PortalLog.add(ctx, "Wi-Fi $network gone")
                 if (waiting.remove(network) && waiting.isEmpty()) WifiLoginNotice.cancel(ctx)
+                publish()
             }
         }
     }
@@ -309,7 +328,10 @@ internal class WifiLoginWatcher(
             auto.remove(network)
             own.remove(network)
             probed.remove(network)
+            verdict.remove(network)
+            checkedAt[network] = SystemClock.elapsedRealtime() // give the path a moment
             if (!isValidated(network)) open += network
+            publish()
         }
         PortalLog.add(ctx, "Wi-Fi $network: logged in")
         onLoggedIn(network)
@@ -335,6 +357,80 @@ internal class WifiLoginWatcher(
     }
 
     /**
+     * Nothing comes over these Wi-Fi paths ([WifiStall]; null = over none, the tunnel is
+     * down); [closed] = given up by the library. Has the login run out? Then it starts over.
+     */
+    fun stalled(names: Set<String>?, closed: Set<String> = emptySet()) {
+        val now = SystemClock.elapsedRealtime()
+        val due = synchronized(waiting) {
+            carrying = if (names == null) emptySet() else carrying - names
+            seen.keys.filter { n ->
+                (names == null || pathName(n) in names) && n !in waiting &&
+                    checkedAt[n].let { it == null || now - it >= RECHECK_MS }
+            }.onEach { checkedAt[it] = now }
+        }
+        for (n in due) probes?.execute { checkStalled(n, pathName(n) in closed) }
+    }
+
+    /** The Wi-Fi paths in [names] carry traffic (again); others keep their reason. */
+    fun working(names: Set<String>) = synchronized(waiting) {
+        val cleared = verdict.keys.removeAll { pathName(it) in names }
+        if (cleared || carrying != names) {
+            carrying = names
+            publish()
+        }
+    }
+
+    private fun pathName(n: Network) = NetworkMonitor.networkName(n, PathType.WIFI)
+
+    private fun checkStalled(network: Network, closed: Boolean) {
+        val r = CaptiveProbe.run(network)
+        val now = SystemClock.elapsedRealtime()
+        var renew = false
+        synchronized(waiting) {
+            // gone, already in hand, or the path recovered during the check
+            if (network !in seen || network in waiting || pathName(network) in carrying) return
+            val found = when (r) {
+                is CaptiveProbe.Result.Portal -> null
+                CaptiveProbe.Result.Open -> WifiReason.NO_SERVER
+                CaptiveProbe.Result.Unknown -> WifiReason.NO_INTERNET
+            }
+            if (found == null || verdict[network] != found) {
+                PortalLog.add(ctx, "Wi-Fi $network: nothing comes over it, own check says ${CaptiveProbe.describe(r)}")
+            }
+            if (r is CaptiveProbe.Result.Portal) {
+                open.remove(network)
+                verdict.remove(network)
+                loginNeeded(network, r.url)
+            } else {
+                verdict[network] = found!!
+                // each new path costs an ID of the connection, so not often
+                renew = closed && r == CaptiveProbe.Result.Open &&
+                    renewedAt[network].let { it == null || now - it >= RENEW_MS }
+                if (renew) renewedAt[network] = now
+            }
+            publish()
+        }
+        if (renew) {
+            PortalLog.add(ctx, "Wi-Fi $network: trying the tunnel over it again")
+            onRenew(network)
+        }
+    }
+
+    /** Caller holds [waiting]. Several Wi-Fi networks at once are rare: the first with a reason counts. */
+    private fun publish() {
+        _reason.value = seen.entries.firstNotNullOfOrNull { (n, android) ->
+            when {
+                pathName(n) in carrying -> null
+                n in waiting -> WifiReason.LOGIN
+                n in verdict -> verdict[n]
+                android != "validated" -> WifiReason.CHECKING
+                else -> null
+            }
+        }
+    }
+
+    /**
      * While a login is due: is the Wi-Fi open by now? However the login happened (our
      * page, already closed again, Android's, a browser) – nobody else would tell us.
      */
@@ -346,8 +442,8 @@ internal class WifiLoginWatcher(
             if (!byItself) WifiLoginNotice.done(ctx, auto = false)
             return
         }
-        val next = if (sinceS < 180) 5L else 30L
-        if (sinceS < WATCH_S) probes?.schedule({ watchLogin(network, sinceS + next) }, next, TimeUnit.SECONDS)
+        val next = if (sinceS < 180) 5L else if (sinceS < 1800) 30L else 120L
+        probes?.schedule({ watchLogin(network, sinceS + next) }, next, TimeUnit.SECONDS)
     }
 
     private fun probe(network: Network) {
@@ -360,6 +456,7 @@ internal class WifiLoginWatcher(
         if (r is CaptiveProbe.Result.Portal) {
             synchronized(waiting) {
                 if (network in probed) loginNeeded(network, r.url)
+                publish()
             }
         }
     }
@@ -412,6 +509,11 @@ internal class WifiLoginWatcher(
             own.clear()
             open.clear()
             seen.clear()
+            verdict.clear()
+            checkedAt.clear()
+            renewedAt.clear()
+            carrying = emptySet()
+            publish()
         }
         WifiLoginNotice.cancel(ctx)
     }
@@ -422,8 +524,13 @@ internal class WifiLoginWatcher(
         var running: WifiLoginWatcher? = null
             private set
 
-        /** How long to look for a login every few seconds; later Android's own checks do. */
-        private const val WATCH_S = 1800L
+        private val _reason = MutableStateFlow<WifiReason?>(null)
+
+        /** Why the connected Wi-Fi is not used; null = nothing to say. */
+        val reason: StateFlow<WifiReason?> = _reason.asStateFlow()
+
+        private const val RECHECK_MS = 60_000L
+        private const val RENEW_MS = 5 * 60_000L
         private val PROBE_DELAYS_S = listOf(3L, 12L, 30L)
 
         /** The Wi-Fi network now, for "Open Wi-Fi login page" in the app. */

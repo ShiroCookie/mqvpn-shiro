@@ -190,7 +190,7 @@ class NetworkMonitor(
             if (policy.bluetooth) add(NetworkCapabilities.TRANSPORT_BLUETOOTH)
         }
 
-        internal fun networkName(network: Network, type: PathType): String =
+        fun networkName(network: Network, type: PathType): String =
             "${type.name.lowercase()}-${network.networkHandle and 0xFFF}"
     }
 }

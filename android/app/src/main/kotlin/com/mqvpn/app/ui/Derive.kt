@@ -100,7 +100,8 @@ fun pathCardViews(paths: List<PathInfo>, available: Set<PathType>, sample: Bandw
     val max = rates.values.maxOrNull() ?: 0L
     return FIXED_TRANSPORTS.map { t ->
         val mine = paths.filter { ifaceType(it.iface) == t }
-        val avail = t in available
+        // a Wi-Fi can carry traffic before Android calls it validated (NetworkMonitor.admit)
+        val avail = t in available || mine.any { it.status == PATH_STATUS_ACTIVE }
         val rate = rates.getValue(t)
         PathCardView(
             key = t.name.lowercase(),

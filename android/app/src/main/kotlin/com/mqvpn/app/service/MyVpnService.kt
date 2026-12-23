@@ -34,6 +34,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.net.InetAddress
@@ -55,10 +57,41 @@ class MyVpnService : MqvpnVpnService() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        uiScope.launch { watchWifi() }
+    }
+
+    /** A Wi-Fi that carries nothing any more, e.g. after its login ran out: have it checked. */
+    private suspend fun watchWifi() {
+        val manager = MqvpnManager(this)
+        val stall = WifiStall()
+        var downSince: Long? = null
+        combine(manager.vpnState, manager.paths) { s, p -> s to p }.collectLatest { (state, paths) ->
+            // again without a change while in doubt: a dead Wi-Fi reports nothing new
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                val down = state is MqvpnState.Connecting || state is MqvpnState.Reconnecting
+                downSince = if (down) downSince ?: now else null
+                val since: Long?
+                if (state is MqvpnState.Connected) {
+                    val bad = stall.feed(paths, now)
+                    val wifi = paths.filter { it.iface.startsWith("wifi") }
+                    if (bad.isNotEmpty()) {
+                        wifiLogin.stalled(bad, wifi.filter { it.status == WifiStall.CLOSED }.map { it.iface }.toSet())
+                    }
+                    since = stall.doubtSince
+                    if (since == null) wifiLogin.working(wifi.map { it.iface }.toSet())
+                } else {
+                    since = downSince
+                    if (since != null && now - since >= WifiStall.AFTER_MS) wifiLogin.stalled(null)
+                }
+                if (since == null) break
+                delay(if (now - since < 60_000) 4_000 else 30_000)
+            }
+        }
     }
 
     private val wifiLogin by lazy {
-        WifiLoginWatcher(this, onAdmit = ::admitNetwork, onLoggedIn = { net ->
+        WifiLoginWatcher(this, onAdmit = ::admitNetwork, onRenew = ::renewNetwork, onLoggedIn = { net ->
             // not while connecting: the client retries that by itself
             if (MqvpnManager(this).vpnState.value is MqvpnState.Connected) renewNetwork(net)
         })
