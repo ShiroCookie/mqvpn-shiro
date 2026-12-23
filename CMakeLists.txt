@@ -1615,6 +1615,20 @@ if(BUILD_TESTING)
     # loopback exchange bounded by this test's own pump-loop iteration caps.
     set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 60)
 
+    # CONNECT-IP capsule overflow regression: same raw-client plumbing as the
+    # test above; an oversized capsule must close the connection and release
+    # the session instead of leaving a dead control stream.
+    add_executable(test_server_capsule_overflow tests/test_server_capsule_overflow.c tests/fake_transport.c)
+    target_link_libraries(test_server_capsule_overflow mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_server_capsule_overflow PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_compile_definitions(test_server_capsule_overflow PRIVATE
+        TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"
+        TEST_KEY_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.key"
+    )
+    set_target_properties(test_server_capsule_overflow PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_server_capsule_overflow COMMAND test_server_capsule_overflow)
+    set_tests_properties(test_server_capsule_overflow PROPERTIES TIMEOUT 60)
+
     # Scheduler dispatch test (xquic-dependent — needs XQUIC_INCLUDE_DIR)
     add_executable(test_scheduler tests/test_scheduler.c)
     target_link_libraries(test_scheduler mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
