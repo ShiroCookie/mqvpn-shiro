@@ -252,7 +252,7 @@ internal class WifiLoginWatcher(
     private val ctx: Context,
     /** A login through mqvpn worked on this Wi-Fi. */
     private val onLoggedIn: (Network) -> Unit = {},
-    /** The Wi-Fi is open, but Android still has not validated it: use it anyway. */
+    /** The Wi-Fi is open, but Android has not validated it (yet): use it anyway. */
     private val onAdmit: (Network) -> Unit = {},
     /** The Wi-Fi is open, but its path was given up: start it again. */
     private val onRenew: (Network) -> Unit = {},
@@ -265,6 +265,8 @@ internal class WifiLoginWatcher(
     private val own = mutableSetOf<Network>()
     /** Logged in as far as we can tell, while Android still says portal / not validated. */
     private val open = mutableSetOf<Network>()
+    /** Used in the tunnel on our own check, Android has not validated them (yet). */
+    private val used = mutableSetOf<Network>()
     private val seen = mutableMapOf<Network, String>()
     /** What the last check of a stalled Wi-Fi found ([stalled]). */
     private val verdict = mutableMapOf<Network, WifiReason>()
@@ -282,10 +284,15 @@ internal class WifiLoginWatcher(
             synchronized(waiting) {
                 val state = (if (portal) "portal" else if (validated) "validated" else "not validated")
                 if (seen[network] != state) {
+                    // Android took its approval back, the tunnel drops the Wi-Fi: check anew
+                    if (seen[network] == "validated") probed.remove(network)
                     seen[network] = state
                     PortalLog.add(ctx, "Wi-Fi $network: Android says $state")
                 }
-                if (validated) open.remove(network)
+                if (validated) {
+                    open.remove(network)
+                    used.remove(network)
+                }
                 if (portal) {
                     if (network !in open) loginNeeded(network, null)
                 } else if (validated && network !in own && waiting.remove(network)) {
@@ -293,7 +300,7 @@ internal class WifiLoginWatcher(
                     if (!auto.remove(network)) WifiLoginNotice.done(ctx, auto = false)
                 } else if (probed.add(network)) {
                     // Android says fine, or has not decided: check with other pages, soon and later
-                    for (delay in PROBE_DELAYS_S) probes?.schedule({ probe(network) }, delay, TimeUnit.SECONDS)
+                    scheduleProbe(network, 0, validated)
                 }
                 publish()
             }
@@ -305,6 +312,7 @@ internal class WifiLoginWatcher(
                 probed.remove(network)
                 own.remove(network)
                 open.remove(network)
+                used.remove(network)
                 seen.remove(network)
                 verdict.remove(network)
                 checkedAt.remove(network)
@@ -317,16 +325,16 @@ internal class WifiLoginWatcher(
     }
 
     /**
-     * A login worked: from the ":portal" process or [watchLogin]. No news for a Wi-Fi that
-     * waited for none. Forgets its state, so a later expiry is noticed again, and makes
-     * sure the Wi-Fi gets into the tunnel: Android is asked to check it, and if it still
-     * does not accept it, it is used anyway.
+     * A login worked: from the ":portal" process or [watchLogin] ([sure]: just checked). No
+     * news for a Wi-Fi that waited for none. Forgets its state, so a later expiry is noticed
+     * again, and gets the Wi-Fi into the tunnel at once, without waiting for Android.
      */
-    fun loggedIn(network: Network) {
+    fun loggedIn(network: Network, sure: Boolean = false) {
         synchronized(waiting) {
             if (!waiting.remove(network)) return
             auto.remove(network)
             own.remove(network)
+            used.remove(network)
             probed.remove(network)
             verdict.remove(network)
             checkedAt[network] = SystemClock.elapsedRealtime() // give the path a moment
@@ -335,25 +343,33 @@ internal class WifiLoginWatcher(
         }
         PortalLog.add(ctx, "Wi-Fi $network: logged in")
         onLoggedIn(network)
-        if (!isValidated(network)) {
-            PortalNet.recheck(ctx, network)
-            probes?.schedule({ settle(network, 1) }, 8, TimeUnit.SECONDS)
-        }
+        if (isValidated(network)) return
+        if (sure) use(network) else probes?.execute { settle(network, 0) }
     }
 
     private fun isValidated(network: Network) =
         cm?.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
 
+    /** After a login somebody else reported: check for ourselves, some portals need a moment. */
     private fun settle(network: Network, round: Int) {
-        synchronized(waiting) { if (network !in open) return }
+        synchronized(waiting) { if (network !in open || network in used) return }
         if (isValidated(network) || cm?.getNetworkCapabilities(network) == null) return
-        if (round == 1) {
-            PortalNet.recheck(ctx, network)
-            probes?.schedule({ settle(network, 2) }, 12, TimeUnit.SECONDS)
-        } else if (CaptiveProbe.surelyOpen(network)) {
-            PortalLog.add(ctx, "Wi-Fi $network: Android still does not accept it – using it anyway")
-            onAdmit(network)
+        if (CaptiveProbe.surelyOpen(network)) return use(network)
+        if (round == 0) PortalNet.recheck(ctx, network)
+        if (round < SETTLE_ROUNDS) probes?.schedule({ settle(network, round + 1) }, 4, TimeUnit.SECONDS)
+    }
+
+    /** Our own check says open: into the tunnel now, whatever Android says so far. */
+    private fun use(network: Network) {
+        val news = synchronized(waiting) {
+            if (network !in seen || network in waiting) return
+            used.add(network)
         }
+        if (news) {
+            PortalLog.add(ctx, "Wi-Fi $network: open, using it without waiting for Android")
+            PortalNet.recheck(ctx, network)
+        }
+        onAdmit(network) // again after a restart of the tunnel; no effect on a network in use
     }
 
     /**
@@ -411,6 +427,8 @@ internal class WifiLoginWatcher(
             }
             publish()
         }
+        // e.g. the tunnel was not up yet when the first check found it open
+        if (r == CaptiveProbe.Result.Open && !isValidated(network) && CaptiveProbe.surelyOpen(network)) use(network)
         if (renew) {
             PortalLog.add(ctx, "Wi-Fi $network: trying the tunnel over it again")
             onRenew(network)
@@ -438,15 +456,20 @@ internal class WifiLoginWatcher(
         synchronized(waiting) { if (network !in waiting) return }
         if (CaptiveProbe.surelyOpen(network)) {
             val byItself = synchronized(waiting) { network in auto }
-            loggedIn(network)
+            loggedIn(network, sure = true)
             if (!byItself) WifiLoginNotice.done(ctx, auto = false)
             return
         }
-        val next = if (sinceS < 180) 5L else if (sinceS < 1800) 30L else 120L
+        val next = if (sinceS < 60) 2L else if (sinceS < 180) 5L else if (sinceS < 1800) 30L else 120L
         probes?.schedule({ watchLogin(network, sinceS + next) }, next, TimeUnit.SECONDS)
     }
 
-    private fun probe(network: Network) {
+    private fun scheduleProbe(network: Network, attempt: Int, validated: Boolean) {
+        val delay = probeDelayS(attempt, validated) ?: return
+        probes?.schedule({ probe(network, attempt) }, delay, TimeUnit.SECONDS)
+    }
+
+    private fun probe(network: Network, attempt: Int) {
         synchronized(waiting) {
             if (network !in probed || network in waiting) return
         }
@@ -458,7 +481,17 @@ internal class WifiLoginWatcher(
                 if (network in probed) loginNeeded(network, r.url)
                 publish()
             }
+            return
         }
+        val accepted = isValidated(network) ||
+            (r == CaptiveProbe.Result.Open && CaptiveProbe.surelyOpen(network)).also { if (it) use(network) }
+        scheduleProbe(network, attempt + 1, accepted)
+    }
+
+    /** The tunnel starts anew and only knows validated networks: tell it about the others. */
+    private fun useAgain() {
+        val nets = synchronized(waiting) { used.toList() }
+        for (n in nets) probes?.execute { if (CaptiveProbe.surelyOpen(n)) use(n) }
     }
 
     /** Caller holds [waiting]. url = where the portal answered (own check), null = Android's. */
@@ -466,7 +499,7 @@ internal class WifiLoginWatcher(
         if (!waiting.add(network)) return
         if (url != null) own += network
         PortalLog.add(ctx, "Wi-Fi $network: login needed" + (url?.let { " ($it)" } ?: ""))
-        probes?.schedule({ watchLogin(network, 5) }, 5, TimeUnit.SECONDS)
+        probes?.schedule({ watchLogin(network, 3) }, 3, TimeUnit.SECONDS)
         if (WifiLoginPrefs.autoAccept(ctx)) {
             auto += network
             startPortal(ctx, network, url)
@@ -476,7 +509,8 @@ internal class WifiLoginWatcher(
     }
 
     fun start() {
-        if (registered || cm == null) return
+        if (registered) return useAgain()
+        if (cm == null) return
         WifiLoginNotice.createChannel(ctx)
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -508,6 +542,7 @@ internal class WifiLoginWatcher(
             probed.clear()
             own.clear()
             open.clear()
+            used.clear()
             seen.clear()
             verdict.clear()
             checkedAt.clear()
@@ -531,7 +566,18 @@ internal class WifiLoginWatcher(
 
         private const val RECHECK_MS = 60_000L
         private const val RENEW_MS = 5 * 60_000L
-        private val PROBE_DELAYS_S = listOf(3L, 12L, 30L)
+        private const val SETTLE_ROUNDS = 5
+        private val PROBE_DELAYS_S = listOf(1L, 3L, 8L, 18L)
+        private const val PROBE_LATER_S = 60L
+        private const val PROBES_LATER = 10
+
+        /**
+         * Wait before our own check number [attempt] of a new Wi-Fi; null = enough. One that
+         * is not [accepted] by anybody is asked for longer, it may only just come online.
+         */
+        internal fun probeDelayS(attempt: Int, accepted: Boolean): Long? =
+            PROBE_DELAYS_S.getOrNull(attempt)
+                ?: PROBE_LATER_S.takeIf { !accepted && attempt < PROBE_DELAYS_S.size + PROBES_LATER }
 
         /** The Wi-Fi network now, for "Open Wi-Fi login page" in the app. */
         fun currentWifi(ctx: Context): Network? {
