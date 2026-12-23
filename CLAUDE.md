@@ -3,6 +3,15 @@
 Mit dem Nutzer **auf Deutsch** sprechen. Für den Upstream-Code gelten zusätzlich
 die Regeln in `AGENTS.md` (vom Original-Projekt) – diese Datei ergänzt sie nur.
 
+## Arbeitsweise
+
+- **Mehrere Agenten sind erlaubt** (Wunsch des Nutzers, 23.12.2026), ohne jedes Mal zu fragen – wenn sich Arbeit wirklich
+  aufteilen lässt: Upstream-Merge (Änderungen je Bereich durchsehen), unabhängige Fehlersuche an mehreren Stellen, Gegenprüfung
+  größerer Änderungen vor einem Release. Kleine oder zusammenhängende Aufgaben direkt selbst erledigen (jeder Agent
+  fängt ohne Vorwissen an und kostet Kontingent).
+- Schreiben Agenten gleichzeitig Code, dann in getrennten Worktrees. Builds und Labor-Messungen nie parallel (2 Kerne, wenig
+  Plattenplatz, das Labor teilt sich Netns und `pkill -x mqvpn`). Commit, Push und Release macht nur die Hauptsitzung.
+
 ## Was dieses Repo ist
 
 Inoffizieller, privat gepflegter Fork von https://github.com/mqvpn/mqvpn (Multipath-QUIC-VPN, bündelt
