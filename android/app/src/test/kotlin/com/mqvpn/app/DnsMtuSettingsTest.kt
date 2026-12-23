@@ -30,14 +30,14 @@ class DnsMtuSettingsTest {
     @Test
     fun `custom dns list`() {
         val s = base.copy(dnsServers = "192.168.178.1, 2606:4700:4700::1111 192.168.178.1")
-        assertTrue(s.dnsValid())
+        assertTrue(s.dnsServersValid())
         assertEquals(listOf("192.168.178.1", "2606:4700:4700::1111"), s.toMqvpnConfig().dnsServers)
     }
 
     @Test
     fun `host names are refused`() {
         val s = base.copy(dnsServers = "dns.google")
-        assertFalse(s.dnsValid())
+        assertFalse(s.dnsServersValid())
         assertFalse(s.isValid())
     }
 

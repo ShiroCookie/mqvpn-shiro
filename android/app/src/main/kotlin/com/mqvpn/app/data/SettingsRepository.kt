@@ -22,10 +22,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * DataStore-Preferences-backed persistence for [DemoSettings]. Each field
- * maps to its own preference key; a missing key falls back to that field's
- * [DemoSettings] default, so partial or never-written stores still produce a
- * fully-populated model.
+ * DataStore persistence for [DemoSettings], one preference key per field. A
+ * missing key reads as that field's default.
  */
 @Singleton
 class SettingsRepository @Inject constructor(
@@ -66,7 +64,6 @@ class SettingsRepository @Inject constructor(
         val SCHEDULER = stringPreferencesKey("scheduler")
         val BACKUP_PATHS = stringSetPreferencesKey("backup_paths")
         val SERVER_PIN = stringPreferencesKey("server_pin")
-        val DNS_SERVERS = stringPreferencesKey("dns_servers")
         val PATH_MTU = intPreferencesKey("path_mtu")
         val EXCLUDED_ROUTES = stringPreferencesKey("excluded_routes")
         val EXCLUDED_APPS = stringPreferencesKey("excluded_apps")
@@ -80,6 +77,7 @@ class SettingsRepository @Inject constructor(
         val SOCKS_USER = stringPreferencesKey("socks_user")
         val SOCKS_PASS = stringPreferencesKey("socks_pass")
         val PMTUD = booleanPreferencesKey("pmtud")
+        val DNS_SERVERS = stringPreferencesKey("dns_servers")
         val SCHEMA = intPreferencesKey("settings_schema_version")
     }
 
@@ -87,11 +85,9 @@ class SettingsRepository @Inject constructor(
         private const val SCHEMA_VERSION = 1
 
         /**
-         * v0 -> v1: builds up to 0.16.0 shipped with the Insecure toggle ON
-         * by default, so every saved store carries insecure=true even when
-         * the user never touched the toggle. Drop the key once so those
-         * stores fall back to the secure default; the version stamp makes a
-         * later explicit opt-in stick.
+         * v0 -> v1: builds up to 0.16.0 defaulted Insecure to ON, so old
+         * stores carry insecure=true. Drop the key once to fall back to the
+         * secure default; the version stamp keeps a later opt-in.
          */
         val MIGRATIONS: List<DataMigration<Preferences>> = listOf(
             object : DataMigration<Preferences> {
@@ -190,7 +186,6 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.SERVER_PORT] = newSettings.serverPort
             prefs[Keys.TLS_SERVER_NAME] = newSettings.tlsServerName
             prefs[Keys.SERVER_PIN] = newSettings.serverPin
-            prefs[Keys.DNS_SERVERS] = newSettings.dnsServers
             prefs[Keys.PATH_MTU] = newSettings.pathMtu
             prefs[Keys.EXCLUDED_ROUTES] = newSettings.excludedRoutes
             prefs[Keys.EXCLUDED_APPS] = newSettings.excludedApps
@@ -232,6 +227,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.SCHEDULER] = newSettings.scheduler
             prefs[Keys.BACKUP_PATHS] = newSettings.backupPaths
             prefs[Keys.PMTUD] = newSettings.pmtud
+            prefs[Keys.DNS_SERVERS] = newSettings.dnsServers
         }
     }
 }

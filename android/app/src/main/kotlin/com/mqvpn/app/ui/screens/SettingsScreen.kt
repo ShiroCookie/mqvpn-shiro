@@ -272,7 +272,7 @@ fun SettingsScreen(
                     NavRow(
                         "Network",
                         "DNS, exceptions, IPv6" + (if (apps == 0) "" else " · $apps app" + (if (apps == 1) "" else "s") + " past the VPN"),
-                        alert = NOT_SAVED.takeIf { !s.dnsValid() || !s.excludedRoutesValid() },
+                        alert = NOT_SAVED.takeIf { !s.dnsServersValid() || !s.excludedRoutesValid() },
                     ) { onNavigate("network") }
                     Hairline()
                     NavRow("Advanced", "Bonding details, battery, packet size, event log", alert = NOT_SAVED.takeIf { errors.containsKey("reorderPorts") }) { onNavigate("advanced") }

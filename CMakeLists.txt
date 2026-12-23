@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(mqvpn VERSION 0.24.0 LANGUAGES C)
+project(mqvpn VERSION 0.25.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -1515,6 +1515,24 @@ if(BUILD_TESTING)
     set_target_properties(test_path_slot_mbt PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_path_slot_mbt COMMAND test_path_slot_mbt)
 
+    # Hand-written sequences over several path slots, on the same private
+    # client copy and fake xquic as test_path_slot_mbt.
+    add_executable(test_path_table_seq tests/test_path_table_seq.c tests/mbt_client_tu.c
+        tests/mbt_dgram_tx_tu.c
+        tests/fake_xquic.c tests/fake_transport.c src/path_state_machine.c
+        ${MBT_LIB_SOURCES} ${MQVPN_BIND_SOURCES})
+    target_include_directories(test_path_table_seq PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_link_libraries(test_path_table_seq ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB}
+        pthread dl m stdc++)
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_link_libraries(test_path_table_seq lwip_core)
+        target_compile_definitions(test_path_table_seq PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
+    target_compile_options(test_path_table_seq PRIVATE -UNDEBUG)
+    set_target_properties(test_path_table_seq PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_path_table_seq COMMAND test_path_table_seq)
+
     # Server API test (links libmqvpn + xquic)
     add_executable(test_server tests/test_server.c tests/fake_transport.c)
     target_link_libraries(test_server mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
@@ -1614,6 +1632,20 @@ if(BUILD_TESTING)
     # probe above; 60s matches that test's budget and is generous for a
     # loopback exchange bounded by this test's own pump-loop iteration caps.
     set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 60)
+
+    # CONNECT-IP capsule overflow regression: same raw-client plumbing as the
+    # test above; an oversized capsule must close the connection and release
+    # the session instead of leaving a dead control stream.
+    add_executable(test_server_capsule_overflow tests/test_server_capsule_overflow.c tests/fake_transport.c)
+    target_link_libraries(test_server_capsule_overflow mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_server_capsule_overflow PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_compile_definitions(test_server_capsule_overflow PRIVATE
+        TEST_CERT_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.crt"
+        TEST_KEY_FILE="${CMAKE_SOURCE_DIR}/tests/certs/test.key"
+    )
+    set_target_properties(test_server_capsule_overflow PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_server_capsule_overflow COMMAND test_server_capsule_overflow)
+    set_tests_properties(test_server_capsule_overflow PROPERTIES TIMEOUT 60)
 
     # Scheduler dispatch test (xquic-dependent — needs XQUIC_INCLUDE_DIR)
     add_executable(test_scheduler tests/test_scheduler.c)

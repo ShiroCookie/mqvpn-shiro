@@ -176,10 +176,10 @@ fun NetworkScreen(settingsVm: SettingsViewModel, onNavigate: (String) -> Unit, o
                             onValueChange = { t -> settingsVm.update { it.copy(dnsServers = t) } },
                             label = { Text("DNS servers") },
                             placeholder = { Text(MqvpnConfig.DEFAULT_DNS.joinToString(", ")) },
-                            isError = !s.dnsValid(),
+                            isError = !s.dnsServersValid(),
                             supportingText = {
                                 Text(
-                                    if (!s.dnsValid()) "Only IP addresses, separated by commas"
+                                    if (!s.dnsServersValid()) "Up to 4 IP addresses, separated by commas"
                                     else "Used while connected, e.g. your home router to resolve local names. Empty = ${MqvpnConfig.DEFAULT_DNS.joinToString(", ")}",
                                 )
                             },

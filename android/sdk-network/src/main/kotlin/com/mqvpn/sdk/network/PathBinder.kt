@@ -17,16 +17,13 @@ import java.net.NetworkInterface
 import java.net.SocketAddress
 
 /**
- * Creates UDP sockets bound to a specific [Network] and returns a raw fd
- * with ownership transferred to the caller.
+ * Creates UDP sockets bound to a [Network] and hands the raw fd to the caller.
  *
- * Important design constraints:
- * - Uses [Network.bindSocket] (NOT protect()) for VPN bypass + network pinning.
- *   bindSocket() and protect() must not both be called — they conflict on some devices.
- *   When network is null, falls back to protect().
- * - Sockets must NOT be in connected state (no DatagramSocket.connect()).
- *   libmqvpn uses sendto() with explicit peer address; connected sockets
- *   return EISCONN on sendto() with an address.
+ * - [Network.bindSocket] gives VPN bypass and network pinning. Never also call
+ *   protect() (they conflict on some devices); protect() is the fallback when
+ *   there is no network.
+ * - Sockets stay unconnected: libmqvpn sends with sendto() and a peer
+ *   address, which a connected socket rejects with EISCONN.
  */
 object PathBinder {
 
@@ -93,18 +90,8 @@ object PathBinder {
     }
 
     /**
-     * Create a UDP socket bound to [network], returning a detached raw fd.
-     *
-     * FD ownership transfer (8 steps):
-     * 1. DatagramSocket(null) — socket owns fd1
-     * 2. network.bindSocket(socket) — kernel sets SO_MARK
-     * 3. socket.bind(ephemeral port)
-     * 4. ParcelFileDescriptor.fromDatagramSocket — pfd wraps fd1 (a dup of it
-     *    from API 29)
-     * 5. pfd.dup() → dupPfd with fd2
-     * 6. dupPfd.detachFd() → rawFd (caller owns fd2)
-     * 7. pfd.close(), socket.close() — close the originals
-     * 8. return rawFd
+     * Create a UDP socket bound to [network], returning a detached raw fd (a
+     * dup; the socket and its wrapper are closed before returning).
      *
      * @param network Network to bind to, or null for default network.
      * @param protector VpnService.protect() callback, used only when network is null.
@@ -165,15 +152,12 @@ object PathBinder {
         val serverAddr = preferIpv4(all.toList())
         val useIpv6 = serverAddr is Inet6Address
 
-        // Step 1: Create unbound socket
         val sock = DatagramSocket(null as SocketAddress?)
 
-        // Step 2: Bind to network (VPN bypass + network pinning)
         if (network != null) {
             network.bindSocket(sock)
         }
 
-        // Step 3: Bind to ephemeral port with matching AF
         val localBind = if (useIpv6) {
             InetSocketAddress(Inet6Address.getByName("::"), 0)
         } else {
@@ -181,27 +165,20 @@ object PathBinder {
         }
         sock.bind(localBind)
 
-        // Step 4: Wrap the socket's fd in a ParcelFileDescriptor
         val pfd = ParcelFileDescriptor.fromDatagramSocket(sock)
 
-        // If network is null, use protect() for VPN bypass
         if (network == null && protector != null) {
             protector(pfd.fd)
         }
 
-        // Steps 5-6: Dup and detach
         val dupPfd = pfd.dup()
         val rawFd = dupPfd.detachFd()
 
-        // Step 7: Close originals
         pfd.close()
-        // From API 29 fromDatagramSocket holds a dup, so the socket's own fd
-        // must still be closed; before that (minSdk is 26) the pfd wrapped the
-        // socket's fd itself and this second close finds it closed. rawFd is a
-        // separate dup either way.
+        // From API 29 the pfd holds a dup, so the socket's own fd still needs
+        // closing; below 29 (minSdk 26) this close finds it already closed.
         sock.close()
 
-        // Step 8: Return raw fd
         return rawFd
     }
 
@@ -215,9 +192,8 @@ object PathBinder {
 
         val pfd = ParcelFileDescriptor.fromDatagramSocket(sock)
 
-        // Set IPV6_UNICAST_IF for IPv6 sockets to pin outgoing interface.
-        // Needed for Cellular IPv6 multipath — ensures packets egress
-        // the correct interface, not the default route.
+        // Pin the egress interface: without it cellular IPv6 paths follow the
+        // default route.
         if (localAddr is Inet6Address && interfaceName != null) {
             try {
                 val iface = NetworkInterface.getByName(interfaceName)

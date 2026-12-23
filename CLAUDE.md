@@ -60,6 +60,13 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   nicht (#1128), sendmmsg nach `dgram_write_notify` (#174). Labor alt → neu: zickiges WLAN 8 % Verlust, 4 Läufe
   62,4 → 65,0 Mbit/s, Call gleich, ohne Leitungslimit runter gleich, hoch 4,3 statt 4,4 Gbit/s ohne TCP boost
   (Streuung groß, bei uns ohne Belang). `lab/max_test.sh` & Co. nie mit dem Binärpfad in der eigenen Kommandozeile starten (`pkill -f`).
+- Upstream **v0.25.0** (`3bc608d4`) gemergt (23.12.2026, Release 1.2.0): Server schließt bei übergelaufenem CONNECT-IP-Capsule bzw.
+  überspringt unbekannte (#672), **255 statt 128 Pfad-IDs** (#668, braucht beide Seiten; `MQVPN_SLEEP_PATH_ID_BUDGET` bleibt 80 wegen
+  alter Server), DNS-Feld (#666, gleiches Feld/Key `dnsServers`/`dns_servers` wie unseres → eins: Upstreams `DnsServersField` (max. 4),
+  unsere Trennzeichen) samt Leck-Fix (IPv6-DNS bei Tunnel ohne IPv6 ließ IPv6 am VPN vorbei, `blocksIpv6`), xquic `05e3cce` (Absturzschutz
+  QPACK). #669 kürzt fast alle Kommentare → 13 Konflikte, nur Kommentare; bei Konflikten Upstreams Kommentar nehmen.
+  Neuer Test `test_path_table_seq` (Fake-xquic) braucht `adaptive_backlog 0`. Labor alt/neu und gemischt gleich: 60+50 Mbit 102/102,
+  zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
 - Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
@@ -228,7 +235,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.1.2`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.2.0`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
