@@ -10,16 +10,17 @@
  * capsule plus the next read would exceed that bound, svr_connect_ip_on_body
  * used to drop the chunk and return 0. The capsule framing is lost at that
  * point and cannot resynchronise, so the tunnel's control stream was dead
- * while the connection and its session stayed up, and every later read
- * overflowed again. The server now returns -1, so xquic closes the
- * connection and the client reconnects.
+ * while the connection and its session stayed up. The server now returns -1,
+ * so xquic closes the connection and the client can reconnect.
  *
  * The test stands up a real mqvpn server on a loopback UDP socket and drives
  * it with a raw xquic H3 client (the same plumbing as
  * test_server_double_connectip.c). After the tunnel is established, the
- * client sends one capsule header announcing more than MAX_CAPSULE_BUF bytes
- * and then more than MAX_CAPSULE_BUF bytes of its payload, never completing
- * it. The connection must be closed and the session released.
+ * client sends:
+ *   1. a capsule that exactly fills MAX_CAPSULE_BUF, with two ADDRESS_REQUESTs
+ *      right behind it: each fits, so the last request must be answered;
+ *   2. a capsule longer than MAX_CAPSULE_BUF, never completed: the connection
+ *      must be closed and the session released.
  *
  * No root, no TUN device: two loopback UDP sockets only.
  */
@@ -59,6 +60,12 @@ static cli_req_ctx_t g_req1 = {.status = -1};
 
 static int g_client_connected_calls = 0;
 static int g_client_disconnected_calls = 0;
+static int g_overflow_logged = 0;
+
+#define REQUEST_ID 0x2a      /* of the ADDRESS_REQUEST the server must answer */
+static uint8_t g_body[4096]; /* capsules received from the server */
+static size_t g_body_len = 0;
+static int g_request_answered = 0;
 
 
 /* xquic's own internal clock (exported by the static lib, forward-declared
@@ -115,36 +122,6 @@ cli_cert_verify(const unsigned char *certs[], const size_t cert_len[], size_t ce
     (void)conn_user_data;
     return 0; /* self-signed test cert: accept anything */
 }
-
-/* Server may send a NEW_TOKEN frame and/or a TLS session ticket after a
- * real 1-RTT handshake completes; xquic invokes save_token/save_session_cb
- * unconditionally (unlike save_tp_cb, which is NULL-checked), so leaving
- * these unset would SIGSEGV this test client on a real handshake. No-ops —
- * this test never attempts 0-RTT resumption. */
-static void
-cli_save_token(const unsigned char *token, uint32_t token_len, void *conn_user_data)
-{
-    (void)token;
-    (void)token_len;
-    (void)conn_user_data;
-}
-
-static void
-cli_save_session(const char *data, size_t data_len, void *conn_user_data)
-{
-    (void)data;
-    (void)data_len;
-    (void)conn_user_data;
-}
-
-static void
-cli_save_tp(const char *data, size_t data_len, void *conn_user_data)
-{
-    (void)data;
-    (void)data_len;
-    (void)conn_user_data;
-}
-
 
 static int
 cli_h3_conn_create(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *user_data)
@@ -246,19 +223,33 @@ cli_h3_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag
     }
 
     if (flag & XQC_REQ_NOTIFY_READ_BODY) {
-        /* Drain and discard capsule bytes (ADDRESS_ASSIGN etc.) — this test
-         * captures the assigned IP from the server's on_client_connected
-         * callback instead, so the client side never needs to decode
-         * capsules to make progress. */
-        unsigned char drain[4096];
         unsigned char fin = 0;
-        while (xqc_h3_request_recv_body(h3_request, drain, sizeof(drain), &fin) > 0) {}
+        ssize_t n;
+        while (g_body_len < sizeof(g_body) &&
+               (n = xqc_h3_request_recv_body(h3_request, g_body + g_body_len,
+                                             sizeof(g_body) - g_body_len, &fin)) > 0) {
+            g_body_len += (size_t)n;
+        }
+        /* Start of the ADDRESS_ASSIGN capsule that answers REQUEST_ID: type,
+         * length, request ID, IP version. */
+        static const uint8_t reply[] = {0x01, 0x07, REQUEST_ID, 0x04};
+        for (size_t i = 0; i + sizeof(reply) <= g_body_len; i++) {
+            if (memcmp(g_body + i, reply, sizeof(reply)) == 0) g_request_answered = 1;
+        }
     }
 
     return 0;
 }
 
 /* --- server plumbing --- */
+
+static void
+svr_log(mqvpn_log_level_t level, const char *msg, void *user_ctx)
+{
+    (void)level;
+    (void)user_ctx;
+    if (strstr(msg, "server capsule buffer overflow")) g_overflow_logged = 1;
+}
 
 static void
 svr_tun_output(const uint8_t *pkt, size_t len, void *user_ctx)
@@ -371,12 +362,26 @@ pump_wait(mqvpn_server_t *svr, void *svr_tctx, int svr_fd, struct sockaddr_in *c
 #define OVERSIZE_CAPSULE_LEN  70000
 #define OVERSIZE_PAYLOAD_SENT 68000 /* > 64 KiB, < the declared length */
 
+/* A capsule of a reserved type (RFC 9297 Section 5.4), which the server skips,
+ * that takes the whole 64 KiB buffer with its 5-byte header. */
+#define FITTING_CAPSULE_LEN (65536 - 5)
+
 static int
 established(mqvpn_server_t *svr)
 {
     return mqvpn_server_get_n_clients(svr) >= 1 && (g_req1.status != -1 || g_req1.closed);
 }
 
+/* Capsule header: a one-byte type and a four-byte length (QUIC varints). */
+static void
+put_capsule_hdr(uint8_t hdr[5], uint8_t type, uint32_t len)
+{
+    hdr[0] = type;
+    hdr[1] = 0x80 | (uint8_t)((len >> 24) & 0x3f);
+    hdr[2] = (uint8_t)(len >> 16);
+    hdr[3] = (uint8_t)(len >> 8);
+    hdr[4] = (uint8_t)len;
+}
 
 int
 main(void)
@@ -407,6 +412,7 @@ main(void)
 
     mqvpn_server_callbacks_t cbs = MQVPN_SERVER_CALLBACKS_INIT;
     cbs.tun_output = svr_tun_output;
+    cbs.log = svr_log;
     cbs.tunnel_config_ready = svr_tunnel_config_ready;
     cbs.on_client_connected = svr_on_client_connected;
     cbs.on_client_disconnected = svr_on_client_disconnected;
@@ -461,9 +467,6 @@ main(void)
     xqc_transport_callbacks_t tcbs = {
         .write_socket = cli_write_socket,
         .write_socket_ex = cli_write_socket_ex,
-        .save_token = cli_save_token,
-        .save_session_cb = cli_save_session,
-        .save_tp_cb = cli_save_tp,
         .cert_verify_cb = cli_cert_verify,
     };
 
@@ -499,9 +502,7 @@ main(void)
         return 1;
     }
 
-    /* enable_connect_protocol + h3_datagram: without these the server's own
-     * SETTINGS negotiation would refuse Extended CONNECT outright, before
-     * the tunnel this test needs is ever established. */
+    /* SETTINGS a CONNECT-IP endpoint announces. */
     xqc_h3_conn_settings_t h3s = {
         .max_field_section_size = 32 * 1024,
         .qpack_blocked_streams = 64,
@@ -564,19 +565,44 @@ main(void)
         rc = 1;
     }
 
-    /* 6. One capsule header announcing OVERSIZE_CAPSULE_LEN bytes (type and
-     * length as QUIC varints, RFC 9297 Section 3.2), then
-     * OVERSIZE_PAYLOAD_SENT bytes of its payload. The server buffers the
-     * incomplete capsule until the next read would take it past
-     * MAX_CAPSULE_BUF. */
+    /* 6. A capsule that just fits and two ADDRESS_REQUESTs, sent back to back:
+     * the server must neither count the bytes behind the first capsule against
+     * the buffer limit nor lose the second request of one read. */
+    static const uint8_t requests[] = {
+        0x02, 0x07, REQUEST_ID - 1, 0x04, 0, 0, 0, 0, 32,
+        0x02, 0x07, REQUEST_ID,     0x04, 0, 0, 0, 0, 32,
+    };
+    static uint8_t fitting[5 + FITTING_CAPSULE_LEN + sizeof(requests)];
+    put_capsule_hdr(fitting, 0x17, FITTING_CAPSULE_LEN);
+    memcpy(fitting + 5 + FITTING_CAPSULE_LEN, requests, sizeof(requests));
+    size_t fitting_sent = 0;
+    for (int i = 0;
+         rc == 0 && i < PUMP_BUDGET_ITERS && !g_conn_closed && !g_request_answered; i++) {
+        if (fitting_sent < sizeof(fitting)) {
+            ssize_t n = xqc_h3_request_send_body(req1, fitting + fitting_sent,
+                                                 sizeof(fitting) - fitting_sent, 0);
+            if (n > 0) fitting_sent += (size_t)n;
+        }
+        pump_once(svr, svr_tctx, &cli_addr, cli_fd);
+        struct pollfd pfds[2] = {
+            {.fd = svr_fd, .events = POLLIN},
+            {.fd = cli_fd, .events = POLLIN},
+        };
+        poll(pfds, 2, 5);
+    }
+    if (rc == 0 && (!g_request_answered || g_conn_closed || g_overflow_logged)) {
+        printf("FAIL: capsules that fit the buffer (sent=%zu answered=%d closed=%d "
+               "overflow=%d)\n",
+               fitting_sent, g_request_answered, g_conn_closed, g_overflow_logged);
+        rc = 1;
+    }
+
+    /* 7. One capsule header announcing OVERSIZE_CAPSULE_LEN bytes, then
+     * OVERSIZE_PAYLOAD_SENT bytes of its payload. */
     size_t sent = 0;
     if (rc == 0) {
         uint8_t hdr[5];
-        hdr[0] = 0x02; /* ADDRESS_REQUEST */
-        hdr[1] = 0x80 | (uint8_t)((OVERSIZE_CAPSULE_LEN >> 24) & 0x3f);
-        hdr[2] = (uint8_t)(OVERSIZE_CAPSULE_LEN >> 16);
-        hdr[3] = (uint8_t)(OVERSIZE_CAPSULE_LEN >> 8);
-        hdr[4] = (uint8_t)OVERSIZE_CAPSULE_LEN;
+        put_capsule_hdr(hdr, 0x02 /* ADDRESS_REQUEST */, OVERSIZE_CAPSULE_LEN);
         if (xqc_h3_request_send_body(req1, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr)) {
             printf("FAIL: send capsule header\n");
             rc = 1;
@@ -598,7 +624,7 @@ main(void)
         poll(pfds, 2, 5);
     }
 
-    /* 7. The server must close the connection and release the session. */
+    /* 8. The server must close the connection and release the session. */
     for (int i = 0; rc == 0 && i < PUMP_BUDGET_ITERS && !g_conn_closed; i++) {
         pump_once(svr, svr_tctx, &cli_addr, cli_fd);
         struct pollfd pfds[2] = {
@@ -626,10 +652,14 @@ main(void)
             g_client_connected_calls, g_client_disconnected_calls);
     if (rc == 0) {
         /* The capsule header (5 bytes) is buffered too, so the server's
-         * 64 KiB buffer overflows once header and payload exceed it. */
-        if (5 + sent <= 65536) {
-            printf("  payload past the capsule buffer not sent (%zu bytes)        FAIL\n",
+         * 64 KiB buffer is full once header and payload reach it. */
+        if (5 + sent < 65536) {
+            printf("  payload that fills the capsule buffer not sent (%zu bytes)  FAIL\n",
                    sent);
+            rc = 1;
+        }
+        if (!g_overflow_logged) {
+            printf("  server did not report the capsule overflow                 FAIL\n");
             rc = 1;
         }
         if (g_conn_closed) {

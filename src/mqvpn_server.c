@@ -1744,18 +1744,13 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
     unsigned char buf[4096];
     ssize_t n;
     do {
-        n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin);
+        /* Never 0: a buffer still full after decoding fails below. */
+        size_t room = MAX_CAPSULE_BUF - stream->capsule_len;
+        n = xqc_h3_request_recv_body(h3_request, buf,
+                                     room < sizeof(buf) ? room : sizeof(buf), &fin);
         if (n <= 0) break;
 
         size_t need = stream->capsule_len + (size_t)n;
-        if (need > MAX_CAPSULE_BUF) {
-            /* The CONNECT-IP stream carries the tunnel control plane; once a
-             * chunk is dropped the capsule framing is lost and the stream can
-             * never resynchronise. Fail the connection (xquic closes it on a
-             * negative read-notify return) so the client reconnects. */
-            LOG_E(s, "server capsule buffer overflow, closing connection");
-            return -1;
-        }
         if (need > stream->capsule_cap) {
             size_t new_cap = stream->capsule_cap ? stream->capsule_cap * 2 : 4096;
             while (new_cap < need) {
@@ -1815,6 +1810,14 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
                 memmove(stream->capsule_buf, stream->capsule_buf + consumed,
                         stream->capsule_len - consumed);
             stream->capsule_len -= consumed;
+        }
+
+        if (stream->capsule_len == MAX_CAPSULE_BUF) {
+            /* An incomplete capsule fills the buffer. Dropping bytes would lose
+             * the capsule framing for good, so fail the connection: xquic closes
+             * it on a negative return. */
+            LOG_E(s, "server capsule buffer overflow, closing connection");
+            return -1;
         }
     } while (1);
 
