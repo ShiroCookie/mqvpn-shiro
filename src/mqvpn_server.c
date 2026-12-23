@@ -2804,6 +2804,9 @@ mqvpn_server_on_tun_packet(mqvpn_server_t *s, const uint8_t *pkt, size_t len)
 
 /* ─── Tick ─── */
 
+/* Wake-up interval with no connection; packets wake the server anyway. */
+#define SVR_IDLE_WAKE_US 1000000ULL
+
 int
 mqvpn_server_tick(mqvpn_server_t *s)
 {
@@ -2817,6 +2820,9 @@ mqvpn_server_tick(mqvpn_server_t *s)
             if (s->sessions[i]) svr_fq_drain(s->sessions[i]);
         }
     }
+    /* xquic sets its timer only while a connection exists; without this the
+     * last value (0 after start) stays and the server wakes every 1 ms. */
+    s->next_wake_us = SVR_IDLE_WAKE_US;
     if (s->engine) xqc_engine_main_logic(s->engine);
 
     /* Reorder RX gap timeouts and idle eviction. Only sessions[] conns are

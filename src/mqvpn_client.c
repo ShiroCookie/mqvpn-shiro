@@ -5540,6 +5540,10 @@ mqvpn_client_tick(mqvpn_client_t *c)
     /* normally drained from dgram_write_notify; this only keeps a queue that
      * missed one from waiting forever */
     if (c->conn) mqvpn_dgram_tx_drain(&c->conn->tx, client_now_us(c));
+    /* xquic sets its timer only while a connection exists; without this the
+     * last connection's value stays and may wake the CPU every few ms until
+     * the next reconnect attempt (which get_interest still reports). */
+    if (!c->conn) cb_set_event_timer(1000000, c);
     if (c->engine) xqc_engine_main_logic(c->engine);
     tick_path_recovery(c);
     tick_backlog(c);
