@@ -6,8 +6,10 @@ import functools, http.server, json, pathlib, sys, tempfile, threading
 from playwright.sync_api import sync_playwright
 
 A = pathlib.Path(__file__).resolve().parents[2] / "android/app/src/main/assets"
-REC = (A / "portal_record.js").read_text()
-REP = (A / "portal_replay.js").read_text()
+DOM = (A / "portal_dom.js").read_text() + "\n"
+REC = DOM + (A / "portal_record.js").read_text()
+REP = DOM + (A / "portal_replay.js").read_text()
+ACC = DOM + (A / "portal_accept.js").read_text()
 PAGES = {
     "p1.html": """<html><body><style>.box input{opacity:0;position:absolute;width:0;height:0}</style>
 <form action="p2.html"><label class="box"><input type="checkbox" name="agb" id="agb"><span>Ich akzeptiere die AGB</span></label>
@@ -16,6 +18,13 @@ PAGES = {
 <button type="submit" onclick="if(!document.getElementById('agb').checked){window.blocked=1;return false}">Weiter</button>
 </form></body></html>""",
     "p2.html": """<html><body><p>Fast geschafft</p><a href="ok.html">Jetzt kostenlos surfen</a> <a href="#">Impressum</a></body></html>""",
+    # like a supermarket portal: built by a script, no real buttons, same page throughout
+    "spa.html": """<html><body><div id=root></div><script>
+var root=document.getElementById('root').attachShadow({mode:'open'});
+function scene(t,next){root.innerHTML='<div class=b style="cursor:pointer"><p>'+t+'</p></div>';
+ root.querySelector('.b').addEventListener('click',next);}
+setTimeout(()=>scene('Akzeptieren',()=>setTimeout(()=>scene('Jetzt online gehen',()=>{root.innerHTML='fertig';window.online=1}),300)),300);
+</script></body></html>""",
     "ok.html": "<html><body>online</body></html>",
 }
 
@@ -90,6 +99,28 @@ with sync_playwright() as p:
     pg4.set_content("<button>Anders</button>")
     r = json.loads(pg4.evaluate(REP.replace("__STEPS__", json.dumps(out[2:]))))
     check("missing button = 0 done", r["done"] == 0)
+
+    # --- script-built page without real buttons: learn, replay, and accept without learning
+    pg5 = b.new_page()
+    spa = []
+    pg5.expose_function("__rec", lambda h, j: spa.append(dict(json.loads(j), host=h)))
+    pg5.expose_function("__typed", lambda h: None)
+    pg5.add_init_script("window.MqvpnLearn={click:(h,j)=>window.__rec(h,j),typed:h=>window.__typed(h)};")
+    pg5.goto(base + "spa.html"); pg5.evaluate(REC)
+    pg5.click("text=Akzeptieren"); pg5.click("text=Jetzt online gehen"); pg5.wait_for_timeout(300)
+    check("script page recorded", [s["text"] for s in spa] == ["Akzeptieren", "Jetzt online gehen"], str([(s["tag"], s["text"]) for s in spa]))
+    pg6 = b.new_page(); pg6.goto(base + "spa.html"); pg6.wait_for_timeout(600)
+    print("     ", pg6.evaluate(DOM + "window.__mqvpnDom.describe();"))
+    cursor = 0
+    for _ in range(5):
+        if cursor >= len(spa): break
+        cursor += json.loads(pg6.evaluate(REP.replace("__STEPS__", json.dumps(spa[cursor:]))))["done"]
+        pg6.wait_for_timeout(600)
+    check("script page replayed", pg6.evaluate("!!window.online"), f"cursor {cursor}")
+    pg7 = b.new_page(); pg7.goto(base + "spa.html"); pg7.wait_for_timeout(600)
+    for _ in range(3):
+        print("     ", pg7.evaluate(ACC)); pg7.wait_for_timeout(600)
+    check("script page accepted without learning", pg7.evaluate("!!window.online"))
     b.close()
 srv.shutdown()
 sys.exit(1 if fail else 0)

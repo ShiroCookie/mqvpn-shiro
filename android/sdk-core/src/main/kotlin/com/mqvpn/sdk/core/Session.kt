@@ -160,6 +160,10 @@ internal class Session(
      * validated before its login: every attempt on it failed, the library gave the path
      * up for good, and no network event follows the login. No-op if it is not in use.
      */
+    fun admitNetwork(network: android.net.Network) {
+        monitor?.admit(network)
+    }
+
     fun renewNetwork(network: android.net.Network) {
         val m = monitor ?: return
         val pm = pathManager ?: return

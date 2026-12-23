@@ -258,6 +258,11 @@ abstract class MqvpnVpnService : VpnService() {
         }
     }
 
+    /** Use [network] although Android has not validated it (see NetworkMonitor.admit). */
+    fun admitNetwork(network: android.net.Network) {
+        executor.enqueue { session?.admitNetwork(network) }
+    }
+
     /** After a login on [network]: add its path afresh (see Session.renewNetwork). */
     fun renewNetwork(network: android.net.Network) {
         executor.enqueue { session?.renewNetwork(network) }

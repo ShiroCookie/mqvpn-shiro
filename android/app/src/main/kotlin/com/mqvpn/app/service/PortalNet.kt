@@ -34,6 +34,21 @@ internal object PortalNet {
         return ctx.getSystemService<ConnectivityManager>()?.getLinkProperties(net)?.privateDnsServerName
     }
 
+    /** A script from the assets with the shared helpers in front. */
+    fun script(ctx: Context, name: String): String =
+        listOf("portal_dom.js", name).joinToString("\n") { f -> ctx.assets.open(f).bufferedReader().use { it.readText() } }
+
+    /** Logs what can be pressed on the page once its scripts have settled. */
+    fun describePage(ctx: Context, web: android.webkit.WebView) =
+        web.evaluateJavascript(script(ctx, "portal_describe.js")) { raw ->
+            val line = try {
+                org.json.JSONTokener(raw).nextValue() as? String
+            } catch (_: Exception) {
+                null
+            }
+            if (line != null) PortalLog.add(ctx, "    $line")
+        }
+
     /** Tells the main process (WifiLoginWatcher) that the login worked, and Android to look again. */
     fun loggedIn(ctx: Context, net: Network?) {
         if (net == null) return

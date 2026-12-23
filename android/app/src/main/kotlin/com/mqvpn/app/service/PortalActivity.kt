@@ -64,10 +64,18 @@ class PortalActivity : Activity() {
             return
         }
         network = net
+        // closed before the login was noticed, now opened again: the clicks still count
+        kept?.takeIf { it.network == net }?.let {
+            steps += it.steps
+            typed = it.typed
+            site = it.site
+            sawPortal = it.steps.isNotEmpty()
+        }
+        kept = null
         // by hand now: a running auto-login must not press buttons at the same time
         stopService(Intent(this, PortalService::class.java))
         PortalService.webViewDir()
-        val record = assets.open("portal_record.js").bufferedReader().use { it.readText() }
+        val record = PortalNet.script(this, "portal_record.js")
         web = WebView(this).apply {
             settings.cacheMode = WebSettings.LOAD_NO_CACHE
             settings.javaScriptEnabled = true
@@ -87,6 +95,7 @@ class PortalActivity : Activity() {
                     val host = Uri.parse(url).host?.lowercase() ?: return
                     PortalLog.add(this@PortalActivity, "  page $host")
                     view.evaluateJavascript(record, null)
+                    main.postDelayed({ if (web === view) PortalNet.describePage(this@PortalActivity, view) }, 1500)
                 }
 
                 override fun onReceivedError(
@@ -137,6 +146,8 @@ class PortalActivity : Activity() {
                     "login page opened by hand ($url)" + (r?.let { ", own check says ${CaptiveProbe.describe(it)}" } ?: ""),
                 )
                 if (r == CaptiveProbe.Result.Open) {
+                    // maybe logged in just now: the main process decides whether that is news
+                    PortalNet.loggedIn(this, net)
                     web?.loadData("<h3>No login page</h3><p>This Wi-Fi lets everything through right now.</p>", "text/html", "utf-8")
                 } else {
                     Uri.parse(url).host?.let { pageHosts += it.lowercase() }
@@ -241,6 +252,8 @@ class PortalActivity : Activity() {
     }
 
     override fun onDestroy() {
+        val net = network
+        if (!closed && net != null && steps.isNotEmpty()) kept = Kept(net, steps.toList(), typed, site)
         closed = true
         main.removeCallbacksAndMessages(null)
         checker.shutdownNow()
@@ -248,5 +261,12 @@ class PortalActivity : Activity() {
         web = null
         PortalNet.release(this, this)
         super.onDestroy()
+    }
+
+    private class Kept(val network: Network, val steps: List<PortalStep>, val typed: Boolean, val site: String?)
+
+    private companion object {
+        /** Clicks of a page closed before its login was noticed. */
+        var kept: Kept? = null
     }
 }

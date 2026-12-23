@@ -58,10 +58,10 @@ class MyVpnService : MqvpnVpnService() {
     }
 
     private val wifiLogin by lazy {
-        WifiLoginWatcher(this) { net ->
+        WifiLoginWatcher(this, onAdmit = ::admitNetwork, onLoggedIn = { net ->
             // not while connecting: the client retries that by itself
             if (MqvpnManager(this).vpnState.value is MqvpnState.Connected) renewNetwork(net)
-        }
+        })
     }
 
     override fun onDestroy() {

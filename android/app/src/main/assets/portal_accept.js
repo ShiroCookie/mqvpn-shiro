@@ -6,22 +6,15 @@
 // password is left alone ("needs_input"). It ticks only checkboxes whose label
 // is about terms/privacy and never ones about newsletters, ads or payment.
 (function () {
+  var D = window.__mqvpnDom, visible = D.visible, text = D.text;
   var GO = /(akzept|accept|agree|einverstanden|zustimm|best[äa]tig|verbinden|connect|kostenlos|gratis|free|weiter|continue|los geht|jetzt online|online gehen|surf|log ?in|anmelden|einloggen|start|ok\b)/i;
   var BAD = /(newsletter|werbung|marketing|angebot|partner|sms|bezahl|kauf|buy|pay|premium|abo\b|abonn|registrier|sign ?up|konto erstellen|facebook|google|apple|instagram|ablehnen|decline|reject)/i;
   var TERMS = /(agb|nutzungsbedingung|bedingungen|terms|conditions|datenschutz|privacy|richtlinie|policy|akzept|accept|agree|einverstanden|zustimm|gelesen)/i;
 
-  function visible(el) {
-    var r = el.getBoundingClientRect();
-    var s = window.getComputedStyle(el);
-    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && s.display !== "none";
-  }
-  function text(el) {
-    return ((el.innerText || el.value || el.getAttribute("aria-label") || el.title || "") + "").replace(/\s+/g, " ").trim();
-  }
   function labelOf(cb) {
     var t = "";
     if (cb.id) {
-      var l = document.querySelector('label[for="' + cb.id.replace(/"/g, '\\"') + '"]');
+      var l = cb.getRootNode().querySelector('label[for="' + cb.id.replace(/"/g, '\\"') + '"]');
       if (l) t += " " + l.innerText;
     }
     var p = cb.closest("label");
@@ -30,7 +23,7 @@
     return t;
   }
 
-  var typing = [].slice.call(document.querySelectorAll("input, textarea, select")).filter(function (i) {
+  var typing = D.all("input, textarea, select").filter(function (i) {
     if (!visible(i) || i.disabled || i.readOnly) return false;
     var tag = i.tagName.toLowerCase();
     var type = (i.type || "text").toLowerCase();
@@ -43,7 +36,7 @@
   }
 
   var checked = 0;
-  [].slice.call(document.querySelectorAll('input[type="checkbox"]')).forEach(function (cb) {
+  D.all('input[type="checkbox"]').forEach(function (cb) {
     if (cb.checked || cb.disabled) return;
     var l = labelOf(cb);
     if (TERMS.test(l) && !BAD.test(l)) {
@@ -54,9 +47,10 @@
     }
   });
 
-  var cands = [].slice.call(document.querySelectorAll(
-    'button, input[type="submit"], input[type="button"], input[type="image"], [role="button"], a.button, a.btn, a[class*="btn"], a[class*="button"]'
-  )).filter(function (e) { return visible(e) && !e.disabled; });
+  // real buttons first; __mqvpnPressed: script-built pages stay, so don't press the same one twice
+  var cands = D.all(D.REAL).concat(D.fake()).filter(function (e) {
+    return visible(e) && !e.disabled && !e.__mqvpnPressed;
+  });
 
   var best = null;
   for (var i = 0; i < cands.length && !best; i++) {
@@ -68,6 +62,7 @@
     if (subs.length === 1) best = subs[0];
   }
   if (!best) return JSON.stringify({ action: "none", checked: checked, detail: "" });
-  best.click();
+  best.__mqvpnPressed = true;
+  D.press(best);
   return JSON.stringify({ action: "clicked", checked: checked, detail: text(best).slice(0, 60) });
 })();

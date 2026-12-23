@@ -2,6 +2,7 @@
 // Ticks boxes, then presses at most one button/link (it may load the next page).
 // Returns JSON {done: n} – how many steps were found and done here.
 (function (steps) {
+  var D = window.__mqvpnDom;
   function txt(el) {
     if ((el.type === 'checkbox' || el.type === 'radio') && el.labels && el.labels.length) {
       return (el.labels[0].innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80);
@@ -10,9 +11,7 @@
     return t.replace(/\s+/g, ' ').trim().slice(0, 80);
   }
   function visible(el) {
-    var r = el.getBoundingClientRect();
-    var s = getComputedStyle(el);
-    return (r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none') ||
+    return D.visible(el) ||
       (el.type === 'checkbox' || el.type === 'radio'); // styled boxes are often hidden
   }
   function find(s) {
@@ -20,7 +19,7 @@
       var byId = document.getElementById(s.id);
       if (byId && byId.tagName.toLowerCase() === s.tag) return byId;
     }
-    var list = Array.prototype.slice.call(document.querySelectorAll(s.tag));
+    var list = D.all(s.tag);
     var m = list.filter(function (el) {
       if (s.type && (el.getAttribute('type') || '').toLowerCase() !== s.type) return false;
       if (s.name && el.getAttribute('name') !== s.name) return false;
@@ -28,7 +27,9 @@
       if (!s.name && !s.text && s.href && el.getAttribute('href') !== s.href) return false;
       return true;
     }).filter(visible);
-    return m.length ? m[0] : null;
+    // a <div> acting as button: the innermost match, the click bubbles up
+    var plain = !/^(button|a|input|label)$/.test(s.tag);
+    return m.length ? m[plain ? m.length - 1 : 0] : null;
   }
   var done = 0;
   for (var i = 0; i < steps.length; i++) {
@@ -38,7 +39,7 @@
       if (el.checked !== s.checked) el.click();
       done++;
     } else {
-      el.click();
+      D.press(el);
       done++;
       break; // may load the next page: the rest waits for it
     }

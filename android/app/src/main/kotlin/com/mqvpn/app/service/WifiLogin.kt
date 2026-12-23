@@ -64,13 +64,13 @@ internal object WifiLogin {
 
 /**
  * Auto-accept settings (main process, SharedPreferences "wifi_login"): on/off and the
- * portal hosts the user approved. WIFIonICE is approved from the start.
+ * portal hosts the user approved. WIFIonICE and REWE are approved from the start.
  */
 object WifiLoginPrefs {
     private const val FILE = "wifi_login"
     private const val AUTO = "auto_accept"
     private const val HOSTS = "hosts"
-    val DEFAULT_HOSTS = setOf("wifionice.de", "iceportal.de")
+    val DEFAULT_HOSTS = setOf("wifionice.de", "iceportal.de", "rewe-wlan.conn4.com")
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -246,6 +246,8 @@ internal class WifiLoginWatcher(
     private val ctx: Context,
     /** A login through mqvpn worked on this Wi-Fi. */
     private val onLoggedIn: (Network) -> Unit = {},
+    /** The Wi-Fi is open, but Android still has not validated it: use it anyway. */
+    private val onAdmit: (Network) -> Unit = {},
 ) {
     private val cm = ctx.getSystemService<ConnectivityManager>()
     private val waiting = mutableSetOf<Network>()
@@ -253,6 +255,8 @@ internal class WifiLoginWatcher(
     private val probed = mutableSetOf<Network>()
     /** Portals found by our own check: Android already calls them validated. */
     private val own = mutableSetOf<Network>()
+    /** Logged in as far as we can tell, while Android still says portal / not validated. */
+    private val open = mutableSetOf<Network>()
     private val seen = mutableMapOf<Network, String>()
     private var probes: ScheduledExecutorService? = null
     private var registered = false
@@ -267,8 +271,9 @@ internal class WifiLoginWatcher(
                     seen[network] = state
                     PortalLog.add(ctx, "Wi-Fi $network: Android says $state")
                 }
+                if (validated) open.remove(network)
                 if (portal) {
-                    loginNeeded(network, null)
+                    if (network !in open) loginNeeded(network, null)
                 } else if (validated && network !in own && waiting.remove(network)) {
                     // with auto-accept the :portal process reports itself
                     if (!auto.remove(network)) WifiLoginNotice.done(ctx, auto = false)
@@ -284,6 +289,7 @@ internal class WifiLoginWatcher(
                 auto.remove(network)
                 probed.remove(network)
                 own.remove(network)
+                open.remove(network)
                 seen.remove(network)
                 PortalLog.add(ctx, "Wi-Fi $network gone")
                 if (waiting.remove(network) && waiting.isEmpty()) WifiLoginNotice.cancel(ctx)
@@ -291,15 +297,57 @@ internal class WifiLoginWatcher(
         }
     }
 
-    /** From the ":portal" process. Forgets the Wi-Fi's state, so a later expiry is noticed again. */
+    /**
+     * A login worked: from the ":portal" process or [watchLogin]. No news for a Wi-Fi that
+     * waited for none. Forgets its state, so a later expiry is noticed again, and makes
+     * sure the Wi-Fi gets into the tunnel: Android is asked to check it, and if it still
+     * does not accept it, it is used anyway.
+     */
     fun loggedIn(network: Network) {
         synchronized(waiting) {
-            waiting.remove(network)
+            if (!waiting.remove(network)) return
             auto.remove(network)
             own.remove(network)
             probed.remove(network)
+            if (!isValidated(network)) open += network
         }
+        PortalLog.add(ctx, "Wi-Fi $network: logged in")
         onLoggedIn(network)
+        if (!isValidated(network)) {
+            PortalNet.recheck(ctx, network)
+            probes?.schedule({ settle(network, 1) }, 8, TimeUnit.SECONDS)
+        }
+    }
+
+    private fun isValidated(network: Network) =
+        cm?.getNetworkCapabilities(network)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+
+    private fun settle(network: Network, round: Int) {
+        synchronized(waiting) { if (network !in open) return }
+        if (isValidated(network) || cm?.getNetworkCapabilities(network) == null) return
+        if (round == 1) {
+            PortalNet.recheck(ctx, network)
+            probes?.schedule({ settle(network, 2) }, 12, TimeUnit.SECONDS)
+        } else if (CaptiveProbe.surelyOpen(network)) {
+            PortalLog.add(ctx, "Wi-Fi $network: Android still does not accept it – using it anyway")
+            onAdmit(network)
+        }
+    }
+
+    /**
+     * While a login is due: is the Wi-Fi open by now? However the login happened (our
+     * page, already closed again, Android's, a browser) – nobody else would tell us.
+     */
+    private fun watchLogin(network: Network, sinceS: Long) {
+        synchronized(waiting) { if (network !in waiting) return }
+        if (CaptiveProbe.surelyOpen(network)) {
+            val byItself = synchronized(waiting) { network in auto }
+            loggedIn(network)
+            if (!byItself) WifiLoginNotice.done(ctx, auto = false)
+            return
+        }
+        val next = if (sinceS < 180) 5L else 30L
+        if (sinceS < WATCH_S) probes?.schedule({ watchLogin(network, sinceS + next) }, next, TimeUnit.SECONDS)
     }
 
     private fun probe(network: Network) {
@@ -321,6 +369,7 @@ internal class WifiLoginWatcher(
         if (!waiting.add(network)) return
         if (url != null) own += network
         PortalLog.add(ctx, "Wi-Fi $network: login needed" + (url?.let { " ($it)" } ?: ""))
+        probes?.schedule({ watchLogin(network, 5) }, 5, TimeUnit.SECONDS)
         if (WifiLoginPrefs.autoAccept(ctx)) {
             auto += network
             startPortal(ctx, network, url)
@@ -361,6 +410,7 @@ internal class WifiLoginWatcher(
             auto.clear()
             probed.clear()
             own.clear()
+            open.clear()
             seen.clear()
         }
         WifiLoginNotice.cancel(ctx)
@@ -372,6 +422,8 @@ internal class WifiLoginWatcher(
         var running: WifiLoginWatcher? = null
             private set
 
+        /** How long to look for a login every few seconds; later Android's own checks do. */
+        private const val WATCH_S = 1800L
         private val PROBE_DELAYS_S = listOf(3L, 12L, 30L)
 
         /** The Wi-Fi network now, for "Open Wi-Fi login page" in the app. */

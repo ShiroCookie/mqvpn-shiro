@@ -48,6 +48,15 @@ internal object CaptiveProbe {
         return if (code in 200..299 && body.isNotBlank()) Result.Portal(url) else Result.Unknown
     }
 
+    /**
+     * Surely logged in: no check page meets a portal and at least two come through
+     * (one alone may be let through before the login). Blocking.
+     */
+    fun surelyOpen(network: Network?): Boolean {
+        val r = CHECKS.map { fetch(network, it.url) }
+        return r.none { it is Result.Portal } && r.count { it == Result.Open } >= 2
+    }
+
     /** Any portal answer wins (some portals let one check through); blocking, call off the main thread. */
     fun run(network: Network?): Result {
         var open = false

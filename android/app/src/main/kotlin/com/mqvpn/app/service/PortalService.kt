@@ -178,6 +178,7 @@ class PortalService : Service() {
         if (finished) return
         val host = Uri.parse(url).host?.lowercase() ?: return
         PortalLog.add(this, "  page $host")
+        web?.let { PortalNet.describePage(this, it) }
         if (isCheckHost(host)) {
             // Either not redirected (yet), or the portal answers in place of the check
             // page (DNS points it at the portal): then its page is the login page.
@@ -207,7 +208,10 @@ class PortalService : Service() {
             return finish(ok = null)
         }
         if (++steps > MAX_STEPS) return
-        val js = assets.open("portal_accept.js").bufferedReader().use { it.readText() }
+        val seq = pageSeq
+        // script-built pages show the next button without loading a new page
+        val goOn = { main.postDelayed({ if (seq == pageSeq && !finished) handle(host) }, 3000) }
+        val js = PortalNet.script(this, "portal_accept.js")
         web?.evaluateJavascript(js) { raw ->
             if (finished) return@evaluateJavascript
             val r = try {
@@ -215,17 +219,18 @@ class PortalService : Service() {
             } catch (e: Exception) {
                 null
             }
-            PortalLog.add(this, "  script on $host: ${r?.optString("action") ?: "error"} ${r?.optString("detail").orEmpty()}")
+            if (!clicked || r?.optString("action") == "clicked") PortalLog.add(this, "  script on $host: ${r?.optString("action") ?: "error"} ${r?.optString("detail").orEmpty()}")
             when (r?.optString("action")) {
                 "clicked" -> {
                     clicked = true
                     WifiLoginNotice.working(this, host)
                     Log.i(TAG, "$host: pressed \"${r.optString("detail")}\"")
+                    goOn()
                 }
                 "needs_input" -> finish(ok = false, why = "the page wants an entry (${r.optString("detail")})")
-                else -> if (!clicked) {
+                else -> {
                     steps--
-                    lookAgain("no accept button found") { handle(host) }
+                    if (clicked) goOn() else lookAgain("no accept button found") { handle(host) }
                 }
             }
         }
@@ -236,7 +241,7 @@ class PortalService : Service() {
         if (cursor >= learned.size) return
         if (++steps > MAX_STEPS + learned.size) return
         val todo = JSONArray(learned.drop(cursor).map { it.toJson() })
-        val js = REPLAY_JS ?: assets.open("portal_replay.js").bufferedReader().use { it.readText() }.also { REPLAY_JS = it }
+        val js = REPLAY_JS ?: PortalNet.script(this, "portal_replay.js").also { REPLAY_JS = it }
         val seq = pageSeq
         web?.evaluateJavascript(js.replace("__STEPS__", todo.toString())) { raw ->
             val done = try {
@@ -341,7 +346,7 @@ class PortalService : Service() {
         /** The check pages themselves: a portal either redirects away or rewrites them in place. */
         fun isCheckHost(host: String) = host == "connectivitycheck.gstatic.com" ||
             host == "captive.apple.com" || host == "detectportal.firefox.com"
-        private const val MAX_STEPS = 4
+        private const val MAX_STEPS = 6
         private const val MAX_MISSES = 5
         private const val MAX_LOAD_ERRORS = 4
         private var REPLAY_JS: String? = null

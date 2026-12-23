@@ -21,6 +21,8 @@ class WifiLoginPrefsTest {
         val hosts = WifiLoginPrefs.DEFAULT_HOSTS
         assertTrue(WifiLoginPrefs.matches(hosts, "login.wifionice.de"))
         assertTrue(WifiLoginPrefs.matches(hosts, "WIFIONICE.DE"))
+        assertTrue(WifiLoginPrefs.matches(hosts, "rewe-wlan.conn4.com"))
+        assertFalse(WifiLoginPrefs.matches(hosts, "other-hotel.conn4.com"))
         assertFalse(WifiLoginPrefs.matches(hosts, "evilwifionice.de"))
         assertFalse(WifiLoginPrefs.matches(hosts, "wifionice.de.evil.com"))
     }

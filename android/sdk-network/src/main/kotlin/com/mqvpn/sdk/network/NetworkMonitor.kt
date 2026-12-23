@@ -45,7 +45,13 @@ class NetworkMonitor(
     private var callback: ConnectivityManager.NetworkCallback? = null
     private val holds = mutableListOf<ConnectivityManager.NetworkCallback>()
 
+    // For admit(): the listener, and the networks used without Android's validation.
+    private var listener: ((NetworkEvent) -> Unit)? = null
+    private val admitted: MutableSet<Network> = ConcurrentHashMap.newKeySet()
+    private var admittedCallback: ConnectivityManager.NetworkCallback? = null
+
     fun start(listener: (NetworkEvent) -> Unit) {
+        this.listener = listener
         val request = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
@@ -113,12 +119,50 @@ class NetworkMonitor(
         }
     }
 
+    /**
+     * Use [network] as a path although it is not VALIDATED: the caller knows it is open
+     * (a Wi-Fi after its login that Android has not checked again). Gone with the network.
+     */
+    @Synchronized
+    fun admit(network: Network) {
+        val notify = listener ?: return
+        val caps = cm.getNetworkCapabilities(network) ?: return
+        val type = classifyTransport(caps)
+        if (!policy.allows(type) || _activeNetworks.containsKey(network)) return
+        if (admittedCallback == null) {
+            // the listening callback only knows validated networks, it would miss the loss
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onLost(network: Network) {
+                    if (!admitted.remove(network)) return
+                    val path = _activeNetworks.remove(network) ?: return
+                    notify(NetworkEvent.Lost(path))
+                }
+            }
+            cm.registerNetworkCallback(
+                NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb,
+            )
+            admittedCallback = cb
+        }
+        val metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        val path = NetworkPath(network, type, networkName(network, type), metered)
+        admitted += network
+        if (_activeNetworks.putIfAbsent(network, path) == null) {
+            Log.i(TAG, "Admitted without validation: $path")
+            notify(NetworkEvent.Available(path))
+        }
+    }
+
     /** Remove a network so the next capability or link-property update treats it as new. */
     fun removeNetwork(network: Network) {
         _activeNetworks.remove(network)
     }
 
+    @Synchronized
     fun stop() {
+        listener = null
+        admittedCallback?.let { cm.unregisterNetworkCallback(it) }
+        admittedCallback = null
+        admitted.clear()
         callback?.let { cm.unregisterNetworkCallback(it) }
         callback = null
         holds.forEach { cm.unregisterNetworkCallback(it) }

@@ -257,4 +257,24 @@ class NetworkMonitorTest {
     /** Live view of the callbacks registered with the shadow ConnectivityManager. */
     private fun registeredCallbacks(context: Context): Set<ConnectivityManager.NetworkCallback> =
         Shadows.shadowOf(context.getSystemService(ConnectivityManager::class.java)).networkCallbacks
+
+    @Test
+    fun `an admitted network becomes a path without validation, once`() {
+        val context = RuntimeEnvironment.getApplication()
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val net = ShadowNetwork.newInstance(77)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        Shadows.shadowOf(caps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        Shadows.shadowOf(cm).setNetworkCapabilities(net, caps)
+        val events = mutableListOf<NetworkEvent>()
+        val monitor = NetworkMonitor(context)
+        monitor.admit(net) // not started: nothing
+        monitor.start { events += it }
+        monitor.admit(net)
+        monitor.admit(net)
+        assertEquals(1, events.count { it is NetworkEvent.Available })
+        assertTrue(monitor.activeNetworks.containsKey(net))
+        monitor.stop()
+        assertTrue(monitor.activeNetworks.isEmpty())
+    }
 }
