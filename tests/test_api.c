@@ -3521,6 +3521,33 @@ TEST(get_interest_connecting_keeps_sub_ms_wake)
     mqvpn_client_destroy(c);
 }
 
+/* The WireGuard gateway wants a wake a second, but must not turn a wake that is
+ * due in under a millisecond (ms == 0) into that second. Skipped without wg/. */
+TEST(get_interest_wg_gateway_keeps_sub_ms_wake)
+{
+    mqvpn_client_t *c = make_test_client();
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    uint8_t priv[32], dev[32], pub[32] = {0};
+    memset(priv, 7, sizeof(priv));
+    memset(dev, 9, sizeof(dev));
+    mqvpn_wg_public_key(dev, pub);
+    if (mqvpn_client_wg_start(c, fd, priv, pub, 1, htonl(0x0A424200)) != 0) {
+        close(fd);
+        mqvpn_client_destroy(c);
+        return;
+    }
+    mqvpn_interest_t i = {0};
+    i.struct_size = sizeof(i);
+    const uint64_t wake_us[] = {1, 999, 15000, 5000000, 0};
+    const int want_ms[] = {1, 1, 15, 1000, 1000};
+    for (int k = 0; k < 5; k++) {
+        ASSERT_EQ(mqvpn_client_test_set_next_wake_us(c, wake_us[k]), 0);
+        ASSERT_EQ(mqvpn_client_get_interest(c, &i), MQVPN_OK);
+        ASSERT_EQ(i.next_timer_ms, want_ms[k]);
+    }
+    mqvpn_client_destroy(c);
+}
+
 /* ── get_interest: Recovery timer ──
  *
  * mqvpn_client_get_interest shortens next_timer_ms to a path's
@@ -6555,6 +6582,7 @@ main(void)
     run_client_set_state_reconnecting_clears_handshake_start();
     run_get_interest_includes_handshake_stall_deadline();
     run_get_interest_connecting_keeps_sub_ms_wake();
+    run_get_interest_wg_gateway_keeps_sub_ms_wake();
 
     /* get_interest Recovery timer: CREATE_WAIT retry-deadline wake (220a2e6) */
     run_get_interest_recovery_create_wait_future_clamps_wake();

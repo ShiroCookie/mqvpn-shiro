@@ -222,6 +222,7 @@ typedef struct {
     uint64_t xqc_path_id;   /* sample baseline belongs to this xquic path */
     int have_base;
     uint64_t last_send_bytes, last_recv_bytes;
+    uint64_t last_recv_pkts;  /* every packet, ACK-only ones included */
     uint32_t last_lost;
     uint64_t active_since_us; /* first sample of this xquic path */
     int bad_streak;           /* consecutive bad samples */
@@ -327,6 +328,7 @@ struct mqvpn_client_s {
     uint32_t sleeping;            /* bit i: paths[i] was closed to sleep */
     uint64_t sleep_path_id[MQVPN_MAX_PATHS];
     uint64_t sleep_bytes[MQVPN_MAX_PATHS]; /* send+recv at the last sample */
+    uint64_t sleep_pkts[MQVPN_MAX_PATHS];  /* packets received, ACK-only ones included */
     uint8_t sleep_stall[MQVPN_MAX_PATHS];  /* samples with data in flight, none back */
     /* Small UDP copies (config.small_udp_copies): per-flow token buckets */
     struct { uint32_t key; uint32_t tokens_milli; uint64_t at_us; } copy_flow[64];
@@ -1140,7 +1142,11 @@ client_reset_paths_for_reconnect(mqvpn_client_t *c)
     for (int i = 0; i < c->n_paths; i++) {
         client_reset_path_runtime(c, &c->paths[i]);
         path_peer_recheck(c, i);
+        /* a close that was still draining: its hold must not hit this slot's
+         * next removal, on the new connection */
+        if (i < MQVPN_MAX_PATHS) c->health[i].park_hold_us = 0;
     }
+    c->sleeping = 0;
     /* Try the next configured path next time so a dead first path
      * (e.g. interface up but no upstream connectivity) doesn't trap us. */
     c->primary_path_idx = client_next_primary_idx(c, c->primary_path_idx);
@@ -4169,6 +4175,7 @@ mqvpn_client_add_path(mqvpn_client_t *c, const mqvpn_path_desc_t *desc,
      * PENDING; path_on_add sets the attached/released flags. */
     path_entry_init(p);
     memset(&c->path_peer[idx], 0, sizeof(c->path_peer[idx]));
+    c->health[idx].park_hold_us = 0;
     c->wait_path_id_mask &= ~(1u << idx);
     if (c->conn) c->conn->path_id_refused_mask &= ~(1u << idx);
     p->handle = c->next_path_handle++;
@@ -4853,6 +4860,7 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
         int bad;
         int loss_pct;
         uint64_t drecv;
+        uint64_t dpkts;
         uint32_t dlost;
         uint64_t dsend;
     } v[MQVPN_MAX_PATHS];
@@ -4879,6 +4887,7 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
             h->good_since_us = now;
             h->last_send_bytes = pm->path_send_bytes;
             h->last_recv_bytes = pm->path_recv_bytes;
+            h->last_recv_pkts = pm->path_pkt_recv_count;
             h->last_lost = pm->path_lost_count;
             v[i].live = 2; /* fresh: not judged this round */
         }
@@ -4891,8 +4900,10 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
         v[i].dsend = pm->path_send_bytes - h->last_send_bytes;
         v[i].dlost = pm->path_lost_count - h->last_lost;
         v[i].drecv = pm->path_recv_bytes - h->last_recv_bytes;
+        v[i].dpkts = pm->path_pkt_recv_count - h->last_recv_pkts;
         h->last_send_bytes = pm->path_send_bytes;
         h->last_recv_bytes = pm->path_recv_bytes;
+        h->last_recv_pkts = pm->path_pkt_recv_count;
         h->last_lost = pm->path_lost_count;
     }
 
@@ -4938,8 +4949,10 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
         int loss_bad = loss_pct >= HEALTH_LOSS_PCT;
         /* stalled: nothing arrives here while the others carry traffic and
          * we wait for ACKs on it (srtt freezes on a dead path, so the RTT
-         * rule alone would never see it) */
-        int stall_bad = drecv == 0 && other_recv >= HEALTH_LOSS_MIN_BYTES && pm->path_bytes_in_flight > 0;
+         * rule alone would never see it). Packets, not bytes: xquic counts
+         * only STREAM/DATAGRAM bytes, and a path that just uploads while the
+         * download comes over another one receives nothing but ACKs. */
+        int stall_bad = v[i].dpkts == 0 && other_recv >= HEALTH_LOSS_MIN_BYTES && pm->path_bytes_in_flight > 0;
         if (rtt_bad || loss_bad || stall_bad) {
             h->bad_streak++;
             h->good_since_us = now;
@@ -4971,7 +4984,7 @@ tick_path_health(mqvpn_client_t *c, uint64_t now)
         h->have_base = 0;
         LOG_I(c, "path health: parking %s for %llu s (srtt %" PRIu64 " ms, loss %d%%%s)", p->name,
               (unsigned long long)(hold / 1000000), v[i].pm->path_srtt / 1000, v[i].loss_pct,
-              v[i].drecv == 0 ? ", stalled" : "");
+              v[i].dpkts == 0 ? ", stalled" : "");
         break;
     }
     free(st.paths_info);
@@ -5096,7 +5109,13 @@ idle_sleep_wake(mqvpn_client_t *c, const char *why, uint64_t now)
         if (!(c->sleeping & (1u << i))) continue;
         path_entry_t *p = &c->paths[i];
         LOG_I(c, "idle sleep: waking %s (%s)", p->name, why);
-        path_fsm_end_hold(c, p, now);
+        if (c->health[i].park_hold_us) {
+            /* Still draining (3 x PTO after our close): cb_path_removed has
+             * yet to apply the hold. A minimal one = retry right away. */
+            c->health[i].park_hold_us = 1;
+        } else {
+            path_fsm_end_hold(c, p, now);
+        }
     }
     c->sleeping = 0;
     c->sleep_busy_us = now;
@@ -5110,9 +5129,10 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
     c->sleep_next_us = now + SLEEP_SAMPLE_US;
 
     /* a sleeping slot that left DEGRADED (removed, re-added, woken by the
-     * platform) is no longer ours */
+     * platform) is no longer ours; one whose close still drains is */
     for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++)
-        if ((c->sleeping & (1u << i)) && c->paths[i].state != PATH_LC_DEGRADED)
+        if ((c->sleeping & (1u << i)) && c->paths[i].state != PATH_LC_DEGRADED &&
+            !c->health[i].park_hold_us)
             c->sleeping &= ~(1u << i);
 
     xqc_conn_stats_t st = xqc_conn_get_stats(c->engine, &c->conn->cid);
@@ -5129,20 +5149,19 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
             continue;
         }
         uint64_t b = pm->path_send_bytes + pm->path_recv_bytes;
-        uint64_t drecv = 0;
+        int heard = 1; /* fresh: not judged */
         if (c->sleep_path_id[i] == p->xqc_path_id && b >= c->sleep_bytes[i]) {
             total += b - c->sleep_bytes[i];
-            drecv = b - c->sleep_bytes[i]; /* send is 0 in xquic metrics, see path health */
-        } else {
-            drecv = 1; /* fresh: not judged */
+            heard = pm->path_pkt_recv_count != c->sleep_pkts[i];
         }
         c->sleep_path_id[i] = p->xqc_path_id;
         c->sleep_bytes[i] = b;
+        c->sleep_pkts[i] = pm->path_pkt_recv_count;
         if (p->flags & MQVPN_PATH_FLAG_SLEEPY) {
             sleepy_live++;
             continue;
         }
-        if (drecv == 0 && pm->path_bytes_in_flight > 0) {
+        if (!heard && pm->path_bytes_in_flight > 0) {
             if (c->sleep_stall[i] < 255) c->sleep_stall[i]++;
         } else {
             c->sleep_stall[i] = 0;
@@ -5724,8 +5743,9 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
      * it: the tunnel is live and a longer sleep starves BBR pacing. ms <= 0
      * becomes a 1 ms wake at the end. */
 
-    /* WireGuard gateway timers (handshake, rekey) run about once a second */
-    if (c->wg && (ms <= 0 || ms > 1000)) ms = 1000;
+    /* WireGuard gateway timers (handshake, rekey) run about once a second.
+     * ms == 0 with next_wake_us set is a sub-millisecond wake: keep it. */
+    if (c->wg && (c->next_wake_us == 0 || ms > 1000)) ms = 1000;
 
     /* During reconnect, wake up for the reconnect timer */
     if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0) {
