@@ -3,7 +3,7 @@
 # Je Variante „ms:Mindestpakete“ (MQVPN_DGRAM_MS / MQVPN_DGRAM_MIN, Client + Server)
 # ein Download durch den DATAGRAM-Weg und daneben ein Ping mit 50 Hz.
 #   LOAD=tcp  TCP ohne Hybrid (staukontrolliert, wie QUIC/YouTube im Tunnel)
-#   LOAD=udp  UDP-Flut über der Leitungskapazität (UDP=…)
+#   LOAD=udp  UDP-Flut über der Leitungskapazität (UDP=…), immer runter
 # Varianten laufen abwechselnd, RUNS Durchgänge; Zeile = Median der Läufe.
 #
 #   RATE_A=100mbit DELAY_A=5 PATHS=a VARIANTS="20:64 5:16" lab/dgram_backlog_test.sh
@@ -33,8 +33,14 @@ for _ in $(seq "$RUNS"); do for v in $VARIANTS; do
     ip netns exec lc env $e "$M" --config "$W/c.conf" >"$W/c.log" 2>&1 &
     for _ in $(seq 40); do ip -n lc route replace 45.10.0.0/24 dev mqvpn0 2>/dev/null && break; sleep 0.25; done
     sleep 1.5
-    [ "$LOAD" = udp ] && o="-u -b $UDP" || o="-P $P"
-    ip netns exec lc iperf3 -c 45.10.0.10 $DIR $o -t $((T + 2)) -O 2 -J >"$W/ip.json" 2>/dev/null &
+    if [ "$LOAD" = udp ]; then
+        # nicht -R: kommt die iperf3-Begrüßung nach den ersten Daten an, bricht es ab
+        ip netns exec lc iperf3 -s -1 >/dev/null 2>&1 &
+        sleep 0.3
+        ip netns exec li iperf3 -c 10.0.0.2 -u -b "$UDP" -t $((T + 2)) -O 2 -J >"$W/ip.json" 2>/dev/null &
+    else
+        ip netns exec lc iperf3 -c 45.10.0.10 $DIR -P "$P" -t $((T + 2)) -O 2 -J >"$W/ip.json" 2>/dev/null &
+    fi
     ipf=$!
     sleep 2.2
     ip netns exec lc ping -c $((T * 50 - 25)) -i 0.02 45.10.0.10 >"$W/ping" 2>&1
@@ -65,8 +71,8 @@ import collections, statistics as s, sys
 d = collections.OrderedDict()
 for z in open(sys.argv[1]):
     v, *n = z.split(); d.setdefault(v, []).append([float(x) for x in n])
-print("ms:min    Mbit/s (min-max)      p50    p95  Verlust%  Retr/UDP-Verl%")
+print("ms:min    Mbit/s (min-max)      p50 (min-max)    p95  Verlust%  Retr/UDP-Verl%")
 for v, a in d.items():
     c = list(zip(*a)); md = [s.median(x) for x in c]
-    print(f"{v:8} {md[0]:6.1f} ({min(c[0]):.1f}-{max(c[0]):.1f})  {md[1]:7.1f} {md[2]:6.1f} {md[3]:6.1f} {md[4]:9.1f}")
+    print(f"{v:8} {md[0]:6.1f} ({min(c[0]):.1f}-{max(c[0]):.1f})  {md[1]:6.1f} ({min(c[1]):.0f}-{max(c[1]):.0f}) {md[2]:6.1f} {md[3]:6.1f} {md[4]:9.1f}")
 PY
