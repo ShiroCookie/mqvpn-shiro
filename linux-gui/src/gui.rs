@@ -253,6 +253,7 @@ impl MainView {
         let was_running = self.app.read(cx).running();
         self.app.update(cx, |a, _| a.shutdown());
         let mut c = std::process::Command::new("/usr/local/bin/mqvpn-gui");
+        c.arg("--replace"); // wait until this one is gone (see single.rs)
         if was_running {
             c.arg("--connect");
         }

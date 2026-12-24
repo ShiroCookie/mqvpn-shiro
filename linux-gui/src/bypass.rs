@@ -49,6 +49,8 @@ pub struct Gw {
 #[derive(Deserialize)]
 struct IpRoute {
     #[serde(default)]
+    dst: String,
+    #[serde(default)]
     gateway: Option<String>,
     #[serde(default)]
     dev: Option<String>,
@@ -69,6 +71,31 @@ pub fn parse_defaults(json: &str, tun: &str) -> Option<Gw> {
 fn default_gw(v6: bool, tun: &str) -> Option<Gw> {
     let out = Command::new("ip").args([if v6 { "-6" } else { "-4" }, "-j", "route", "show", "default"]).output().ok()?;
     parse_defaults(&String::from_utf8_lossy(&out.stdout), tun)
+}
+
+/// The kernel's routes other than default: network, gateway + device.
+pub fn parse_routes(json: &str) -> Vec<(Net, Gw)> {
+    let routes: Vec<IpRoute> = serde_json::from_str(json).unwrap_or_default();
+    routes
+        .into_iter()
+        .filter_map(|r| Some((Net::parse(&r.dst).ok()?, Gw { via: r.gateway.and_then(|g| g.parse().ok()), dev: r.dev? })))
+        .collect()
+}
+
+fn kernel_routes() -> Vec<(Net, Gw)> {
+    ["-4", "-6"]
+        .iter()
+        .filter_map(|f| Command::new("ip").args([f, "-j", "route", "show"]).output().ok())
+        .flat_map(|o| parse_routes(&String::from_utf8_lossy(&o.stdout)))
+        .collect()
+}
+
+/// Is `n` on a directly connected network (no gateway)? Then it never went
+/// through the tunnel, and a route of ours would replace the kernel's own.
+fn connected(n: &Net, kernel: &[(Net, Gw)], installed: &HashMap<Net, Gw>, tun: &str) -> bool {
+    kernel.iter().any(|(k, g)| {
+        g.via.is_none() && g.dev != tun && installed.get(k) != Some(g) && k.prefix <= n.prefix && k.contains(&n.addr)
+    })
 }
 
 fn route_cmd(op: &str, n: &Net, gw: &Gw) -> Result<(), String> {
@@ -104,6 +131,9 @@ impl Bypass {
     /// owns its own pin route). Returns log lines for what changed.
     pub fn sync(&mut self, entries: &[Entry], tun: &str, skip: &[IpAddr]) -> Vec<String> {
         let mut log = Vec::new();
+        if entries.is_empty() && self.installed.is_empty() {
+            return log;
+        }
         let hosts: Vec<&String> = entries
             .iter()
             .filter_map(|e| if let Entry::Host(h) = e { Some(h) } else { None })
@@ -139,6 +169,18 @@ impl Bypass {
         }
         want.retain(|n| !skip.iter().any(|ip| n.contains(ip)));
         want.dedup();
+
+        // A line that dropped for a moment took its routes along: forget those,
+        // so they are set again below.
+        let kernel = kernel_routes();
+        self.installed.retain(|n, g| {
+            let there = kernel.iter().any(|(k, kg)| k == n && kg == g);
+            if !there && want.contains(n) {
+                log.push(format!("Ausnahme {n}: Route war weg, wird neu gesetzt"));
+            }
+            there
+        });
+        want.retain(|n| !connected(n, &kernel, &self.installed, tun));
 
         let gw4 = default_gw(false, tun);
         let gw6 = default_gw(true, tun);
@@ -197,6 +239,31 @@ mod tests {
         assert!(parse_list("nicht gültig!").is_err());
         assert!(parse_list("localhost").is_err()); // no dot: likely a typo
         assert!(parse_list("1.2.3.4/40").is_err());
+    }
+
+    #[test]
+    fn own_lan_is_left_alone_and_routes_are_recognised() {
+        let j = r#"[
+          {"dst":"default","gateway":"192.168.1.1","dev":"wlan0","metric":600},
+          {"dst":"192.168.1.0/24","dev":"wlan0","protocol":"kernel","scope":"link"},
+          {"dst":"10.0.0.0/24","dev":"mqvpn0","protocol":"kernel","scope":"link"},
+          {"dst":"203.0.113.50","gateway":"192.168.1.1","dev":"wlan0"}
+        ]"#;
+        let k = parse_routes(j);
+        assert_eq!(k.len(), 3);
+        let gw = Gw { via: Some("192.168.1.1".parse().unwrap()), dev: "wlan0".into() };
+        assert!(k.contains(&(Net::parse("203.0.113.50").unwrap(), gw)));
+        let none = HashMap::new();
+        let n = |s: &str| Net::parse(s).unwrap();
+        assert!(connected(&n("192.168.1.0/24"), &k, &none, "mqvpn0"));
+        assert!(connected(&n("192.168.1.7"), &k, &none, "mqvpn0"));
+        assert!(!connected(&n("192.168.0.0/16"), &k, &none, "mqvpn0"));
+        assert!(!connected(&n("10.0.0.5"), &k, &none, "mqvpn0"));
+        assert!(!connected(&n("203.0.113.50"), &k, &none, "mqvpn0"));
+        // set over another line while away, now at home: the kernel's own route counts again
+        let usb = Gw { via: Some("192.168.42.129".parse().unwrap()), dev: "usb0".into() };
+        let away = HashMap::from([(n("192.168.1.0/24"), usb)]);
+        assert!(connected(&n("192.168.1.0/24"), &k, &away, "mqvpn0"));
     }
 
     #[test]

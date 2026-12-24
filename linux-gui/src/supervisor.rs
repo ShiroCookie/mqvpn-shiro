@@ -9,6 +9,7 @@
 
 use crate::bypass::{self, Bypass};
 use crate::config::{write_private, Settings};
+use crate::guard::Guard;
 use crate::ifaces::{self, Iface};
 use crate::routes;
 use serde::{Deserialize, Serialize};
@@ -16,7 +17,8 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::ToSocketAddrs;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -113,19 +115,28 @@ fn resolve_binary(path: &str) -> Result<String, String> {
     }
 }
 
-fn check_binary(path: &str) -> Result<(), String> {
-    let p = Path::new(path);
-    if !p.is_absolute() {
+/// Returns the path to run: symlinks resolved, so nobody can point them elsewhere
+/// between this check and the start, and every directory on it is root's too.
+fn check_binary(path: &str) -> Result<PathBuf, String> {
+    if !Path::new(path).is_absolute() {
         return Err(format!("{path}: absoluter Pfad nötig"));
     }
-    let m = std::fs::metadata(p).map_err(|e| format!("{path}: {e}"))?;
-    if m.uid() != 0 || m.mode() & 0o022 != 0 {
-        return Err(format!("{path}: muss root gehören und darf nur für root schreibbar sein"));
+    let real = std::fs::canonicalize(path).map_err(|e| format!("{path}: {e}"))?;
+    for p in real.ancestors() {
+        let m = std::fs::symlink_metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        if !only_root_writes(m.uid(), m.gid(), m.mode()) {
+            return Err(format!("{}: muss root gehören und darf nur für root schreibbar sein", p.display()));
+        }
     }
-    if m.mode() & 0o111 == 0 {
+    let m = std::fs::metadata(&real).map_err(|e| format!("{path}: {e}"))?;
+    if !m.is_file() || m.mode() & 0o111 == 0 {
         return Err(format!("{path}: nicht ausführbar"));
     }
-    Ok(())
+    Ok(real)
+}
+
+fn only_root_writes(uid: u32, gid: u32, mode: u32) -> bool {
+    uid == 0 && mode & 0o002 == 0 && (mode & 0o020 == 0 || gid == 0)
 }
 
 pub fn state_from_log(line: &str) -> Option<State> {
@@ -169,6 +180,8 @@ struct Sup {
     routes_checked: Instant,
     bypass: Bypass,
     bypass_checked: Option<Instant>,
+    /// Kill switch from Apply to Stop, also while mqvpn is not running.
+    guard: Guard,
     /// Resolved mqvpn server addresses: never turned into exceptions.
     server_ips: Vec<std::net::IpAddr>,
 }
@@ -215,6 +228,28 @@ impl Sup {
         self.send(&ev);
     }
 
+    fn sync_guard(&mut self) {
+        let Some(s) = self.settings.as_ref() else { return };
+        let port = s.server.trim().rsplit_once(':').and_then(|(_, p)| p.parse().ok());
+        let r = match port {
+            Some(port) if s.kill_switch => {
+                let tun = s.tun_name.clone();
+                self.guard.block(&tun, port)
+            }
+            _ => {
+                if self.guard.active() {
+                    self.guard.open();
+                }
+                Ok(false)
+            }
+        };
+        match r {
+            Ok(true) => self.log("[mqvpn-gui] Kill-Switch aktiv, auch während mqvpn neu startet"),
+            Ok(false) => {}
+            Err(e) => self.log(format!("[mqvpn-gui] Kill-Switch: Sperre zwischen Neustarts nicht möglich ({e})")),
+        }
+    }
+
     fn stop_proc(&mut self) {
         if let Some(mut p) = self.proc.take() {
             let pid = p.child.id() as i32;
@@ -235,6 +270,7 @@ impl Sup {
     }
 
     fn start_proc(&mut self, s: &Settings, list: &[Iface]) {
+        self.sync_guard();
         let names = desired(s, list);
         if names.is_empty() {
             if self.state != State::Waiting {
@@ -250,11 +286,14 @@ impl Sup {
                 return;
             }
         };
-        if let Err(e) = check_binary(&bin) {
-            self.status(State::Error, e);
-            self.settings = None;
-            return;
-        }
+        let bin = match check_binary(&bin) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status(State::Error, e);
+                self.settings = None;
+                return;
+            }
+        };
         if let Err(e) = write_private(Path::new(RUN_CONFIG), &s.to_ini(&names)) {
             self.status(State::Error, format!("{RUN_CONFIG}: {e}"));
             self.settings = None;
@@ -283,7 +322,7 @@ impl Sup {
         let mut child = match spawned {
             Ok(c) => c,
             Err(e) => {
-                self.status(State::Error, format!("{bin}: {e}"));
+                self.status(State::Error, format!("{}: {e}", bin.display()));
                 self.settings = None;
                 return;
             }
@@ -399,6 +438,7 @@ impl Sup {
                     .map(|a| a.map(|a| a.ip()).collect())
                     .unwrap_or_default();
                 self.settings = Some(settings);
+                self.sync_guard(); // before the old mqvpn (and its own block) goes
                 self.sync_bypass(true);
                 self.backoff = Duration::from_secs(2);
                 self.retry_at = None;
@@ -406,11 +446,18 @@ impl Sup {
                     self.status(State::Reconnecting, "Einstellungen geändert");
                     self.stop_proc();
                 }
+                let before = self.gen;
                 self.tick();
+                if self.gen == before {
+                    // nothing restarted: the GUI still wants to know where we are
+                    let msg = self.msg.clone();
+                    self.status(self.state, msg);
+                }
             }
             Msg::Cmd(Cmd::Stop) => {
                 self.settings = None;
                 self.stop_proc();
+                self.guard.open();
                 self.clear_bypass();
                 self.status(State::Stopped, "Getrennt");
             }
@@ -463,6 +510,12 @@ impl Sup {
     }
 }
 
+static ENDING: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    ENDING.store(true, Ordering::Relaxed);
+}
+
 pub fn run() -> i32 {
     if unsafe { libc::geteuid() } != 0 {
         eprintln!("mqvpn-gui supervise muss als root laufen (die GUI startet es über pkexec)");
@@ -501,11 +554,17 @@ pub fn run() -> i32 {
         routes_checked: Instant::now(),
         bypass: Bypass::default(),
         bypass_checked: None,
+        guard: Guard::default(),
         server_ips: Vec::new(),
     };
+    sup.guard.open(); // left by one that was killed
     sup.status(State::Stopped, "Bereit");
     let mut next_tick = Instant::now() + Duration::from_secs(1);
-    loop {
+    // told to end (shutdown, kill): clean up like on a closed stdin
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        unsafe { libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+    while !ENDING.load(Ordering::Relaxed) {
         let wait = next_tick.saturating_duration_since(Instant::now());
         match rx.recv_timeout(wait) {
             Ok(m) => {
@@ -522,6 +581,7 @@ pub fn run() -> i32 {
         }
     }
     sup.stop_proc();
+    sup.guard.open();
     sup.clear_bypass();
     let _ = std::fs::remove_file(RUN_CONFIG);
     0
@@ -582,6 +642,29 @@ mod tests {
         let running = vec![("wlan0".to_string(), 3), ("usb0".to_string(), 9)];
         let l = [iface("wlan0", 3, true), iface("usb0", 9, true)];
         assert_eq!(restart_reason(&s, &l, &running).as_deref(), Some("usb0 abgewählt"));
+    }
+
+    #[test]
+    fn binary_must_be_roots_all_the_way() {
+        assert!(only_root_writes(0, 0, 0o100755));
+        assert!(only_root_writes(0, 0, 0o040775)); // group root
+        assert!(!only_root_writes(0, 50, 0o040775)); // group staff
+        assert!(!only_root_writes(1000, 1000, 0o040755));
+        assert!(!only_root_writes(0, 0, 0o041777)); // /tmp
+        assert!(check_binary("usr/bin/env").is_err());
+        // a link in a place others can write: the target counts, and it is what runs
+        let dir = std::env::temp_dir().join(format!("mqvpn-gui-bin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("mqvpn");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/usr/bin/env", &link).unwrap();
+        let real = check_binary(link.to_str().unwrap()).unwrap();
+        assert_eq!(real, std::fs::canonicalize("/usr/bin/env").unwrap());
+        // a real file there is refused because of the directory
+        std::fs::remove_file(&link).unwrap();
+        std::fs::copy("/usr/bin/env", &link).unwrap();
+        assert!(check_binary(link.to_str().unwrap()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

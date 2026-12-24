@@ -3,10 +3,12 @@ mod client;
 mod config;
 mod embedded;
 mod update;
+mod guard;
 mod gui;
 mod history;
 mod ifaces;
 mod routes;
+mod single;
 mod state;
 mod supervisor;
 mod tray;
@@ -107,6 +109,15 @@ fn main() {
     // after an update: reconnect when the old instance was connected
     let auto_connect = args.iter().any(|a| a == "--connect");
 
+    let wish = if auto_connect { "connect" } else if start_hidden { "none" } else { "show" };
+    let listener = match single::start(wish, args.iter().any(|a| a == "--replace")) {
+        single::Start::First(l) => l,
+        single::Start::Handed => {
+            println!("mqvpn-gui läuft schon");
+            return;
+        }
+    };
+
     gpui_kit::application()
         .with_assets(AppAssets)
         .with_quit_mode(QuitMode::Explicit)
@@ -114,6 +125,9 @@ fn main() {
         gpui_kit::init(cx);
 
         let (tx, rx) = mpsc::channel::<TrayCmd>();
+        if let Some(l) = listener {
+            single::listen(l, tx.clone());
+        }
         let tray = tray::spawn(tx);
         let has_tray = tray.is_some();
         let app = cx.new(|cx| AppState::new(tray, cx));

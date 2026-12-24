@@ -58,9 +58,10 @@ Drei Reiter:
 - **Nie durch den Tunnel** (Ausnahmen): IPs, Netze oder Hostnamen, z. B. der Endpoint
   eines anderen WireGuard-Tunnels. Der Hilfsprozess legt dafür `/32`-Routen über die
   aktuelle echte Default-Route (niedrigste Metrik, nicht `mqvpn0`) – die schlagen
-  mqvpns `0.0.0.0/1` + `128.0.0.0/1`. Alle 5 s wird nachgezogen (Netzwechsel),
+  mqvpns `0.0.0.0/1` + `128.0.0.0/1`. Alle 5 s wird nachgezogen (Netzwechsel, oder die Route fiel mit der Leitung weg),
   Hostnamen werden jede Minute neu aufgelöst, beim Trennen wird alles entfernt.
-  Die mqvpn-Server-Adresse wird nie angefasst (die routet mqvpn selbst direkt).
+  Netze, an denen der Rechner direkt hängt (eigenes LAN), bleiben unangetastet: die gehen ohnehin nie
+  durch den Tunnel. Die mqvpn-Server-Adresse wird nie angefasst (die routet mqvpn selbst direkt).
 - **Reiter „Statistik“**: aktuelle (bzw. letzte) Sitzung mit Dauer, Menge ↓/↑,
   Spitzenrate ↓/↑ (gleitend über 3 s, damit Pufferschübe nicht zählen) und pro
   Leitung Menge, Anteil (Balken) und eigene Spitze; darunter die letzten 7 Sitzungen
@@ -97,8 +98,8 @@ Die GUI läuft als normaler Nutzer. Beim ersten *Verbinden* startet sie über
 Dieser Hilfsprozess schreibt `/run/mqvpn-gui/client.conf`, startet mqvpn und
 überwacht die Interfaces. GUI zu → Hilfsprozess stoppt mqvpn (Routen/DNS werden
 zurückgesetzt) und beendet sich; stirbt der Hilfsprozess, bekommt mqvpn per
-`PR_SET_PDEATHSIG` ein SIGTERM. Das mqvpn-Programm muss root gehören und darf
-nur für root schreibbar sein, sonst startet der Hilfsprozess es nicht.
+`PR_SET_PDEATHSIG` ein SIGTERM. Das mqvpn-Programm und alle Verzeichnisse
+darüber müssen root gehören und dürfen nur für root schreibbar sein, sonst startet der Hilfsprozess es nicht.
 
 ## Bauen und installieren
 

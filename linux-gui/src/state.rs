@@ -181,6 +181,9 @@ impl AppState {
             }
             if let Some(st) = sup.exited() {
                 self.sup = None;
+                if self.update_state == UpdateState::Installing {
+                    self.update_state = UpdateState::Failed("abgebrochen".into());
+                }
                 self.state = State::Stopped;
                 self.active_paths.clear();
                 self.status_msg = if st.code() == Some(126) || st.code() == Some(127) {
@@ -325,7 +328,14 @@ impl AppState {
         if let Err(e) = config::save(&self.settings) {
             self.note = Some(format!("Einstellungen nicht gespeichert: {e}"));
         }
-        if apply && self.running() {
+        // same check as connect(): e.g. kill switch plus split tunnel would block everything else
+        let problems = if apply && self.running() { self.settings.problems() } else { Vec::new() };
+        if !problems.is_empty() {
+            self.note = Some(format!("Nicht übernommen: {}", problems.join(" · ")));
+        } else if apply && self.running() {
+            if self.note.as_deref().is_some_and(|n| n.starts_with("Nicht übernommen")) {
+                self.note = None;
+            }
             if let Some(sup) = self.sup.as_mut() {
                 let _ = sup.apply(&self.settings);
             }
