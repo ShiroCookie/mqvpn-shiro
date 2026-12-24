@@ -113,10 +113,11 @@ pub fn check() -> Result<Option<Available>, String> {
         return Ok(None);
     }
     let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 4 << 20)?;
-    parse_release(&body)
+    parse_release(&body, RELEASE)
 }
 
-fn parse_release(body: &[u8]) -> Result<Option<Available>, String> {
+/// The release in GitHub's answer, if it is newer than `than`.
+fn parse_release(body: &[u8], than: &str) -> Result<Option<Available>, String> {
     #[derive(Deserialize)]
     struct Asset {
         name: String,
@@ -128,7 +129,7 @@ fn parse_release(body: &[u8]) -> Result<Option<Available>, String> {
         assets: Vec<Asset>,
     }
     let r: Release = serde_json::from_slice(body).map_err(|e| format!("GitHub-Antwort: {e}"))?;
-    if !is_newer(&r.tag_name, RELEASE) {
+    if !is_newer(&r.tag_name, than) {
         return Ok(None);
     }
     let url = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
@@ -240,7 +241,12 @@ mod tests {
         let j = br#"{"tag_name":"99.0.0-exp1","assets":[
             {"name":"mqvpn-shiro-desktop-linux-x86_64.tar.gz","browser_download_url":"https://github.com/ShiroCookie/mqvpn-shiro/releases/download/99.0.0-exp1/a"},
             {"name":"mqvpn-shiro-desktop-linux-x86_64.tar.gz.sig","browser_download_url":"https://github.com/ShiroCookie/mqvpn-shiro/releases/download/99.0.0-exp1/b"}]}"#;
-        // RELEASE is empty in test builds, so nothing counts as newer.
-        assert_eq!(parse_release(j).unwrap(), None);
+        let a = parse_release(j, "1.0.0").unwrap().unwrap();
+        assert_eq!(a.tag, "99.0.0-exp1");
+        assert!(a.url.ends_with("/a") && a.sig_url.ends_with("/b"));
+        assert_eq!(parse_release(j, "99.0.0-exp1").unwrap(), None); // not newer
+        assert_eq!(parse_release(j, "").unwrap(), None); // local build
+        let unsigned = String::from_utf8_lossy(j).replace(".tar.gz.sig", ".tar.gz.txt");
+        assert_eq!(parse_release(unsigned.as_bytes(), "1.0.0").unwrap(), None);
     }
 }

@@ -50,6 +50,13 @@ jobs:
           tag=$(sed -n 's/^val shiroVersion = "\([0-9]*\.[0-9]*\.[0-9]*\)".*/\1/p' $f)
           [ -n "$tag" ] || { echo "::error::shiroVersion x.y.z not found in $f"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # fail before the long builds; only a yes/no, the keys stay in "sign"
+      - name: APK signing secrets present
+        if: inputs.build != 'linux'
+        env:
+          HAVE_KEYS: ${{ secrets.DEBUG_KEYSTORE_B64 != '' && secrets.KEYSTORE_PASSWORD != '' }}
+        run: |
+          [ "$HAVE_KEYS" = true ] || { echo "::error::Secrets DEBUG_KEYSTORE_B64 and KEYSTORE_PASSWORD are needed to sign the APK"; exit 1; }
 
   # Public half of the auto-update key, which the GUI has built in.
   update-key:
@@ -108,7 +115,6 @@ jobs:
     runs-on: ubuntu-24.04 # glibc 2.39, like the server binary
     timeout-minutes: 60
     env:
-      TAG: ${{ needs.version.outputs.tag }}
       MQVPN_RELEASE_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -131,15 +137,14 @@ jobs:
       - name: Build mqvpn-gui with the client built in
         working-directory: linux-gui
         env:
-          UPDATE_PUB: ${{ needs.update-key.outputs.pub }}
-        run: |
-          chmod +x ../client/mqvpn-linux-x86_64
           # the GUI accepts only updates signed with this key; empty = no auto-update
-          [ -z "$UPDATE_PUB" ] || export MQVPN_UPDATE_PUBKEY="$UPDATE_PUB"
-          export MQVPN_EMBED_BIN="$PWD/../client/mqvpn-linux-x86_64"
-          MQVPN_RELEASE_TAG= cargo test --release --locked # the tests expect a build without a tag
+          MQVPN_UPDATE_PUBKEY: ${{ needs.update-key.outputs.pub }}
+          MQVPN_EMBED_BIN: ${{ github.workspace }}/client/mqvpn-linux-x86_64
+        run: |
+          chmod +x "$MQVPN_EMBED_BIN"
+          cargo test --release --locked
           cargo build --release --locked
-          test "$(target/release/mqvpn-gui --release-tag)" = "$TAG"
+          test "$(target/release/mqvpn-gui --release-tag)" = "$MQVPN_RELEASE_TAG"
 
       - name: Package GUI + client
         run: |
@@ -240,10 +245,6 @@ jobs:
           KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
-          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "::error::Secrets DEBUG_KEYSTORE_B64 and KEYSTORE_PASSWORD are needed to sign the APK"
-            exit 1
-          fi
           ks="$RUNNER_TEMP/release.keystore"
           trap 'rm -f "$ks"' EXIT
           (umask 077; printf '%s' "$KS_B64" | base64 -d > "$ks")
