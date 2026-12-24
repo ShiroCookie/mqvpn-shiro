@@ -53,8 +53,17 @@ internal object PortalNet {
     fun loggedIn(ctx: Context, net: Network?) {
         if (net == null) return
         recheck(ctx, net)
+        tell(ctx, net, WifiLoginNotice.ACTION_LOGGED_IN)
+    }
+
+    /** The auto-login stopped, the login is up to the user (WifiLoginWatcher.gaveUp). */
+    fun gaveUp(ctx: Context, net: Network?) {
+        if (net != null) tell(ctx, net, WifiLoginNotice.ACTION_GAVE_UP)
+    }
+
+    private fun tell(ctx: Context, net: Network, action: String) {
         ctx.sendBroadcast(
-            Intent(WifiLoginNotice.ACTION_LOGGED_IN).setClass(ctx, WifiLoginReceiver::class.java)
+            Intent(action).setClass(ctx, WifiLoginReceiver::class.java)
                 .putExtra(PortalService.EXTRA_NETWORK, net),
         )
     }

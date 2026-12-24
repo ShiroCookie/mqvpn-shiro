@@ -5,6 +5,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.Network
@@ -36,12 +37,18 @@ import kotlinx.coroutines.flow.asStateFlow
  * login the Wi-Fi becomes validated and the tunnel picks it up as a new path.
  */
 internal object WifiLogin {
+    internal fun isSystem(flags: Int) =
+        flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+
     private const val TAG = "WifiLogin"
 
     /** Known sign-in apps (AOSP, Google mainline); others are found via the intent below. */
     private val KNOWN = listOf("com.android.captiveportallogin", "com.google.android.captiveportallogin")
 
-    /** Packages that handle android.net.conn.CAPTIVE_PORTAL, i.e. the system's sign-in app. */
+    /**
+     * System packages that handle android.net.conn.CAPTIVE_PORTAL, i.e. the sign-in app.
+     * Only those: any other app could declare the same intent and so slip past the VPN.
+     */
     fun signInPackages(ctx: Context): Set<String> {
         val pm = ctx.packageManager
         val found = mutableSetOf<String>()
@@ -64,7 +71,13 @@ internal object WifiLogin {
             } catch (_: PackageManager.NameNotFoundException) {
             }
         }
-        return found
+        return found.filterTo(mutableSetOf()) { p ->
+            try {
+                isSystem(pm.getApplicationInfo(p, 0).flags)
+            } catch (_: PackageManager.NameNotFoundException) {
+                false
+            }
+        }
     }
 }
 
@@ -92,7 +105,9 @@ object WifiLoginPrefs {
     /** login.hotel-wifi.example → hotel-wifi.example, so the whole portal counts. */
     fun approvable(host: String): String {
         val parts = host.lowercase().trimEnd('.').split('.')
-        return if (parts.size > 2 && parts.first() in setOf("www", "login", "portal", "hotspot", "wifi", "auth", "captive")) {
+        // portal.co.uk is a site of its own: approving "co.uk" would approve a whole country
+        val registry = parts.size == 3 && parts[1].length <= 3 && parts[2].length == 2
+        return if (parts.size > 2 && !registry && parts.first() in setOf("www", "login", "portal", "hotspot", "wifi", "auth", "captive")) {
             parts.drop(1).joinToString(".")
         } else {
             parts.joinToString(".")
@@ -111,6 +126,7 @@ internal object WifiLoginNotice {
     private const val ID = 4711
     const val ACTION_APPROVE = "com.mqvpn.app.action.WIFI_LOGIN_APPROVE"
     const val ACTION_LOGGED_IN = "com.mqvpn.app.action.WIFI_LOGGED_IN"
+    const val ACTION_GAVE_UP = "com.mqvpn.app.action.WIFI_LOGIN_GAVE_UP"
     const val EXTRA_HOST = "host"
 
     private fun nm(ctx: Context) = ctx.getSystemService<NotificationManager>()
@@ -235,6 +251,10 @@ class WifiLoginReceiver : android.content.BroadcastReceiver() {
             WifiLoginWatcher.running?.loggedIn(net)
             return
         }
+        if (intent.action == WifiLoginNotice.ACTION_GAVE_UP) {
+            WifiLoginWatcher.running?.gaveUp(net)
+            return
+        }
         if (intent.action != WifiLoginNotice.ACTION_APPROVE) return
         val host = intent.getStringExtra(WifiLoginNotice.EXTRA_HOST) ?: return
         WifiLoginPrefs.addHost(ctx, host)
@@ -345,6 +365,14 @@ internal class WifiLoginWatcher(
         onLoggedIn(network)
         if (isValidated(network)) return
         if (sure) use(network) else probes?.execute { settle(network, 0) }
+    }
+
+    /**
+     * The ":portal" process left the login to the user (a notice asks for it): when it
+     * works, however it was done, the notice has to be replaced by "done".
+     */
+    fun gaveUp(network: Network) {
+        synchronized(waiting) { auto.remove(network) }
     }
 
     private fun isValidated(network: Network) =

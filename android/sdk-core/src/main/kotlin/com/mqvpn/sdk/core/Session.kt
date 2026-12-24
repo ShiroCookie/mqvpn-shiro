@@ -33,13 +33,22 @@ internal class Session(
     private val executor: MqvpnExecutor,
     private val scope: CoroutineScope,
     private val config: MqvpnConfig,
+    /** The session this one replaces was connected to the same server. */
+    resumed: Boolean = false,
 ) : TunnelCallbacks {
 
     private val machine = SessionStateMachine(
         emit = service::emitState,
         stop = { service.stopSession(this) },
         onReconnectScheduled = service::notifyReconnectScheduled,
+        resumed = resumed,
+        pathCount = { pathManager?.pathCount ?: 1 },
     )
+
+    /** Whether a session with [next] may go on where this one was: connected, same server and key. */
+    fun resumesAs(next: MqvpnConfig): Boolean = machine.wasConnected &&
+        next.serverAddress == config.serverAddress && next.serverPort == config.serverPort &&
+        next.authKey == config.authKey
 
     // Null until open() built them; open() may fail part way.
     private var tunnel: MqvpnTunnel? = null

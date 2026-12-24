@@ -154,7 +154,8 @@ abstract class MqvpnVpnService : VpnService() {
                     if (config.engineHighPriority) android.os.Process.THREAD_PRIORITY_AUDIO
                     else android.os.Process.THREAD_PRIORITY_DEFAULT)
             }
-            val s = Session(this, executor, scope, config)
+            val s = Session(this, executor, scope, config, resumed = resumeNext)
+            resumeNext = false
             session = s
             if (!s.open(waiter.reactorHandle)) session = null
             else pushScreenState()
@@ -170,11 +171,15 @@ abstract class MqvpnVpnService : VpnService() {
     var isRestarting = false
         private set
 
+    /** Engine thread: the next session continues a connected one, so it keeps reconnecting. */
+    private var resumeNext = false
+
     /** Ends the running session (if any) and starts one with [config] on the engine thread. */
     protected fun restartTunnel(config: MqvpnConfig) {
         executor.enqueue {
             if (session != null) {
                 isRestarting = true
+                resumeNext = session?.resumesAs(config) == true
                 cleanup()
             }
         }

@@ -71,6 +71,9 @@ internal class PathManager(
     private val pathHandles = mutableMapOf<Network, Long>()  // network → pathHandle
     private val pathFds = mutableMapOf<Long, Int>()           // pathHandle → fd
 
+    /** Engine thread. */
+    val pathCount: Int get() = pathHandles.size
+
     /**
      * Handle a network event. Must be called from IO dispatcher.
      *
@@ -111,6 +114,11 @@ internal class PathManager(
             // already fired, so a path added now would never be removed.
             if (!networkMonitor.activeNetworks.containsKey(network)) {
                 Log.i(TAG, "Network $name lost during bind, discarding fd")
+                return@handOver ABORT_LOST_DURING_BIND
+            }
+            // Announced twice in a row (admitted and renewed at once): one path is enough.
+            if (pathHandles.containsKey(network)) {
+                Log.i(TAG, "Network $name already has a path, discarding fd")
                 return@handOver ABORT_LOST_DURING_BIND
             }
             val h = tunnel.addPath(fd, name, isBackup(event.path), isSleepy(event.path))
@@ -228,7 +236,7 @@ internal class PathManager(
             if (err != 0) Log.w(TAG, "close fd=$fd failed: ${OsConstants.errnoName(err) ?: err}")
         }
 
-        /** [handleAvailable]: network lost during the bind. Below every [MqvpnTunnel.addPath] error. */
+        /** [handleAvailable]: network lost during the bind, or it has a path already. Below every [MqvpnTunnel.addPath] error. */
         private const val ABORT_LOST_DURING_BIND = -1000L
     }
 }

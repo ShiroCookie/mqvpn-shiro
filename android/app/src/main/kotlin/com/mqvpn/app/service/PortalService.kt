@@ -302,6 +302,7 @@ class PortalService : Service() {
         finished = true
         main.removeCallbacksAndMessages(null)
         val host = portalHost ?: "Wi-Fi"
+        if (ok != true) PortalNet.gaveUp(this, network)
         PortalLog.add(this, "auto-login " + when (ok) { true -> "done"; false -> "failed: $why"; null -> "stopped" })
         when (ok) {
             true -> {

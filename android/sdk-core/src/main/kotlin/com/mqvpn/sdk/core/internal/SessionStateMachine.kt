@@ -22,11 +22,19 @@ internal class SessionStateMachine(
     /** End the session (enqueues the teardown). */
     private val stop: () -> Unit,
     private val onReconnectScheduled: (Int) -> Unit,
+    /** Continues a session that was connected to the same server (a settings restart). */
+    resumed: Boolean = false,
+    /** Paths there are now: before the first connect, each may have one try. */
+    private val pathCount: () -> Int = { 1 },
 ) {
     private var last: MqvpnState? = null
-    private var established = false
+    private var established = resumed
+    private var failedTries = 0
     private var pendingCloseError: MqvpnError? = null
     private var tearingDown = false
+
+    /** Was connected once (or continues a session that was): it reconnects without end. */
+    val wasConnected: Boolean get() = established
 
     fun started() = set(MqvpnState.Connecting)
 
@@ -67,6 +75,13 @@ internal class SessionStateMachine(
         // a terminal Error emitted in the same native call, or a teardown in
         // progress, makes the schedule moot — it must not overwrite the Error
         if (tearingDown || last is MqvpnState.Error) return
+        if (!established && ++failedTries < pathCount()) {
+            // e.g. a Wi-Fi whose login is due went first: the client moves on to
+            // the next path, mobile data may well reach the server
+            pendingCloseError = null
+            set(MqvpnState.Connecting)
+            return
+        }
         if (!established) {
             // never connected (bad address or server down): fail fast instead
             // of an endless Reconnecting; the teardown cancels the armed timer

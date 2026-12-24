@@ -38,6 +38,54 @@ class SessionStateMachineTest {
         assertEquals(emptyList<Int>(), reconnects)
     }
 
+    private fun machine(resumed: Boolean = false, paths: () -> Int = { 1 }) = SessionStateMachine(
+        emit = { emitted += it },
+        stop = { stops++ },
+        onReconnectScheduled = { reconnects += it },
+        resumed = resumed,
+        pathCount = paths,
+    )
+
+    @Test
+    fun settingsRestartOfAConnectedSession_keepsReconnecting() {
+        val m = machine(resumed = true)
+        m.started()
+        repeat(3) {
+            m.tunnelClosed(-10)
+            m.reconnectScheduled(5)
+        }
+
+        assertEquals(MqvpnState.Reconnecting(ReconnectInfo(5)), last)
+        assertEquals(0, stops)
+        assertEquals(true, m.wasConnected)
+    }
+
+    @Test
+    fun settingsRestart_wrongKeyIsStillTerminal() {
+        val m = machine(resumed = true)
+        m.started()
+        m.tunnelClosed(-5)
+
+        assertEquals(MqvpnState.Error(MqvpnError.AuthFailed("Access key rejected by the server")), last)
+        assertEquals(1, stops)
+    }
+
+    @Test
+    fun firstConnect_eachPathGetsOneTry() {
+        val m = machine { 2 }
+        m.started()
+        m.tunnelClosed(-10)
+        m.reconnectScheduled(5) // the dead Wi-Fi: mobile data is next
+        assertEquals(MqvpnState.Connecting, last)
+        assertEquals(0, stops)
+
+        m.tunnelClosed(-10)
+        m.reconnectScheduled(10)
+        assertEquals(MqvpnState.Error(closed), last)
+        assertEquals(1, stops)
+        assertEquals(false, m.wasConnected)
+    }
+
     @Test
     fun establishedClose_reconnectKeepsSessionAlive() {
         m.started()

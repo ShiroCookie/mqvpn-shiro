@@ -143,12 +143,14 @@ class MyVpnService : MqvpnVpnService() {
         // Before the tunnel is up: with only a login Wi-Fi around it could never come up.
         if (config.wifiLoginBypass) wifiLogin.start() else wifiLogin.stop()
 
+        lastConfig = config
         if (restart) restartTunnel(config) else startTunnel(config)
         return START_STICKY
     }
 
+    // Not lastConfig = config here: this runs again on every reconnect with the config the
+    // session started with, and would undo proxy settings changed since (ACTION_UPDATE_PROXY).
     override fun onCreateTun(info: TunnelInfo, config: MqvpnConfig): ParcelFileDescriptor {
-        lastConfig = config
         val builder = Builder()
             .setSession("mqvpn")
             .addAddress(info.assignedIp, info.prefix)
@@ -312,14 +314,21 @@ class MyVpnService : MqvpnVpnService() {
 
     @Volatile private var wgDevices = 0
 
+    /** What the running gateway was started with: port, key, devices. */
+    @Volatile private var wgRunning: Triple<Int, String, List<String>>? = null
+
     private fun startWg(cfg: MqvpnConfig) {
         if (cfg.wgPort <= 0 || cfg.wgPeers.isEmpty()) return
         val priv = WgKeys.decode(cfg.wgPrivateKey) ?: return
         val pubs = cfg.wgPeers.mapNotNull { WgKeys.decode(it) }
         if (pubs.isEmpty()) return
         val port = cfg.wgPort
+        val want = Triple(port, cfg.wgPrivateKey, cfg.wgPeers)
+        // It survives a reconnect; a new one would cost the devices their WireGuard session.
+        if (wgRunning == want) return
         startWgGateway({ openWgSocket(port) }, priv, pubs, WgKeys.NET) { rc ->
             wgDevices = if (rc == 0) pubs.size else 0
+            wgRunning = want.takeIf { rc == 0 }
             if (rc == 0) Log.i(TAG, "WireGuard gateway on UDP $port, ${pubs.size} device(s)")
             else Log.w(TAG, "WireGuard gateway failed to start ($rc)")
         }
@@ -328,6 +337,7 @@ class MyVpnService : MqvpnVpnService() {
     private fun stopWg() {
         if (wgDevices == 0) return
         wgDevices = 0
+        wgRunning = null
         wgStatus.value = emptyList()
         stopWgGateway()
     }

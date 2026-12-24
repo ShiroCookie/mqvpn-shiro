@@ -17,7 +17,8 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -45,6 +46,9 @@ class PortalActivity : Activity() {
     private val steps = mutableListOf<PortalStep>()
     private var typed = false
     private var site: String? = null
+    private var address: TextView? = null
+    /** Host of the page shown, for the address line and for learned clicks. */
+    private var pageHost: String? = null
     /** Hosts the page itself was on (not its fonts, images …). */
     private val pageHosts = mutableSetOf<String>()
 
@@ -84,6 +88,7 @@ class PortalActivity : Activity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                     Uri.parse(url).host?.let { pageHosts += it.lowercase() }
+                    showAddress(url)
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean {
@@ -114,8 +119,16 @@ class PortalActivity : Activity() {
         }
         // Android 15+ draws under the bars and the keyboard: keep the page's buttons clear of them
         setContentView(
-            FrameLayout(this).apply {
-                addView(web)
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                val pad = (8 * resources.displayMetrics.density).toInt()
+                address = TextView(context).apply {
+                    setPadding(2 * pad, pad, 2 * pad, pad)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.START // the end of a host counts
+                }
+                addView(address)
+                addView(web, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
                 ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
                     val i = insets.getInsets(
                         WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or
@@ -128,6 +141,14 @@ class PortalActivity : Activity() {
         )
         Toast.makeText(this, "Log in as usual – mqvpn can remember the clicks for next time", Toast.LENGTH_LONG).show()
         openPortal(net, intent.getStringExtra(PortalService.EXTRA_URL))
+    }
+
+    /** Whose page this is, and whether others on the Wi-Fi can read along. */
+    private fun showAddress(url: String) {
+        val u = Uri.parse(url)
+        val host = u.host?.lowercase() ?: return
+        pageHost = host
+        address?.text = if (u.scheme == "https") host else "Not encrypted · $host"
     }
 
     /** Known portal address, else ask all check pages: Google's alone may come through (then: a blank page). */
@@ -177,12 +198,16 @@ class PortalActivity : Activity() {
     private inner class Learn {
         @JavascriptInterface
         fun click(host: String, json: String) {
-            val step = try {
+            val said = try {
                 PortalStep.fromJson(host.lowercase(), JSONObject(json))
             } catch (_: Exception) {
                 return
             }
             main.post {
+                // the page calls this: it must not name another site than its own
+                val from = host.lowercase().takeIf { it in pageHosts } ?: pageHost ?: return@post
+                val step = said.copy(host = from)
+                if (steps.size >= MAX_STEPS) return@post
                 steps += step
                 sawPortal = true
                 if (site == null && !PortalService.isCheckHost(step.host)) site = WifiLoginPrefs.approvable(step.host)
@@ -268,5 +293,8 @@ class PortalActivity : Activity() {
     private companion object {
         /** Clicks of a page closed before its login was noticed. */
         var kept: Kept? = null
+
+        /** More clicks than any login needs; a page can report them by itself. */
+        const val MAX_STEPS = 40
     }
 }

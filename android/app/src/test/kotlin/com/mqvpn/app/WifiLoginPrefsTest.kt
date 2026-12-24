@@ -17,6 +17,20 @@ class WifiLoginPrefsTest {
     }
 
     @Test
+    fun approvableNeverCoversAWholeRegistry() {
+        assertEquals("portal.co.uk", WifiLoginPrefs.approvable("portal.co.uk"))
+        assertEquals("hotel.co.uk", WifiLoginPrefs.approvable("login.hotel.co.uk"))
+    }
+
+    @Test
+    fun onlySystemAppsAreSignInApps() {
+        val f = android.content.pm.ApplicationInfo.FLAG_SYSTEM
+        assertTrue(com.mqvpn.app.service.WifiLogin.isSystem(f or 4))
+        assertTrue(com.mqvpn.app.service.WifiLogin.isSystem(android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))
+        assertFalse(com.mqvpn.app.service.WifiLogin.isSystem(4))
+    }
+
+    @Test
     fun matchesWholeDomainOnly() {
         val hosts = WifiLoginPrefs.DEFAULT_HOSTS
         assertTrue(WifiLoginPrefs.matches(hosts, "login.wifionice.de"))
