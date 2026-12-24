@@ -2,7 +2,7 @@
 
 | Datei | Läuft auf | Zweck |
 |---|---|---|
-| `mqvpn-lxc-install.sh` | im mqvpn-LXC (CT 112, Debian 13) | Installiert/aktualisiert den Server über den offiziellen Installer, prüft `/dev/net/tun` und IP-Forwarding, LXC-Fallback für systemd-Sandboxing, optional `--lan-dns` (DNS der Clients → Heim-DNS). Erneut ausführen = Update, Key und Zertifikat bleiben. |
+| `mqvpn-lxc-install.sh` | im mqvpn-LXC (CT 112, Debian 13) | Installiert/aktualisiert den Server über den offiziellen Installer, prüft `/dev/net/tun` und IP-Forwarding, LXC-Fallback für systemd-Sandboxing, optional `--lan-dns` (DNS der Clients → Heim-DNS). Erneut ausführen = Update; Key, Zertifikat und Port bleiben. |
 | `mqvpn-cert-sync.sh` | Proxmox-Host | Kopiert das Caddy-Zertifikat aus CT 101 nach CT 112 und startet mqvpn nur bei Änderung neu. `--once`, `--list`, `--install` (täglicher Timer), `--uninstall`. Findet das Wildcard-Zertifikat (`wildcard_.<domain>`) selbst. |
 
 ## Wichtige Server-Einstellungen (`/etc/mqvpn/server.conf`)

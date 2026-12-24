@@ -26,7 +26,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
 | `wg/` | Rust-Staticlib (boringtun) für das WireGuard-Gateway der Android-App (exp20), C-ABI `mqvpn_wgc_*` |
-| `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client (seit 15.12.2026 auch Kill-Switch, Reserve-Modus Haupt/Reserve je Leitung = `failover`/`BackupPath`, `mqvpn://`-Import, signiertes Auto-Update `src/update.rs`: Secret `UPDATE_SIGNING_KEY` = Ed25519-PEM, Workflow signiert das Desktop-Paket (`.sig`) und baut den Hex-Pubkey + Release-Tag per `MQVPN_UPDATE_PUBKEY`/`MQVPN_RELEASE_TAG` ein; HTTPS über ureq mit System-CA-Bundle): Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Reiter Übersicht/Statistik/Einstellungen (Statuskarte mit 60-s-Verlauf, Leitungskarten mit Schalter, Sitzungen, Spitze, Verteilung pro Leitung), Akzentfarbe Indigo, Lucide-Icons über eigenes `AssetSource`, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
+| `linux-gui/` | Rust/GPUI-GUI (gpui-kit 0.11) für den Linux-Client (seit 15.12.2026 auch Kill-Switch, Reserve-Modus Haupt/Reserve je Leitung = `failover`/`BackupPath`, `mqvpn://`-Import, signiertes Auto-Update `src/update.rs`: Secret `UPDATE_SIGNING_KEY` = Ed25519-PEM, Workflow signiert das Desktop-Paket (`.sig`, eigener Job) und baut den Hex-Pubkey + Release-Tag per `MQVPN_UPDATE_PUBKEY`/`MQVPN_RELEASE_TAG` ein; HTTPS über ureq mit System-CA-Bundle): Interfaces wählen, Konfig, Split-Tunnel (Netzliste), Ausnahmen „nie durch den Tunnel“, Dark Mode (System/Hell/Dunkel), Tray-Icon (ksni), Reiter Übersicht/Statistik/Einstellungen (Statuskarte mit 60-s-Verlauf, Leitungskarten mit Schalter, Sitzungen, Spitze, Verteilung pro Leitung), Akzentfarbe Indigo, Lucide-Icons über eigenes `AssetSource`, Root-Supervisor per pkexec, Neustart bei neuen Interfaces – siehe README dort |
 
 ## Git
 
@@ -254,6 +254,26 @@ Androids VALIDATED zu warten – nach dem Login sofort (vorher bis 20 s), und au
 Verbinden, danach jede Minute (10×), solange niemand es für offen hält; `watchLogin` anfangs alle 2 s. `used` merkt sich solche Netze, nach einem
 Neustart des Tunnels (neuer `NetworkMonitor`) meldet `useAgain` sie erneut. Android wird trotzdem um eine neue Prüfung gebeten.
 
+**1.5.1 (Code-Prüfung mit mehreren Agenten, 24.12.2026):** PathHealth „stalled“ zählt jetzt Pakete statt Datenbytes (xquic zählt in `path_recv_bytes` nur
+STREAM/DATAGRAM, keine ACKs: eine Leitung, die nur hochlädt, wurde geparkt; Labor Upload neben 5 Mbit/s Download 33 → 55 Mbit/s). IdleSleep: Wecken,
+während das Schließen noch läuft (3 × PTO), ließ den 24-h-Hold liegen → `park_hold_us` wird dann 1 (beides `lab/line_fix_test.sh upload|wake`).
+WireGuard-Gateway: Wecker unter 1 ms wurde zu 1 s. App: `lastConfig` nur noch in `onStartCommand` (Reconnect stellte alte Proxy-/WG-Einstellungen wieder her),
+Gateway überlebt einen Reconnect (`wgRunning`); Neustart mit gleichem Server/Schlüssel verbindet endlos neu statt nach 5 s aufzugeben (`resumed`), erster
+Aufbau hat einen Versuch je Leitung (`pathCount`). WLAN-Login: nur System-Apps gelten als Login-App, Fenster zeigt den Host, `ACTION_GAVE_UP`.
+Linux-GUI 0.7.0: `guard.rs` (eigene Sperre `MQVPN-GUI-KS` von Apply bis Stop, mqvpns Kette liegt davor), `single.rs` (eine Instanz, Socket in
+`XDG_RUNTIME_DIR`; Update-Neustart mit `--replace`), Test `lab/gui_supervisor_test.py`. GUI hier bauen/testen:
+`CARGO_TARGET_DIR` auf ein vorhandenes target-Verzeichnis legen (Platte knapp).
+
+**Für später gemerkt – Hotspot-Proxy (SOCKS5/HTTP), vor der ersten echten Nutzung beheben** (Nutzer nutzt ihn derzeit nicht, vielleicht künftig; WireGuard-Gateway nicht
+betroffen): (1) `cli_sock_pump_up` endet nach 16 Runden evtl. mit vollem Puffer → POLLIN aus, kein Write-Notify, Upload hängt für immer; Grenze nur vor `recv` prüfen.
+(2) `SocksServer`: kein Zeitlimit vor Login/Anfrage, keine Obergrenze, `stop()` schließt angenommene Sockets nicht; Zeitlimit danach wieder auf 0 (sonst brechen
+ruhende Verbindungen und UDP ASSOCIATE). (3) `GET http://127.0.0.1…`/Namen auf Loopback erreichen Dienste auf dem Handy: einmal auflösen, Loopback/any ablehnen,
+private Netze erlaubt lassen (NAS). (4) Halb geschlossene Clients können die letzten ≤ 64 KB verlieren (`cli_sock_on_stream_gone`).
+Ebenfalls offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
+
+**Wartet auf Upstream** („neues Release“ → prüfen): unser PR #677 (Leerlauf-Wecker, Branch `fix/server-idle-wakeups` nicht löschen), #676 (redundante Kopien im
+Download → Anruf-/DNS-Kopien in Empfangsrichtung darauf aufbauen), #650 (Zeitfenster für DATAGRAM-Rückstau, würde den DATAGRAM-Teil von AdaptiveBacklog ersetzen), #675.
+
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
 braucht Wissen über NAT-Rebinding am Server), Kopien auch in Downlink-Richtung (Server-Änderung); nativen TUN-Pfad als
 Upstream-PR vorschlagen (ohne ACK-Schalter, ohne `.exp`-App-ID); Langzeit-Test
@@ -272,8 +292,8 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.0`).
-- **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); Alias liest der Workflow aus dem Keystore, setzt `MQVPN_KEYSTORE_*` und `debug` nimmt dann `signingConfigs.release`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.1`).
+- **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); signiert wird seit 1.5.1 im eigenen Job `sign` (nur dort liegen die Schlüssel, dort läuft kein Build-Code; `apksigner` ersetzt die Debug-Signatur und prüft das Zertifikat; Desktop: `openssl`), die GUI bekommt nur den öffentlichen Schlüssel aus Job `update-key`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).

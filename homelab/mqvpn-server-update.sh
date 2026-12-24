@@ -77,7 +77,14 @@ fi
 "$NEW" --version >/dev/null 2>&1 || die "das neue Programm startet nicht"
 info "neu: $("$NEW" --version 2>&1 | head -1)"
 
-cp -p "$BIN" "$BACKUP"
+# Dasselbe Programm noch einmal: die Sicherung des Vorgängers nicht überschreiben
+RESTORE=""
+if cmp -s "$NEW" "$BIN"; then
+    info "dieses Programm ist schon installiert, Sicherung bleibt"
+else
+    cp -p "$BIN" "$BACKUP"
+    RESTORE=restore
+fi
 # copy + rename: works while the old program is still running
 cp "$NEW" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
@@ -89,4 +96,4 @@ if [ $TOUCH_CONF = 1 ] && [ -f "$CONF" ] && ! grep -qi '^\s*AllowClientScheduler
     fi
     info "$CONF: AllowClientScheduler = true ergänzt"
 fi
-restart_or_restore restore
+restart_or_restore "$RESTORE" # nur zurück, wenn sich das Programm geändert hat

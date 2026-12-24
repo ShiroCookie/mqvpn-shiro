@@ -20,7 +20,7 @@
 #                 Namen auflösen. Die App selbst fragt fest 8.8.8.8/1.1.1.1.
 set -euo pipefail
 
-PORT=443            # UDP-Port, auf dem der Server im Container lauscht
+PORT=""             # UDP-Port, auf dem der Server im Container lauscht (Standard: der bisherige, sonst 443)
 PUBLIC_PORT=""      # Port, den der Router nach außen freigibt (Standard: = PORT)
 PUBLIC_HOST=""      # Domain oder öffentliche IP, die das Handy anwählt
 SUBNET="10.0.0.0/24"
@@ -49,6 +49,12 @@ while [ $# -gt 0 ]; do
         *) die "Unbekannte Option: $1" ;;
     esac
 done
+CONF=/etc/mqvpn/server.conf
+if [ -z "$PORT" ] && [ -f "$CONF" ]; then
+    # Update ohne --port: den eingestellten Port behalten
+    PORT=$(sed -n '/^\[Interface\]/,/^\[[^I]/s/^[[:space:]]*Listen[[:space:]]*=.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$CONF" | head -1)
+fi
+PORT="${PORT:-443}"
 PUBLIC_PORT="${PUBLIC_PORT:-$PORT}"
 [[ "$PORT" =~ ^[0-9]+$ ]] && [ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "Ungültiger Port: $PORT"
 [ -z "$LAN_DNS" ] || [[ "$LAN_DNS" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die "--lan-dns braucht eine IPv4-Adresse"
@@ -131,9 +137,10 @@ fi
 # --- 4. Offizieller Installer -----------------------------------------------
 info "[4/5] Starte offiziellen mqvpn-Installer..."
 fetch_installer
-# Bei erneutem Aufruf behält der Installer die alte Config: Port hier nachziehen.
-if [ -f /etc/mqvpn/server.conf ]; then
-    sed -i "s/^\([[:space:]]*Listen[[:space:]]*=[[:space:]]*0\.0\.0\.0:\)[0-9]*/\1$PORT/" /etc/mqvpn/server.conf
+# Bei erneutem Aufruf behält der Installer die alte Config: Port hier nachziehen
+# (0.0.0.0:… und [::]:…; ohne --port ist es der alte; nicht [Control] Listen).
+if [ -f "$CONF" ]; then
+    sed -i "/^\[Interface\]/,/^\[[^I]/s/^\([[:space:]]*Listen[[:space:]]*=.*:\)[0-9][0-9]*[[:space:]]*$/\1$PORT/" "$CONF"
 fi
 bash "$TMP/install.sh" --port "$PORT" --subnet "$SUBNET"
 

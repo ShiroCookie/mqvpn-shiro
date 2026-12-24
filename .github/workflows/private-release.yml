@@ -9,6 +9,10 @@
 # private repo) finds them and compares the tag with the installed versionName.
 # No "v" prefix: upstream's release.yml reacts to v* tags.
 #
+# Signing happens in its own job ("sign") after the builds: no compiler, no
+# dependency's build script and no Gradle plugin ever runs next to a key. The
+# builds only get the public update key.
+#
 # The APK is signed with the fork's own key: repo secret DEBUG_KEYSTORE_B64
 # (base64 of the keystore made with keytool -genkeypair) and KEYSTORE_PASSWORD
 # (store password; the key password is the same for PKCS12 keystores). The
@@ -47,6 +51,29 @@ jobs:
           [ -n "$tag" ] || { echo "::error::shiroVersion x.y.z not found in $f"; exit 1; }
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
+  # Public half of the auto-update key, which the GUI has built in.
+  update-key:
+    if: inputs.build != 'android'
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      pub: ${{ steps.k.outputs.pub }}
+    steps:
+      # Secret UPDATE_SIGNING_KEY = PEM from `openssl genpkey -algorithm ed25519`.
+      # Without it the package is unsigned and the GUI has no auto-update.
+      - id: k
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::Secret UPDATE_SIGNING_KEY missing: desktop package unsigned, no auto-update"
+            exit 0
+          fi
+          pub=$(printf '%s\n' "$UPDATE_SIGNING_KEY" | openssl pkey -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
+          [ ${#pub} -eq 64 ] || { echo "::error::UPDATE_SIGNING_KEY is not an Ed25519 key"; exit 1; }
+          echo "Update public key: $pub"
+          echo "pub=$pub" >> "$GITHUB_OUTPUT"
+
   server:
     if: inputs.build != 'android'
     runs-on: ubuntu-24.04 # glibc 2.39, runs on Debian 13 (CT 112)
@@ -76,12 +103,13 @@ jobs:
           path: mqvpn-linux-x86_64
 
   desktop:
-    needs: [version, server]
+    needs: [version, server, update-key]
     if: inputs.build != 'android'
     runs-on: ubuntu-24.04 # glibc 2.39, like the server binary
     timeout-minutes: 60
     env:
       TAG: ${{ needs.version.outputs.tag }}
+      MQVPN_RELEASE_TAG: ${{ needs.version.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -98,31 +126,19 @@ jobs:
           name: server
           path: client
 
-      # Auto-update: the GUI accepts only packages signed with this Ed25519 key.
-      # Secret UPDATE_SIGNING_KEY = PEM from `openssl genpkey -algorithm ed25519`.
-      # Without it the package is built unsigned and the GUI has no auto-update.
-      - name: Update signing key
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          echo "MQVPN_RELEASE_TAG=$TAG" >> "$GITHUB_ENV"
-          if [ -z "$UPDATE_SIGNING_KEY" ]; then
-            echo "::warning::Secret UPDATE_SIGNING_KEY missing: desktop package unsigned, no auto-update"
-            exit 0
-          fi
-          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$RUNNER_TEMP/update.pem"
-          pub=$(openssl pkey -in "$RUNNER_TEMP/update.pem" -pubout -outform DER | tail -c 32 | od -An -tx1 | tr -d ' \n')
-          [ ${#pub} -eq 64 ] || { echo "::error::UPDATE_SIGNING_KEY is not an Ed25519 key"; exit 1; }
-          echo "Update public key: $pub"
-          echo "MQVPN_UPDATE_PUBKEY=$pub" >> "$GITHUB_ENV"
-
       # the client goes into mqvpn-gui itself (linux-gui/build.rs); an empty
       # mqvpn path in the GUI then means this built-in client
       - name: Build mqvpn-gui with the client built in
         working-directory: linux-gui
+        env:
+          UPDATE_PUB: ${{ needs.update-key.outputs.pub }}
         run: |
           chmod +x ../client/mqvpn-linux-x86_64
-          MQVPN_EMBED_BIN="$PWD/../client/mqvpn-linux-x86_64" cargo build --release --locked
+          # the GUI accepts only updates signed with this key; empty = no auto-update
+          [ -z "$UPDATE_PUB" ] || export MQVPN_UPDATE_PUBKEY="$UPDATE_PUB"
+          export MQVPN_EMBED_BIN="$PWD/../client/mqvpn-linux-x86_64"
+          MQVPN_RELEASE_TAG= cargo test --release --locked # the tests expect a build without a tag
+          cargo build --release --locked
           test "$(target/release/mqvpn-gui --release-tag)" = "$TAG"
 
       - name: Package GUI + client
@@ -137,21 +153,11 @@ jobs:
           cp linux-gui/README.md "$d/README.md"
           tar czf mqvpn-shiro-desktop-linux-x86_64.tar.gz "$d"
           tar tzf mqvpn-shiro-desktop-linux-x86_64.tar.gz
-          if [ -f "$RUNNER_TEMP/update.pem" ]; then
-            f=mqvpn-shiro-desktop-linux-x86_64.tar.gz
-            openssl pkeyutl -sign -inkey "$RUNNER_TEMP/update.pem" -rawin -in "$f" -out "$f.sig"
-            openssl pkey -in "$RUNNER_TEMP/update.pem" -pubout -out "$RUNNER_TEMP/update.pub"
-            openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/update.pub" -rawin -in "$f" -sigfile "$f.sig"
-            rm -f "$RUNNER_TEMP/update.pem"
-          fi
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: desktop
-          path: |
-            mqvpn-shiro-desktop-linux-x86_64.tar.gz
-            mqvpn-shiro-desktop-linux-x86_64.tar.gz.sig
-          if-no-files-found: ignore
+          name: unsigned-desktop
+          path: mqvpn-shiro-desktop-linux-x86_64.tar.gz
 
   android:
     needs: version
@@ -164,27 +170,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           submodules: recursive
-
-      - name: Signing key
-        env:
-          KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
-          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: |
-          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
-            echo "::error::Secrets DEBUG_KEYSTORE_B64 and KEYSTORE_PASSWORD are needed to sign the APK"
-            exit 1
-          fi
-          ks="$RUNNER_TEMP/release.keystore"
-          echo "$KS_B64" | base64 -d > "$ks"
-          alias=$(keytool -list -v -keystore "$ks" -storepass "$KS_PASS" | sed -n 's/^Alias name: //p' | head -1)
-          [ -n "$alias" ] || { echo "::error::no key found in the keystore (wrong password?)"; exit 1; }
-          echo "Signing with alias: $alias"
-          {
-            echo "MQVPN_KEYSTORE_PATH=$ks"
-            echo "MQVPN_KEYSTORE_PASSWORD=$KS_PASS"
-            echo "MQVPN_KEY_ALIAS=$alias"
-            echo "MQVPN_KEY_PASSWORD=$KS_PASS"
-          } >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -210,17 +195,77 @@ jobs:
           cd android
           ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "../mqvpn-$TAG.apk"
-          # show the signing certificate, to compare with the installed app
-          bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
-          "$bt/apksigner" verify --print-certs "../mqvpn-$TAG.apk" | grep -m1 "SHA-256" || true
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: apk
+          name: unsigned-apk # so far with the runner's throw-away debug key
           path: mqvpn-${{ needs.version.outputs.tag }}.apk
 
+  # The only job with the private keys. It runs nothing from the repo or from
+  # any dependency: openssl and the SDK's apksigner on the finished files.
+  sign:
+    needs: [version, update-key, desktop, android]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        with:
+          pattern: unsigned-*
+          path: out
+          merge-multiple: true
+
+      - name: Sign the desktop package
+        if: inputs.build != 'android' && needs.update-key.outputs.pub != ''
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          PUB: ${{ needs.update-key.outputs.pub }}
+        run: |
+          f=out/mqvpn-shiro-desktop-linux-x86_64.tar.gz
+          pem="$RUNNER_TEMP/update.pem"
+          trap 'rm -f "$pem"' EXIT
+          (umask 077; printf '%s\n' "$UPDATE_SIGNING_KEY" > "$pem")
+          openssl pkeyutl -sign -inkey "$pem" -rawin -in "$f" -out "$f.sig"
+          # check with the key the GUI was built with (DER prefix of an Ed25519 public key)
+          python3 -I -c 'import sys; open(sys.argv[1], "wb").write(bytes.fromhex("302a300506032b6570032100" + sys.argv[2]))' \
+            "$RUNNER_TEMP/update.pub" "$PUB"
+          openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/update.pub" -rawin -in "$f" -sigfile "$f.sig"
+
+      - name: Sign the APK
+        if: inputs.build != 'linux'
+        env:
+          KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ] || [ -z "$KS_PASS" ]; then
+            echo "::error::Secrets DEBUG_KEYSTORE_B64 and KEYSTORE_PASSWORD are needed to sign the APK"
+            exit 1
+          fi
+          ks="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$ks"' EXIT
+          (umask 077; printf '%s' "$KS_B64" | base64 -d > "$ks")
+          alias=$(keytool -list -v -keystore "$ks" -storepass:env KS_PASS | sed -n 's/^Alias name: //p' | head -1)
+          [ -n "$alias" ] || { echo "::error::no key found in the keystore (wrong password?)"; exit 1; }
+          want=$(keytool -exportcert -keystore "$ks" -storepass:env KS_PASS -alias "$alias" | sha256sum | cut -d' ' -f1)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
+          apk="out/mqvpn-$TAG.apk"
+          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --ks-pass env:KS_PASS --key-pass env:KS_PASS "$apk"
+          rm -f "$apk.idsig"
+          # exactly our certificate, and nothing of the debug key left
+          got=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
+          echo "Signing certificate SHA-256: $got"
+          [ "$got" = "$want" ] || { echo "::error::APK certificate is not the keystore's ($want)"; exit 1; }
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-files
+          path: out/
+
   release:
-    needs: [version, server, desktop, android]
+    needs: [version, server, desktop, android, sign]
     # runs when the chosen jobs succeeded; skipped ones (build = linux/android) are fine
     if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
@@ -246,8 +291,14 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
         with:
+          name: release-files
           path: out
-          merge-multiple: true
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
+        if: inputs.build != 'android'
+        with:
+          name: server
+          path: out
 
       - name: Publish release
         env:
