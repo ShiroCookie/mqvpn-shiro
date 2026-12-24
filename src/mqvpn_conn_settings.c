@@ -329,11 +329,26 @@ backlog_close(uint32_t want, uint32_t last)
  * (256): ~25 ms at 100 Mbit/s but ~5 ms at 500 Mbit/s, where it cost
  * throughput upstream, and 100+ ms at 20 Mbit/s. It follows MQVPN_DGRAM_BACKLOG_MS (20 ms)
  * of the rate, from 64 packets up (patches/xquic/0001,
- * xqc_conn_set_max_dgram_unsent_packets). MQVPN_DGRAM_CAP=<n> (lab) pins it. */
+ * xqc_conn_set_max_dgram_unsent_packets). Lab: MQVPN_DGRAM_CAP=<n> pins it,
+ * MQVPN_DGRAM_MS / MQVPN_DGRAM_MIN replace the time and the minimum. */
+static uint32_t
+lab_env(const char *name, uint32_t dflt)
+{
+    const char *e = getenv(name);
+    int v = e && *e ? atoi(e) : 0;
+    return v > 0 ? (uint32_t)v : dflt;
+}
+
 uint32_t
 mqvpn_backlog_tune(xqc_engine_t *engine, const xqc_cid_t *cid, uint32_t last)
 {
     if (!engine || !cid) return last;
+    static uint32_t pinned, dgram_ms, dgram_min; /* read once */
+    if (!dgram_ms) {
+        pinned = lab_env("MQVPN_DGRAM_CAP", 0);
+        dgram_min = lab_env("MQVPN_DGRAM_MIN", MQVPN_DGRAM_BACKLOG_MIN);
+        dgram_ms = lab_env("MQVPN_DGRAM_MS", MQVPN_DGRAM_BACKLOG_MS);
+    }
     xqc_conn_stats_t st = xqc_conn_get_stats(engine, cid);
     uint64_t bw = 0; /* bytes/s */
     for (uint32_t i = 0; st.paths_info && i < st.paths_info_count; i++) {
@@ -343,7 +358,7 @@ mqvpn_backlog_tune(xqc_engine_t *engine, const xqc_cid_t *cid, uint32_t last)
     }
     free(st.paths_info);
     uint64_t pkts = bw * MQVPN_BACKLOG_TARGET_MS / 1000 / 1200;
-    uint64_t dpkts = bw * MQVPN_DGRAM_BACKLOG_MS / 1000 / 1200;
+    uint64_t dpkts = bw * dgram_ms / 1000 / 1200;
 
     uint32_t scap = (uint32_t)(pkts < MQVPN_BACKLOG_MIN ? MQVPN_BACKLOG_MIN
                                : pkts > MQVPN_STREAM_UNSENT_PACKETS ? MQVPN_STREAM_UNSENT_PACKETS
@@ -353,17 +368,12 @@ mqvpn_backlog_tune(xqc_engine_t *engine, const xqc_cid_t *cid, uint32_t last)
         xqc_conn_set_max_stream_unsent_packets(engine, cid, scap) != XQC_OK)
         scap = last_s;
 
-    static int pinned = -1;
-    if (pinned < 0) {
-        const char *e = getenv("MQVPN_DGRAM_CAP");
-        pinned = e && *e ? atoi(e) : 0;
-    }
-    uint32_t dcap = pinned > 0 ? (uint32_t)pinned
-                    : (uint32_t)(dpkts < MQVPN_DGRAM_BACKLOG_MIN   ? MQVPN_DGRAM_BACKLOG_MIN
+    uint32_t dcap = pinned ? pinned
+                    : (uint32_t)(dpkts < dgram_min                 ? dgram_min
                                  : dpkts > MQVPN_DGRAM_BACKLOG_MAX ? MQVPN_DGRAM_BACKLOG_MAX
                                                                    : dpkts);
     uint32_t last_d = MQVPN_BACKLOG_DGRAM(last);
-    if (dcap == last_d || (pinned <= 0 && backlog_close(dcap, last_d)) ||
+    if (dcap == last_d || (!pinned && backlog_close(dcap, last_d)) ||
         xqc_conn_set_max_dgram_unsent_packets(engine, cid, dcap) != XQC_OK)
         dcap = last_d;
     return (dcap << 16) | (scap & 0xffffu);

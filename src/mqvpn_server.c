@@ -2843,7 +2843,12 @@ mqvpn_server_tick(mqvpn_server_t *s)
             s->backlog_next_us = t + MQVPN_BACKLOG_PERIOD_US;
             for (int i = 1; i <= MQVPN_ADDR_POOL_MAX; i++) {
                 svr_conn_t *conn = s->sessions[i];
-                if (conn) conn->backlog_cap = mqvpn_backlog_tune(s->engine, &conn->cid, conn->backlog_cap);
+                if (!conn) continue;
+                uint32_t cap = mqvpn_backlog_tune(s->engine, &conn->cid, conn->backlog_cap);
+                if (cap != conn->backlog_cap && getenv("MQVPN_BACKLOG_DEBUG"))
+                    LOG_I(s, "backlog caps stream %u, datagram %u packets",
+                          MQVPN_BACKLOG_STREAM(cap), MQVPN_BACKLOG_DGRAM(cap));
+                conn->backlog_cap = cap;
             }
         }
     }
