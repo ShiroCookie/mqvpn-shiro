@@ -83,10 +83,10 @@ if cmp -s "$NEW" "$BIN"; then
     info "dieses Programm ist schon installiert, Sicherung bleibt"
 else
     cp -p "$BIN" "$BACKUP"
+    # copy + rename: works while the old program is still running
+    cp "$NEW" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
     RESTORE=restore
 fi
-# copy + rename: works while the old program is still running
-cp "$NEW" "$BIN.new" && chmod 755 "$BIN.new" && mv -f "$BIN.new" "$BIN"
 
 if [ $TOUCH_CONF = 1 ] && [ -f "$CONF" ] && ! grep -qi '^\s*AllowClientScheduler' "$CONF"; then
     if grep -q '^\[Multipath\]' "$CONF"; then

@@ -50,9 +50,13 @@ while [ $# -gt 0 ]; do
     esac
 done
 CONF=/etc/mqvpn/server.conf
+# „Listen = …:PORT“ in [Interface], nicht in [Control]; wie der Parser des Servers:
+# Einrückung und Groß/Klein egal. \1 = alles vor dem Port, \2 = Port
+IFACE='/^[[:space:]]*\[Interface\]/I,/^[[:space:]]*\[/'
+LISTEN='^\([[:space:]]*Listen[[:space:]]*=.*:\)\([0-9][0-9]*\)[[:space:]]*$'
 if [ -z "$PORT" ] && [ -f "$CONF" ]; then
     # Update ohne --port: den eingestellten Port behalten
-    PORT=$(sed -n '/^\[Interface\]/,/^\[[^I]/s/^[[:space:]]*Listen[[:space:]]*=.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$CONF" | head -1)
+    PORT=$(sed -n "$IFACE s/$LISTEN/\2/Ip" "$CONF" | head -1)
 fi
 PORT="${PORT:-443}"
 PUBLIC_PORT="${PUBLIC_PORT:-$PORT}"
@@ -138,9 +142,9 @@ fi
 info "[4/5] Starte offiziellen mqvpn-Installer..."
 fetch_installer
 # Bei erneutem Aufruf behält der Installer die alte Config: Port hier nachziehen
-# (0.0.0.0:… und [::]:…; ohne --port ist es der alte; nicht [Control] Listen).
+# (ohne --port ist es der alte).
 if [ -f "$CONF" ]; then
-    sed -i "/^\[Interface\]/,/^\[[^I]/s/^\([[:space:]]*Listen[[:space:]]*=.*:\)[0-9][0-9]*[[:space:]]*$/\1$PORT/" "$CONF"
+    sed -i "$IFACE s/$LISTEN/\1$PORT/I" "$CONF"
 fi
 bash "$TMP/install.sh" --port "$PORT" --subnet "$SUBNET"
 
