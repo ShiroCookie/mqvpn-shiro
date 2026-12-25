@@ -110,6 +110,21 @@ class Vpn private constructor(private val ctx: Context) {
         if (ok) (System.nanoTime() - t) / 1e6 else null
     }
 
+    /** The phone's connections, asked through the tunnel; null = no answer. */
+    suspend fun phoneLines(): List<PhoneLine>? = withContext(Dispatchers.IO) {
+        runCatching {
+            DatagramSocket().use { s ->
+                s.soTimeout = 1000
+                val ask = PhoneLines.ASK.toByteArray()
+                s.connect(InetAddress.getByName(PhoneConfig.PHONE_IP), PhoneLines.PORT) // only its answers
+                s.send(DatagramPacket(ask, ask.size))
+                val p = DatagramPacket(ByteArray(2048), 2048)
+                s.receive(p)
+                PhoneLines.parse(String(p.data, 0, p.length))
+            }
+        }.getOrNull()
+    }
+
     @Suppress("DEPRECATION") // allNetworks: a one-time look, as in the phone app
     private fun otherVpnActive() = cm.allNetworks.any {
         val caps = cm.getNetworkCapabilities(it)

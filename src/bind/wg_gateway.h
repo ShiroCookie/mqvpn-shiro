@@ -39,6 +39,11 @@ void wg_gw_on_readable(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6
 int wg_gw_take(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6, const uint8_t *pkt,
                size_t len, uint64_t now_us);
 
+/* Writes the text a device gets when it asks for the line stats; returns its
+ * length (at most cap). Without it such a request is dropped. */
+typedef size_t (*wg_gw_stats_fn)(void *ctx, char *out, size_t cap);
+void wg_gw_set_stats(wg_gw_t *g, wg_gw_stats_fn fn, void *ctx);
+
 /* WireGuard timers: about once a second while packets flow, then not until the
  * next packet (UINT64_MAX), so an idle gateway does not wake the phone.
  * Returns the time of the next call, like wg_gw_next_tick(). */

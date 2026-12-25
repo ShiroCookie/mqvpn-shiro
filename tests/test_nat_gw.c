@@ -199,6 +199,25 @@ main(void)
     finish(p);
     CHECK(nat_gw_in(n, p, len, tun4, tun6, now + 200ULL * 1000000) == -1);
 
+    /* line stats: asked at the gateway's address, answered in place */
+    len = v4(p, dev4, (const uint8_t[]){10, 66, 66, 1}, 17, 12);
+    wr16(p + 20, 5000); wr16(p + 22, NAT_GW_STATS_PORT); wr16(p + 24, 12);
+    memcpy(p + 28, NAT_GW_STATS_ASK, 4);
+    finish(p);
+    CHECK(nat_gw_out(n, 1, p, &len, NULL, NULL, now) == NAT_STATS);
+    char text[NAT_GW_STATS_MAX];
+    memset(text, 'x', sizeof(text));
+    for (size_t t = 0; t <= sizeof(text); t += 399 + (t == 0 ? 0 : 1)) {
+        uint8_t q[1500];
+        memcpy(q, p, len);
+        CHECK(nat_gw_stats_reply(q, text, t) == 28 + t && rd16(q + 2) == 28 + t && l4_ok(q));
+        CHECK(memcmp(q + 16, dev4, 4) == 0 && q[15] == 1);
+        CHECK(rd16(q + 20) == NAT_GW_STATS_PORT && rd16(q + 22) == 5000 && memcmp(q + 28, text, t) == 0);
+    }
+    p[28] = 'M'; /* anything else to the gateway stays dropped */
+    finish(p);
+    CHECK(nat_gw_out(n, 1, p, &len, NULL, NULL, now) == NAT_DROP);
+
     nat_gw_free(n);
     if (fails) return 1;
     printf("test_nat_gw: ok\n");

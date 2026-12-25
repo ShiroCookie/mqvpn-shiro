@@ -34,7 +34,8 @@ Am Handy ändert sich nichts: Gegenstelle ist das vorhandene WireGuard-Gateway.
   Android den Tunnel, bleibt die App aus bis „Connect“. Läuft schon ein anderes VPN, rührt sie es nicht an.
 
 Akku: keine Wakelocks, keine Wecker, kein Keepalive. Verbunden und Bildschirm an: alle 30 s ein
-Blick, ob etwas ankam, nur sonst ein Ping. Bildschirm aus: nichts. Statistik misst nur, solange sie zu sehen ist.
+Blick, ob etwas ankam, nur sonst ein Ping. Bildschirm aus: nichts. Statistik misst und fragt das Handy
+(alle 2 s, UDP `10.66.66.1:61821` im Tunnel) nur, solange sie zu sehen ist.
 
 ## Grenzen
 
@@ -46,7 +47,8 @@ Blick, ob etwas ankam, nur sonst ein Ping. Bildschirm aus: nichts. Statistik mis
 - WLAN und USB-Tethering gleichzeitig: Android wählt den Weg zum Handy selbst, die Suche
   kann dann das falsche Netz treffen.
 - Nur IPv4 zum Handy. Bytes sind WireGuard-Bytes (mit Overhead).
-- Anteile der einzelnen Leitungen des Handys (WLAN/Mobilfunk) zeigt sie nicht.
+- Die Leitungen des Handys (WLAN/Mobilfunk: Tempo, Anteil, Laufzeit) zeigt sie erst mit mqvpn ab 1.6.0
+  auf dem Handy, sonst fehlt der Abschnitt. Es ist der ganze Verkehr des Handy-Tunnels, nicht nur der des Tablets.
 
 ## Bauen
 

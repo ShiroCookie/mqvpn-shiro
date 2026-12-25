@@ -54,6 +54,7 @@
 #include "auth.h"
 #include "mqvpn_pin.h"
 #include "path_state_machine.h"
+#include "bind/nat_gw.h"
 #include "bind/wg_gateway.h"
 #include "bind/socks_udp.h"
 #include "reorder.h"
@@ -5231,6 +5232,25 @@ wg_inject(void *ctx, const uint8_t *pkt, size_t len)
     return mqvpn_client_on_tun_packet((mqvpn_client_t *)ctx, pkt, len);
 }
 
+/* What a gateway device sees of the phone's lines: "mqs1", then one line per
+ * path: name, status (mqvpn_path_status_t), bytes received, bytes sent, RTT in
+ * ms (0 = unknown). Fields may be added at the end of a line. */
+static size_t
+wg_stats(void *ctx, char *out, size_t cap)
+{
+    mqvpn_path_info_t p[MQVPN_MAX_PATHS];
+    int n = 0;
+    mqvpn_client_get_paths((mqvpn_client_t *)ctx, p, MQVPN_MAX_PATHS, &n);
+    size_t len = (size_t)snprintf(out, cap, NAT_GW_STATS_ASK "\n");
+    for (int i = 0; i < n; i++) {
+        int w = snprintf(out + len, cap - len, "%s %d %" PRIu64 " %" PRIu64 " %d\n", p[i].name,
+                         (int)p[i].status, p[i].bytes_rx, p[i].bytes_tx, p[i].srtt_ms);
+        if (w < 0 || (size_t)w >= cap - len) break; /* whole lines only */
+        len += (size_t)w;
+    }
+    return len;
+}
+
 int
 mqvpn_client_wg_start(mqvpn_client_t *c, int udp_fd, const uint8_t *priv, const uint8_t *peer_pubs,
                       int n_peers, uint32_t net_be)
@@ -5240,6 +5260,7 @@ mqvpn_client_wg_start(mqvpn_client_t *c, int udp_fd, const uint8_t *priv, const 
     wg_gw_free(c->wg);
     c->wg = wg_gw_new(udp_fd, priv, (const uint8_t(*)[32])peer_pubs, NULL, n_peers, net_be);
     if (!c->wg) return MQVPN_ERR_INVALID_ARG;
+    wg_gw_set_stats(c->wg, wg_stats, c);
     LOG_I(c, "wireguard gateway: %d device(s)", n_peers);
     return MQVPN_OK;
 }

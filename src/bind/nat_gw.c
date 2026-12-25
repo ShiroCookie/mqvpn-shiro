@@ -269,6 +269,10 @@ nat_gw_out(nat_gw_t *n, int peer, uint8_t *pkt, size_t *len, const uint8_t *tun4
     uint8_t *l4 = pkt + l4off;
     size_t l4len = iplen - l4off;
     if (memcmp(pkt + dst_off, gw, al) == 0) {
+        if (f == F4 && proto == 17 && l4len == 8 + sizeof(NAT_GW_STATS_ASK) - 1 &&
+            rd16(l4 + 2) == NAT_GW_STATS_PORT &&
+            memcmp(l4 + 8, NAT_GW_STATS_ASK, sizeof(NAT_GW_STATS_ASK) - 1) == 0)
+            return NAT_STATS;
         /* ping to the gateway itself: answer here */
         if (pi != P_ICMP || l4len < 8 || !is_echo_req(f, l4[0])) return NAT_DROP;
         memcpy(pkt + dst_off, want, al);
@@ -300,6 +304,29 @@ nat_gw_out(nat_gw_t *n, int peer, uint8_t *pkt, size_t *len, const uint8_t *tun4
     if (pi == P_TCP && (l4[13] & 0x05)) n->nat[f][pi][mapped - NAT_GW_LO].closing = 1;
     rewrite(f, pkt, src_off, l4, l4len, pi, port_off, tun, mapped);
     return NAT_TO_TUNNEL;
+}
+
+size_t
+nat_gw_stats_reply(uint8_t *pkt, const char *text, size_t len)
+{
+    size_t l4off = (size_t)(pkt[0] & 0x0f) * 4, ulen = 8 + len, iplen = l4off + ulen;
+    uint8_t *l4 = pkt + l4off, t[4];
+    memcpy(t, pkt + 12, 4);
+    memcpy(pkt + 12, pkt + 16, 4);
+    memcpy(pkt + 16, t, 4);
+    memcpy(t, l4, 2);
+    memcpy(l4, l4 + 2, 2);
+    memcpy(l4 + 2, t, 2);
+    memcpy(l4 + 8, text, len);
+    wr16(l4 + 4, (uint16_t)ulen);
+    wr16(l4 + 6, 0);
+    uint16_t c = fold(sum16(l4, ulen, sum16(pkt + 12, 8, 0) + 17 + (uint32_t)ulen));
+    wr16(l4 + 6, c ? c : 0xffff);
+    wr16(pkt + 2, (uint16_t)iplen);
+    pkt[8] = 64;
+    wr16(pkt + 10, 0);
+    wr16(pkt + 10, fold(sum16(pkt, l4off, 0)));
+    return iplen;
 }
 
 /* ICMP error about a mapped flow: the quoted packet carries our mapping */

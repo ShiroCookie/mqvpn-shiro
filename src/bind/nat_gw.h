@@ -20,6 +20,12 @@
 #define NAT_GW_LO 61000
 #define NAT_GW_N  4000 /* 61000..64999 */
 
+/* Line stats for a device's app: UDP to the gateway's IPv4 address with the
+ * payload NAT_GW_STATS_ASK; the answer is text (mqvpn_client.c, wg_stats). */
+#define NAT_GW_STATS_PORT 61821
+#define NAT_GW_STATS_ASK  "mqs1"
+#define NAT_GW_STATS_MAX  1200 /* answer, fits a 1280 MTU */
+
 typedef struct nat_gw nat_gw_t;
 
 /* net4: the /24 in host order (0x0A424200 = 10.66.66.0); prefix6: the /64. */
@@ -30,12 +36,17 @@ enum {
     NAT_DROP = 0,
     NAT_TO_TUNNEL = 1, /* pkt rewritten in place: hand to the tunnel */
     NAT_TO_PEER = 2,   /* pkt rewritten in place: send back to the device (echo reply) */
+    NAT_STATS = 3,     /* a device asks for the line stats: answer with nat_gw_stats_reply */
 };
 
 /* A packet from device `peer`. tun4 / tun6: the tunnel addresses (NULL = that
  * family has none: dropped). *len may shrink to the IP total length. */
 int nat_gw_out(nat_gw_t *n, int peer, uint8_t *pkt, size_t *len, const uint8_t *tun4,
                const uint8_t *tun6, uint64_t now_us);
+
+/* Turns the request pkt (NAT_STATS) into its answer with this text, in place;
+ * returns the packet's length. len <= NAT_GW_STATS_MAX. */
+size_t nat_gw_stats_reply(uint8_t *pkt, const char *text, size_t len);
 
 /* A packet from the tunnel: if it belongs to a mapping, rewrites it in place
  * for its device and returns that device's index; -1 otherwise (untouched). */

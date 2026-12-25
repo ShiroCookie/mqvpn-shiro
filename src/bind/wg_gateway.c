@@ -56,6 +56,8 @@ struct wg_gw {
     uint64_t active_us;    /* last packet from or to a peer; 0 = none since the wipe */
     uint64_t drops; /* downlink datagrams the socket refused (EAGAIN) */
     nat_gw_t *nat;
+    wg_gw_stats_fn stats;
+    void *stats_ctx;
     uint8_t in[WG_BUF];
     uint8_t out[WG_BUF];
     uint8_t pkt[WG_BUF];
@@ -97,6 +99,13 @@ uplink(wg_gw_t *g, int k, uint8_t *pkt, size_t len, const uint8_t *tun_ip,
         break;
     case NAT_TO_PEER:
         to_peer(g, k, pkt, len);
+        break;
+    case NAT_STATS:
+        if (g->stats) {
+            char text[NAT_GW_STATS_MAX];
+            size_t n = g->stats(g->stats_ctx, text, sizeof(text));
+            to_peer(g, k, pkt, nat_gw_stats_reply(pkt, text, n));
+        }
         break;
     default:
         break;
@@ -192,6 +201,13 @@ wg_gw_free(wg_gw_t *g)
     if (g->fd >= 0) close(g->fd);
     nat_gw_free(g->nat);
     free(g);
+}
+
+void
+wg_gw_set_stats(wg_gw_t *g, wg_gw_stats_fn fn, void *ctx)
+{
+    g->stats = fn;
+    g->stats_ctx = ctx;
 }
 
 int
@@ -315,6 +331,7 @@ wg_gw_new(int fd, const uint8_t priv[32], const uint8_t (*pubs)[32], const uint8
     return NULL;
 }
 void wg_gw_free(wg_gw_t *g) { (void)g; }
+void wg_gw_set_stats(wg_gw_t *g, wg_gw_stats_fn fn, void *ctx) { (void)g; (void)fn; (void)ctx; }
 int wg_gw_fd(const wg_gw_t *g) { (void)g; return -1; }
 void
 wg_gw_on_readable(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6,
