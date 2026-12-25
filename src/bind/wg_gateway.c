@@ -31,6 +31,12 @@ int64_t mqvpn_wgc_handshake_age_s(const void *t);
 enum { OP_DONE = 0, OP_NET = 1, OP_ERR = 2, OP_V4 = 4, OP_V6 = 6 };
 
 #  define WG_TICK_US     1000000ULL
+/* Timers run only this long after the last packet: past boringtun's passive
+ * keepalive (10 s) and "no answer" handshake (15 s). A handshake it retries
+ * sends packets itself, so it is followed to its end. */
+#  define WG_ACTIVE_US   (20 * WG_TICK_US)
+/* then once more, past the 540 s after which old keys are wiped */
+#  define WG_WIPE_US     (600 * WG_TICK_US)
 #  define WG_BUF         (65535 + 256)
 #  define WG_RX_BATCH    64
 
@@ -45,7 +51,9 @@ struct wg_gw {
     int fd;
     int n;
     wg_peer_t peer[WG_GW_MAX_PEERS];
-    uint64_t next_tick_us;
+    uint64_t now_us;       /* time of the current call */
+    uint64_t last_tick_us; /* timers last ran */
+    uint64_t active_us;    /* last packet from or to a peer; 0 = none since the wipe */
     uint64_t drops; /* downlink datagrams the socket refused (EAGAIN) */
     nat_gw_t *nat;
     uint8_t in[WG_BUF];
@@ -58,6 +66,7 @@ send_to_peer(wg_gw_t *g, int k, const uint8_t *d, size_t n)
 {
     wg_peer_t *p = &g->peer[k];
     if (!p->ep_len || !n) return;
+    g->active_us = g->now_us;
     if (sendto(g->fd, d, n, 0, (const struct sockaddr *)&p->ep, p->ep_len) < 0) {
         if (errno == EAGAIN || errno == EWOULDBLOCK) g->drops++;
         else LOG_DBG("wg gateway: sendto peer %d: %s", k, strerror(errno));
@@ -123,6 +132,7 @@ try_peer(wg_gw_t *g, int k, const uint8_t *d, size_t n, const struct sockaddr_st
     int op = 0;
     size_t m = mqvpn_wgc_decap(p->t, d, n, g->pkt, sizeof(g->pkt), &op);
     if (op == OP_ERR) return 0;
+    g->active_us = now;
     /* authenticated: the peer is (now) at this address (roaming) */
     if (!same_ep(p, from, fl)) {
         memcpy(&p->ep, from, fl);
@@ -190,10 +200,31 @@ wg_gw_fd(const wg_gw_t *g)
     return g ? g->fd : -1;
 }
 
+static void
+run_timers(wg_gw_t *g, uint64_t now_us)
+{
+    g->now_us = g->last_tick_us = now_us;
+    for (int k = 0; k < g->n; k++) {
+        int op = 0;
+        size_t n = mqvpn_wgc_tick(g->peer[k].t, g->out, sizeof(g->out), &op);
+        if (op == OP_NET) send_to_peer(g, k, g->out, n);
+    }
+}
+
+/* Before a packet: boringtun knows the time only from its timer call, and
+ * after a pause must drop expired sessions first. */
+static void
+catch_up(wg_gw_t *g, uint64_t now_us)
+{
+    g->now_us = now_us;
+    if (now_us >= g->last_tick_us + WG_TICK_US) run_timers(g, now_us);
+}
+
 void
 wg_gw_on_readable(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6,
                   wg_gw_inject_fn inject, void *ctx, uint64_t now_us)
 {
+    catch_up(g, now_us);
     for (int b = 0; b < WG_RX_BATCH; b++) {
         struct sockaddr_storage from;
         socklen_t fl = sizeof(from);
@@ -235,6 +266,7 @@ wg_gw_take(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6, const uint
     memcpy(g->pkt, in, len);
     int k = nat_gw_in(g->nat, g->pkt, len, tun_ip, tun_ip6, now_us);
     if (k < 0 || k >= g->n) return 0;
+    catch_up(g, now_us);
     to_peer(g, k, g->pkt, len);
     return 1;
 }
@@ -242,15 +274,18 @@ wg_gw_take(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6, const uint
 uint64_t
 wg_gw_tick(wg_gw_t *g, uint64_t now_us)
 {
-    if (!g) return UINT64_MAX;
-    if (now_us < g->next_tick_us) return g->next_tick_us;
-    g->next_tick_us = now_us + WG_TICK_US;
-    for (int k = 0; k < g->n; k++) {
-        int op = 0;
-        size_t n = mqvpn_wgc_tick(g->peer[k].t, g->out, sizeof(g->out), &op);
-        if (op == OP_NET) send_to_peer(g, k, g->out, n);
-    }
-    return g->next_tick_us;
+    if (now_us < wg_gw_next_tick(g)) return wg_gw_next_tick(g);
+    run_timers(g, now_us);
+    if (now_us >= g->active_us + WG_WIPE_US) g->active_us = 0;
+    return wg_gw_next_tick(g);
+}
+
+uint64_t
+wg_gw_next_tick(const wg_gw_t *g)
+{
+    if (!g || !g->active_us) return UINT64_MAX;
+    uint64_t next = g->last_tick_us + WG_TICK_US;
+    return next < g->active_us + WG_ACTIVE_US ? next : g->active_us + WG_WIPE_US;
 }
 
 int
@@ -295,6 +330,7 @@ wg_gw_take(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6, const uint
     return 0;
 }
 uint64_t wg_gw_tick(wg_gw_t *g, uint64_t now_us) { (void)g; (void)now_us; return UINT64_MAX; }
+uint64_t wg_gw_next_tick(const wg_gw_t *g) { (void)g; return UINT64_MAX; }
 int wg_gw_public_key(const uint8_t priv[32], uint8_t pub[32]) { (void)priv; (void)pub; return -1; }
 int
 wg_gw_peer_info(const wg_gw_t *g, int i, int64_t *a, uint64_t *rx, uint64_t *tx)

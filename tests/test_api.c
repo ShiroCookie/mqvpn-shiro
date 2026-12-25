@@ -3521,8 +3521,9 @@ TEST(get_interest_connecting_keeps_sub_ms_wake)
     mqvpn_client_destroy(c);
 }
 
-/* The WireGuard gateway wants a wake a second, but must not turn a wake that is
- * due in under a millisecond (ms == 0) into that second. Skipped without wg/. */
+/* An idle WireGuard gateway wants no wake of its own, and must not turn a wake
+ * due in under a millisecond (ms == 0) into a second. Skipped without wg/.
+ * Its timers while packets flow: test_wg_gateway.c. */
 TEST(get_interest_wg_gateway_keeps_sub_ms_wake)
 {
     mqvpn_client_t *c = make_test_client();
@@ -3539,7 +3540,7 @@ TEST(get_interest_wg_gateway_keeps_sub_ms_wake)
     mqvpn_interest_t i = {0};
     i.struct_size = sizeof(i);
     const uint64_t wake_us[] = {1, 999, 15000, 5000000, 0};
-    const int want_ms[] = {1, 1, 15, 1000, 1000};
+    const int want_ms[] = {1, 1, 15, 5000, 1000};
     for (int k = 0; k < 5; k++) {
         ASSERT_EQ(mqvpn_client_test_set_next_wake_us(c, wake_us[k]), 0);
         ASSERT_EQ(mqvpn_client_get_interest(c, &i), MQVPN_OK);

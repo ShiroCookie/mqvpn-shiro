@@ -272,6 +272,10 @@ Nebenbei behoben: „Error code -1“ bei MTU 1280 = IPv6 im Tunnel braucht inne
 Android sperrt IPv6 selbst, wenn der Tunnel keins hat. Neue MTU-Wahl 1340 (innen 1235, QUIC mit 1200 passt noch; 1280: innen 1175, QUIC im Tunnel fällt auf TCP). Labor, Leitung A verwirft
 Pakete > 1340 B: MTU Automatic A 0, A+B 18 Mbit/s; 1340 und 1280 A 43, A+B 74.
 
+Akku beim WireGuard-Gateway (ebenfalls 1.5.2): neue Tablet-Konfigurationen ohne `PersistentKeepalive` (kein NAT zwischen Tablet und Handy; alte Konfigurationen: Feld in der
+WireGuard-App leeren). Das Gateway weckte das Handy jede Sekunde, auch ohne Tablet → Timer laufen nur noch bis 20 s nach dem letzten Paket, dann einmal nach 10 min (Schlüssel löschen),
+sonst gar nicht (`wg_gw_next_tick`); vor dem ersten Paket nach einer Pause holt `catch_up` den Timerlauf nach (boringtun kennt die Uhrzeit nur daher). Test: `tests/test_wg_gateway.c`.
+
 **Für später gemerkt – Hotspot-Proxy (SOCKS5/HTTP), vor der ersten echten Nutzung beheben** (Nutzer nutzt ihn derzeit nicht, vielleicht künftig; WireGuard-Gateway nicht
 betroffen): (1) `cli_sock_pump_up` endet nach 16 Runden evtl. mit vollem Puffer → POLLIN aus, kein Write-Notify, Upload hängt für immer; Grenze nur vor `recv` prüfen.
 (2) `SocksServer`: kein Zeitlimit vor Login/Anfrage, keine Obergrenze, `stop()` schließt angenommene Sockets nicht; Zeitlimit danach wieder auf 0 (sonst brechen

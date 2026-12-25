@@ -39,8 +39,11 @@ void wg_gw_on_readable(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6
 int wg_gw_take(wg_gw_t *g, const uint8_t *tun_ip, const uint8_t *tun_ip6, const uint8_t *pkt,
                size_t len, uint64_t now_us);
 
-/* WireGuard timers; returns the time of the next call. */
+/* WireGuard timers: about once a second while packets flow, then not until the
+ * next packet (UINT64_MAX), so an idle gateway does not wake the phone.
+ * Returns the time of the next call, like wg_gw_next_tick(). */
 uint64_t wg_gw_tick(wg_gw_t *g, uint64_t now_us);
+uint64_t wg_gw_next_tick(const wg_gw_t *g);
 
 /* X25519 public key of a private key; -1 without WireGuard support. */
 int wg_gw_public_key(const uint8_t priv[32], uint8_t pub[32]);

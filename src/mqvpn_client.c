@@ -5751,9 +5751,16 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
      * it: the tunnel is live and a longer sleep starves BBR pacing. ms <= 0
      * becomes a 1 ms wake at the end. */
 
-    /* WireGuard gateway timers (handshake, rekey) run about once a second.
+    /* WireGuard gateway timers (handshake, rekey), none while it is idle.
      * ms == 0 with next_wake_us set is a sub-millisecond wake: keep it. */
-    if (c->wg && (c->next_wake_us == 0 || ms > 1000)) ms = 1000;
+    if (c->wg) {
+        uint64_t now = client_now_us(c), at = wg_gw_next_tick(c->wg);
+        uint64_t left = at > now ? at - now : 0;
+        if (left > 3600000000ULL) left = 3600000000ULL; /* idle */
+        int wms = (int)(left / 1000) + 1;
+        if (c->next_wake_us == 0) ms = wms < 1000 ? wms : 1000;
+        else if (ms > wms) ms = wms;
+    }
 
     /* During reconnect, wake up for the reconnect timer */
     if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0) {

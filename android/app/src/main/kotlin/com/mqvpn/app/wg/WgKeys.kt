@@ -9,7 +9,6 @@ object WgKeys {
     /** Gateway subnet 10.66.66.0/24 (host order): the phone is .1, device i is .(2+i). */
     const val NET = 0x0A424200
     const val MTU = 1280
-    const val KEEPALIVE_S = 25
 
     fun encode(k: ByteArray): String = Base64.getEncoder().encodeToString(k)
 
@@ -41,6 +40,7 @@ object WgKeys {
             append("PublicKey = $gatewayPub\n")
             append("Endpoint = $endpointHost:$port\n")
             append("AllowedIPs = 0.0.0.0/0, ::/0\n")
-            append("PersistentKeepalive = $KEEPALIVE_S\n")
+            // no PersistentKeepalive: device and phone share the hotspot's network, no NAT to
+            // keep open, and it would wake both every few seconds
         }
 }

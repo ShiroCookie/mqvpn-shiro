@@ -36,11 +36,11 @@ for i in $(seq 1 30); do ip -n lc link show mqvpn0 >/dev/null 2>&1 && break; sle
 ip -n lc route replace 45.10.0.0/24 dev mqvpn0
 sleep 2
 
-# Tablet: WireGuard wie in der App (MTU 1280, Keepalive 25)
+# Tablet: WireGuard wie in der App (MTU 1280, kein Keepalive)
 ip netns exec lt boringtun-cli -f --disable-drop-privileges wgt >/tmp/wgg_bt.log 2>&1 &
 sleep 1
 ip netns exec lt wg set wgt private-key <(echo "$TK") peer "$(echo "$GK" | wg pubkey)" \
-    endpoint 10.50.0.1:51820 allowed-ips 0.0.0.0/0 persistent-keepalive 25
+    endpoint 10.50.0.1:51820 allowed-ips 0.0.0.0/0
 ip -n lt addr add 10.66.66.2/24 dev wgt
 ip -n lt link set wgt mtu 1280 up
 ip -n lt route add 45.10.0.0/24 dev wgt
