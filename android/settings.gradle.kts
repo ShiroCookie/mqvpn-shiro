@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "mqvpn-android"
-include(":sdk-native", ":sdk-runtime", ":sdk-network", ":sdk-core", ":app")
+include(":sdk-native", ":sdk-runtime", ":sdk-network", ":sdk-core", ":app", ":tabconnect")
