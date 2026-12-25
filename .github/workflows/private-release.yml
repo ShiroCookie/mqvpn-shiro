@@ -1,12 +1,15 @@
-# Private fork: build the experimental Android app (org.mqvpn.app.exp) and the
-# Linux server binary, and publish both as a GitHub release.
+# Private fork: build the experimental Android app (org.mqvpn.app.exp), the tablet
+# app (org.mqvpn.tabconnect) and the Linux server binary, and publish them as a
+# GitHub release.
 #
 # Trigger: manual only (Actions -> Private release -> Run workflow, pick the
 # branch). The release tag is the fork's own version (shiroVersion in
 # android/app/build.gradle.kts, e.g. 1.0.0) and is created on the built commit; if a
 # release with that tag exists, its files are replaced. Releases are normal
-# (latest) releases with one APK, so Obtainium (GitHub source + token for the
-# private repo) finds them and compares the tag with the installed versionName.
+# (latest) releases, so Obtainium (GitHub source) finds them and compares the tag
+# with the installed versionName. Two APKs: the phone app mqvpn-<tag>.apk and the
+# tablet's mqvpn-connect-<tag>.apk, so Obtainium needs an APK filter (regular
+# expression): ^mqvpn-[0-9] on the phone, ^mqvpn-connect- on the tablet.
 # No "v" prefix: upstream's release.yml reacts to v* tags.
 #
 # Signing happens in its own job ("sign") after the builds: no compiler, no
@@ -26,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       build:
-        description: 'What to build (linux = server/client binary + desktop GUI, android = APK)'
+        description: 'What to build (linux = server/client binary + desktop GUI, android = both APKs)'
         type: choice
         options: [all, linux, android]
         default: all
@@ -195,16 +198,21 @@ jobs:
           test -f android/sdk-native/prebuilt/arm64-v8a/libmqvpn_wg.a \
             || { echo "::error::WireGuard gateway library missing (Rust build failed?)"; exit 1; }
 
-      - name: Unit tests and APK
+      - name: Unit tests and APKs
         run: |
           cd android
-          ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
+          ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug \
+            :tabconnect:testDebugUnitTest :tabconnect:assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk "../mqvpn-$TAG.apk"
+          cp tabconnect/build/outputs/apk/debug/tabconnect-debug.apk "../mqvpn-connect-$TAG.apk"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: unsigned-apk # so far with the runner's throw-away debug key
-          path: mqvpn-${{ needs.version.outputs.tag }}.apk
+          path: |
+            mqvpn-${{ needs.version.outputs.tag }}.apk
+            mqvpn-connect-${{ needs.version.outputs.tag }}.apk
+          if-no-files-found: error
 
   # The only job with the private keys. It runs nothing from the repo or from
   # any dependency: openssl and the SDK's apksigner on the finished files.
@@ -239,7 +247,7 @@ jobs:
             "$RUNNER_TEMP/update.pub" "$PUB"
           openssl pkeyutl -verify -pubin -keyform DER -inkey "$RUNNER_TEMP/update.pub" -rawin -in "$f" -sigfile "$f.sig"
 
-      - name: Sign the APK
+      - name: Sign the APKs
         if: inputs.build != 'linux'
         env:
           KS_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
@@ -252,13 +260,14 @@ jobs:
           [ -n "$alias" ] || { echo "::error::no key found in the keystore (wrong password?)"; exit 1; }
           want=$(keytool -exportcert -keystore "$ks" -storepass:env KS_PASS -alias "$alias" | sha256sum | cut -d' ' -f1)
           bt=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)
-          apk="out/mqvpn-$TAG.apk"
-          "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --ks-pass env:KS_PASS --key-pass env:KS_PASS "$apk"
-          rm -f "$apk.idsig"
-          # exactly our certificate, and nothing of the debug key left
-          got=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
-          echo "Signing certificate SHA-256: $got"
-          [ "$got" = "$want" ] || { echo "::error::APK certificate is not the keystore's ($want)"; exit 1; }
+          for apk in "out/mqvpn-$TAG.apk" "out/mqvpn-connect-$TAG.apk"; do
+            "$bt/apksigner" sign --ks "$ks" --ks-key-alias "$alias" --ks-pass env:KS_PASS --key-pass env:KS_PASS "$apk"
+            rm -f "$apk.idsig"
+            # exactly our certificate, and nothing of the debug key left
+            got=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/.*certificate SHA-256 digest: //p' | sort -u)
+            echo "$apk signing certificate SHA-256: $got"
+            [ "$got" = "$want" ] || { echo "::error::$apk: certificate is not the keystore's ($want)"; exit 1; }
+          done
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
@@ -317,5 +326,5 @@ jobs:
           fi
           gh release create "$TAG" -R "$GITHUB_REPOSITORY" --latest --verify-tag \
             --title "mqvpn-shiro $TAG" \
-            --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary; mqvpn-shiro-desktop-linux-x86_64.tar.gz has the desktop GUI with the client built in, plus the client for the terminal (unpack, sudo ./install.sh; needs Vulkan, e.g. Mesa, and pkexec) (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
+            --notes "mqvpn-shiro build $TAG (unofficial fork of mqvpn). App: mqvpn-$TAG.apk (org.mqvpn.app.exp, shows as mqvpn-shiro). Tablet on the phone's hotspot: mqvpn-connect-$TAG.apk (connects by itself, see android/tabconnect/README.md). Linux x86_64: mqvpn-linux-x86_64 is server and client in one binary; mqvpn-shiro-desktop-linux-x86_64.tar.gz has the desktop GUI with the client built in, plus the client for the terminal (unpack, sudo ./install.sh; needs Vulkan, e.g. Mesa, and pkexec) (glibc 2.39+, e.g. Debian 13 / Ubuntu 24.04); server update: bash homelab/mqvpn-server-update.sh mqvpn-linux-x86_64" \
             ./*
