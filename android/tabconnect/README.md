@@ -47,7 +47,7 @@ Blick, ob etwas ankam, nur sonst ein Ping. Bildschirm aus: nichts. Statistik mis
 - WLAN und USB-Tethering gleichzeitig: Android wählt den Weg zum Handy selbst, die Suche
   kann dann das falsche Netz treffen.
 - Nur IPv4 zum Handy. Bytes sind WireGuard-Bytes (mit Overhead).
-- Die Leitungen des Handys (WLAN/Mobilfunk: Tempo, Anteil, Laufzeit) zeigt sie erst mit mqvpn ab 1.6.0
+- Die Leitungen des Handys (WLAN/Mobilfunk: Tempo, Laufzeit, Anteil jetzt und seit dem Verbinden des Handys) zeigt sie erst mit mqvpn ab 1.6.0
   auf dem Handy, sonst fehlt der Abschnitt. Es ist der ganze Verkehr des Handy-Tunnels, nicht nur der des Tablets.
 
 ## Bauen

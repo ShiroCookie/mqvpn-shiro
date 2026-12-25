@@ -256,7 +256,7 @@ private fun StatsCard(rates: Rates) {
     val owner = LocalLifecycleOwner.current
     var shown by remember { mutableStateOf<Shown?>(null) }
     var ping by remember { mutableStateOf<Double?>(null) }
-    var lines by remember { mutableStateOf<List<LineRate>?>(null) }
+    var lines by remember { mutableStateOf<PhoneView?>(null) }
 
     LaunchedEffect(linked, s.session) {
         shown = null
@@ -276,7 +276,11 @@ private fun StatsCard(rates: Rates) {
                     val answer = vpn.phoneLines()
                     missed = if (answer == null) missed + 1 else 0
                     // one lost answer is no reason to blink
-                    if (answer != null) lines = calc.add(answer, SystemClock.elapsedRealtime()) else if (missed > 2) lines = null
+                    if (answer != null) {
+                        lines = PhoneView(calc.add(answer.lines, SystemClock.elapsedRealtime()), answer.session)
+                    } else if (missed > 2) {
+                        lines = null
+                    }
                     delay(if (lines != null) PhoneLines.POLL_MS else PhoneLines.RETRY_MS)
                 }
             }
@@ -326,11 +330,13 @@ private fun StatsCard(rates: Rates) {
         val age = (System.currentTimeMillis() - x.handshakeMs).coerceAtLeast(0) / 1000
         Line("Last handshake", if (x.handshakeMs > 0) formatAge(age) else "none yet")
     }
-    lines?.takeIf { it.isNotEmpty() }?.let { l ->
+    lines?.let { l ->
         Card {
             Text("The phone's connections", fontSize = 18.sp)
             Hint("All traffic of the phone's tunnel, its own included")
-            for (r in l) Line(r.line.name, PhoneLines.describe(r))
+            for (r in l.now) Line(r.line.name, PhoneLines.describe(r))
+            if (l.session.isNotEmpty()) Hint("Since the phone connected")
+            for (t in l.session) Line(t.name, PhoneLines.describe(t, l.session))
         }
     }
 }

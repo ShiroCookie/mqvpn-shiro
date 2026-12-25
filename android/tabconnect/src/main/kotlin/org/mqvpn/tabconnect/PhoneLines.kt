@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.mqvpn.tabconnect
 
+import kotlin.math.roundToInt
+
 /** One connection of the phone (Wi-Fi, mobile, …) as its gateway reports it. */
 data class PhoneLine(val id: String, val status: Int, val rx: Long, val tx: Long, val rttMs: Int) {
-    val name get() = when (id.substringBefore('-')) {
-        "wifi" -> "Wi-Fi"
-        "cellular" -> "Mobile"
-        "ethernet" -> "Ethernet"
-        "bluetooth" -> "Bluetooth"
-        else -> id
-    }
+    val name get() = lineName(id.substringBefore('-'))
+}
+
+/** Bytes of one kind of line since the phone connected, networks it left included. */
+data class LineTotal(val kind: String, val rx: Long, val tx: Long) {
+    val name get() = lineName(kind)
+}
+
+data class PhoneAnswer(val lines: List<PhoneLine>, val session: List<LineTotal>)
+
+/** What the screen shows of one answer. */
+data class PhoneView(val now: List<LineRate>, val session: List<LineTotal>)
+
+private fun lineName(kind: String) = when (kind) {
+    "wifi" -> "Wi-Fi"
+    "cellular" -> "Mobile"
+    "ethernet" -> "Ethernet"
+    "bluetooth" -> "Bluetooth"
+    else -> kind
 }
 
 /** [share]: percent of what all lines carry right now, null = idle. */
@@ -49,17 +63,30 @@ class PhoneLines {
         private const val CLOSED = 4
 
         /** Null = not such an answer. Fields added later at the end of a line are ignored. */
-        fun parse(text: String): List<PhoneLine>? {
+        fun parse(text: String): PhoneAnswer? {
             val l = text.trimEnd().lines()
             if (l.first() != ASK) return null
-            return l.drop(1).mapNotNull {
-                val f = it.split(' ')
-                if (f.size < 5) return@mapNotNull null
-                PhoneLine(
-                    f[0], f[1].toIntOrNull() ?: return@mapNotNull null, f[2].toLongOrNull() ?: return@mapNotNull null,
-                    f[3].toLongOrNull() ?: return@mapNotNull null, f[4].toIntOrNull() ?: return@mapNotNull null,
-                )
-            }
+            val (session, lines) = l.drop(1).map { it.split(' ') }.partition { it[0] == "session" }
+            return PhoneAnswer(lines.mapNotNull(::line), session.mapNotNull(::total))
+        }
+
+        private fun total(f: List<String>): LineTotal? {
+            if (f.size < 4) return null
+            return LineTotal(f[1], f[2].toLongOrNull() ?: return null, f[3].toLongOrNull() ?: return null)
+        }
+
+        private fun line(f: List<String>): PhoneLine? {
+            if (f.size < 5) return null
+            return PhoneLine(
+                f[0], f[1].toIntOrNull() ?: return null, f[2].toLongOrNull() ?: return null,
+                f[3].toLongOrNull() ?: return null, f[4].toIntOrNull() ?: return null,
+            )
+        }
+
+        fun describe(t: LineTotal, all: List<LineTotal>): String {
+            val sum = all.sumOf { it.rx + it.tx }
+            val share = if (sum > 0) "   ${((t.rx + t.tx) * 100.0 / sum).roundToInt()} %" else ""
+            return "↓ ${formatBytes(t.rx)}   ↑ ${formatBytes(t.tx)}$share"
         }
 
         fun describe(r: LineRate): String = when (r.line.status) {

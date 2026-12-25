@@ -310,6 +310,12 @@ struct mqvpn_client_s {
     uint64_t health_next_us;
     /* WireGuard gateway (mqvpn_client_wg_start), NULL = off */
     wg_gw_t *wg;
+    /* bytes of path slots since reused, per kind ("wifi" of "wifi-12"); see
+     * line_totals */
+    struct line_total {
+        char kind[16];
+        uint64_t rx, tx;
+    } gone[MQVPN_MAX_PATHS];
     /* Per-path server address (mqvpn_client_set_path_peer): e.g. IPv6 on a
      * network that has it natively while the connection's (xquic's) server
      * address stays IPv4. 0 none, 1 trying, 2 fell back, 3 confirmed. */
@@ -4153,6 +4159,22 @@ add_path_outcome_from_state(path_lifecycle_t s)
     return MQVPN_ADD_PATH_OK;
 }
 
+/* Adds a path's bytes to the total of its kind. A full table (more kinds than
+ * paths) drops them. */
+static void
+line_total_add(struct line_total *t, const path_entry_t *p)
+{
+    size_t n = strcspn(p->name, "-");
+    if (n == 0 || n >= sizeof(t->kind) || (!p->bytes_rx && !p->bytes_tx)) return;
+    for (int i = 0; i < MQVPN_MAX_PATHS; i++, t++) {
+        if (!t->kind[0]) memcpy(t->kind, p->name, n); /* zeroed: terminated */
+        if (strlen(t->kind) != n || memcmp(t->kind, p->name, n) != 0) continue;
+        t->rx += p->bytes_rx;
+        t->tx += p->bytes_tx;
+        return;
+    }
+}
+
 mqvpn_path_handle_t
 mqvpn_client_add_path(mqvpn_client_t *c, const mqvpn_path_desc_t *desc,
                       const mqvpn_path_ops_t *ops, void *transport_ctx,
@@ -4183,12 +4205,14 @@ mqvpn_client_add_path(mqvpn_client_t *c, const mqvpn_path_desc_t *desc,
             break;
         }
     }
+    int reused = idx >= 0;
     if (idx < 0) {
         if (c->n_paths >= MQVPN_MAX_PATHS) return -1;
         idx = c->n_paths++;
     }
 
     path_entry_t *p = &c->paths[idx];
+    if (reused) line_total_add(c->gone, p);
     /* path_entry_init leaves the slot CLOSED_FREE, so EVENT_ADD moves it to
      * PENDING; path_on_add sets the attached/released flags. */
     path_entry_init(p);
@@ -5234,21 +5258,41 @@ wg_inject(void *ctx, const uint8_t *pkt, size_t len)
 
 /* What a gateway device sees of the phone's lines: "mqs1", then one line per
  * path: name, status (mqvpn_path_status_t), bytes received, bytes sent, RTT in
- * ms (0 = unknown). Fields may be added at the end of a line. */
+ * ms (0 = unknown). Then "session <kind> <received> <sent>" per kind of line
+ * since the client started, lines that are gone included. Fields may be added
+ * at the end of a line. */
 static size_t
 wg_stats(void *ctx, char *out, size_t cap)
 {
     mqvpn_path_info_t p[MQVPN_MAX_PATHS];
     int n = 0;
-    mqvpn_client_get_paths((mqvpn_client_t *)ctx, p, MQVPN_MAX_PATHS, &n);
+    const mqvpn_client_t *c = (const mqvpn_client_t *)ctx;
+    mqvpn_client_get_paths(c, p, MQVPN_MAX_PATHS, &n);
     size_t len = (size_t)snprintf(out, cap, NAT_GW_STATS_ASK "\n");
     for (int i = 0; i < n; i++) {
         int w = snprintf(out + len, cap - len, "%s %d %" PRIu64 " %" PRIu64 " %d\n", p[i].name,
                          (int)p[i].status, p[i].bytes_rx, p[i].bytes_tx, p[i].srtt_ms);
-        if (w < 0 || (size_t)w >= cap - len) break; /* whole lines only */
+        if (w < 0 || (size_t)w >= cap - len) return len; /* whole lines only */
+        len += (size_t)w;
+    }
+    struct line_total t[MQVPN_MAX_PATHS];
+    memcpy(t, c->gone, sizeof(t));
+    for (int i = 0; i < c->n_paths; i++) line_total_add(t, &c->paths[i]);
+    for (int i = 0; i < MQVPN_MAX_PATHS && t[i].kind[0]; i++) {
+        int w = snprintf(out + len, cap - len, "session %s %" PRIu64 " %" PRIu64 "\n", t[i].kind,
+                         t[i].rx, t[i].tx);
+        if (w < 0 || (size_t)w >= cap - len) return len;
         len += (size_t)w;
     }
     return len;
+}
+
+/* Test-only: the answer without a gateway */
+MQVPN_INTERNAL
+size_t
+mqvpn_client_test_wg_stats(mqvpn_client_t *c, char *out, size_t cap)
+{
+    return wg_stats(c, out, cap);
 }
 
 int

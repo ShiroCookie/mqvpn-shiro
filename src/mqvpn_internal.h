@@ -374,6 +374,7 @@ MQVPN_INTERNAL void mqvpn_client_test_ready_to_create_path(mqvpn_client_t *c);
 MQVPN_INTERNAL void mqvpn_client_test_release_path_hold(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_force_established(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_set_next_wake_us(mqvpn_client_t *c, uint64_t us);
+MQVPN_INTERNAL size_t mqvpn_client_test_wg_stats(mqvpn_client_t *c, char *out, size_t cap);
 MQVPN_INTERNAL int mqvpn_client_test_set_path_stable_us(mqvpn_client_t *c,
                                                         mqvpn_path_handle_t handle,
                                                         uint64_t stable_since_us,

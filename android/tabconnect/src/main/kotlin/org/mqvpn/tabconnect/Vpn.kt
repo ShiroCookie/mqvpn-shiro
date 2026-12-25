@@ -111,7 +111,7 @@ class Vpn private constructor(private val ctx: Context) {
     }
 
     /** The phone's connections, asked through the tunnel; null = no answer. */
-    suspend fun phoneLines(): List<PhoneLine>? = withContext(Dispatchers.IO) {
+    suspend fun phoneLines(): PhoneAnswer? = withContext(Dispatchers.IO) {
         runCatching {
             DatagramSocket().use { s ->
                 s.soTimeout = 1000

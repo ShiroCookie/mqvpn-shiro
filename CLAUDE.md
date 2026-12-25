@@ -285,7 +285,8 @@ nie aufgetreten. Kotlin-Proxy ohne SDK testen: kotlin-compiler-embeddable + `org
 die `::/0`-Route scheitert, hebt aber Androids eigene Sperre auf. Jetzt dort weder Route noch IPv6-DNS (`MyVpnService.blocksIpv6`/`dnsServers`). Auf einem Gerät mit IPv6-WLAN noch nicht geprüft.
 
 **1.6.0:** mqvpn Connect zeigt die Leitungen des Handys (Tempo, Anteil, Laufzeit). Das Gateway beantwortet UDP `mqs1` an 10.66.66.1:61821 mit Text (`wg_stats` in mqvpn_client.c,
-`NAT_STATS`/`nat_gw_stats_reply`); neue Felder nur ans Zeilenende. Das Tablet fragt alle 2 s, nur solange die Statistik offen ist; ohne Antwort (altes mqvpn) fehlt der Abschnitt.
+`NAT_STATS`/`nat_gw_stats_reply`); neue Felder nur ans Zeilenende.
+Dazu je Leitungsart die Sitzungssumme (`session wifi …`), auch von Leitungen, deren Platz schon neu vergeben ist (`c->gone`, `line_total_add`). Das Tablet fragt alle 2 s, nur solange die Statistik offen ist; ohne Antwort (altes mqvpn) fehlt der Abschnitt.
 
 Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
 

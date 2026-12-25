@@ -3922,6 +3922,37 @@ TEST(reactivate_slot_eligible_rejects_validating)
  * result. Platforms (netmon_try_readd_removed_path) must use it, not public
  * status: a successful activation is VALIDATING, which reads as PENDING. */
 
+TEST(wg_stats_session_keeps_replaced_paths)
+{
+    /* Wi-Fi leaves and returns in the same slot: its first bytes still count */
+    mqvpn_client_t *c = make_test_client();
+    mqvpn_path_desc_t d = {.struct_size = sizeof(d)};
+    uint8_t pkt[100] = {0};
+    char out[1200];
+    ASSERT_EQ(mqvpn_client_connect(c), MQVPN_OK);
+    snprintf(d.iface, sizeof(d.iface), "cellular-7");
+    mqvpn_path_handle_t cell = add_fake_path(c, &d, NULL);
+    snprintf(d.iface, sizeof(d.iface), "wifi-12");
+    mqvpn_path_handle_t w = add_fake_path(c, &d, NULL);
+    mqvpn_client_on_socket_recv(c, cell, pkt, 30, NULL, 0);
+    mqvpn_client_on_socket_recv(c, w, pkt, 100, NULL, 0);
+    ASSERT_EQ(mqvpn_client_drop_path(c, w), MQVPN_OK);
+    ASSERT_EQ(mqvpn_client_on_platform_path_released(c, w), MQVPN_OK);
+    snprintf(d.iface, sizeof(d.iface), "wifi-13");
+    w = add_fake_path(c, &d, NULL);
+    mqvpn_client_on_socket_recv(c, w, pkt, 50, NULL, 0);
+    size_t n = mqvpn_client_test_wg_stats(c, out, sizeof(out));
+    ASSERT_EQ(n, strlen(out));
+    ASSERT_EQ(strstr(out, "\nwifi-13 0 50 0 0\n") != NULL, 1);
+    ASSERT_EQ(strstr(out, "wifi-12") == NULL, 1);
+    ASSERT_EQ(strstr(out, "\nsession cellular 30 0\n") != NULL, 1);
+    ASSERT_EQ(strstr(out, "\nsession wifi 150 0\n") != NULL, 1);
+    /* a short buffer never overflows */
+    for (size_t cap = 6; cap < n; cap++)
+        ASSERT_EQ(mqvpn_client_test_wg_stats(c, out, cap) < cap, 1);
+    mqvpn_client_destroy(c);
+}
+
 TEST(add_path_with_outcome_null_outcome_acts_as_alias)
 {
     /* If outcome==NULL the call must still return a valid handle and not
@@ -6602,6 +6633,7 @@ main(void)
     run_reactivate_path_not_established();
     run_reactivate_slot_eligible_create_wait();
     run_reactivate_slot_eligible_rejects_validating();
+    run_wg_stats_session_keeps_replaced_paths();
     run_add_path_with_outcome_null_outcome_acts_as_alias();
     run_add_path_with_outcome_defers_to_ok_when_multipath_not_ready();
     run_add_path_with_outcome_invalid_args_return_minus_one();
