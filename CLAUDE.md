@@ -264,12 +264,13 @@ Linux-GUI 0.7.0: `guard.rs` (eigene Sperre `MQVPN-GUI-KS` von Apply bis Stop, mq
 `XDG_RUNTIME_DIR`; Update-Neustart mit `--replace`), Test `lab/gui_supervisor_test.py`. GUI hier bauen/testen:
 `CARGO_TARGET_DIR` auf ein vorhandenes target-Verzeichnis legen (Platte knapp).
 
-**1.5.2 (Zug-WLAN, WIFIonICE):** UDP 8443 und WireGuard kamen dort nicht durch, UDP 443 schon (`http=http/3` auf cloudflare.com/cdn-cgi/trace). Router: UDP 443 außen →
-CT 112:8443, TCP 443 bleibt bei Caddy (Caddy ohne h3). Danach stand das WLAN mit MTU 1400 auf „contacting“, mit 1280 kam „Error code -1“ = Server antwortet, aber IPv6 im Tunnel braucht
-innen 1280 (evtl. über Mobilfunk). Auch HTTPS zum Heimserver ging nur
-über Mobilfunk → wahrscheinlicher: Geoblocking/Firewall zu Hause (geoip-shell) sperrt die Zug-IP; große Pakete nur zweiter Verdacht (offen). Client: `mqvpn_config_set_ipv6_optional` (JNI setzt es immer, sonst aus) lässt IPv6 dann weg statt abzubrechen;
-Android sperrt IPv6 selbst, wenn der Tunnel keins hat. Neue MTU-Wahl 1340 (innen 1235, QUIC mit 1200 passt noch; 1280: innen 1175, QUIC im Tunnel fällt auf TCP). Labor, A verwirft Pakete
-> 1340 B: MTU Automatic A 0, A+B 18 Mbit/s; 1340 und 1280 A 43, A+B 74. Offen: MTU je Leitung selbst erkennen (bisher gilt sie für alle Leitungen und nur per Einstellung).
+**1.5.2 (Zug-WLAN, WIFIonICE):** WLAN kam nicht in den Tunnel („contacting“, dann Mobilfunk), auch WireGuard und HTTPS zum Heimserver gingen darüber nicht. Ursache (Feld bestätigt):
+**geoip-shell** zu Hause sperrte die IP des Zuges; `geoip-shell configure -t "<Netz>"` gibt sie frei (ersetzt die alte Liste). Also bei „geht nur über Mobilfunk“ zuerst HTTPS zum
+Heimserver über dasselbe WLAN testen: geht das auch nicht, liegt es an der Firewall, nicht an Port/UDP/MTU. Ob 8443 im Zug offen ist, wurde nach der Freigabe nicht geprüft; seitdem im Router
+zusätzlich UDP 443 außen → CT 112:8443, TCP 443 bleibt bei Caddy. UDP 443 im WLAN prüfen: cloudflare.com/cdn-cgi/trace zeigt `http=http/3`.
+Nebenbei behoben: „Error code -1“ bei MTU 1280 = IPv6 im Tunnel braucht innen 1280. `mqvpn_config_set_ipv6_optional` (JNI setzt es immer, sonst aus) lässt IPv6 dann weg statt abzubrechen;
+Android sperrt IPv6 selbst, wenn der Tunnel keins hat. Neue MTU-Wahl 1340 (innen 1235, QUIC mit 1200 passt noch; 1280: innen 1175, QUIC im Tunnel fällt auf TCP). Labor, Leitung A verwirft
+Pakete > 1340 B: MTU Automatic A 0, A+B 18 Mbit/s; 1340 und 1280 A 43, A+B 74.
 
 **Für später gemerkt – Hotspot-Proxy (SOCKS5/HTTP), vor der ersten echten Nutzung beheben** (Nutzer nutzt ihn derzeit nicht, vielleicht künftig; WireGuard-Gateway nicht
 betroffen): (1) `cli_sock_pump_up` endet nach 16 Runden evtl. mit vollem Puffer → POLLIN aus, kein Write-Notify, Upload hängt für immer; Grenze nur vor `recv` prüfen.
