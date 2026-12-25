@@ -276,12 +276,11 @@ Akku beim WireGuard-Gateway (ebenfalls 1.5.2): neue Tablet-Konfigurationen ohne 
 WireGuard-App leeren). Das Gateway weckte das Handy jede Sekunde, auch ohne Tablet → Timer laufen nur noch bis 20 s nach dem letzten Paket, dann einmal nach 10 min (Schlüssel löschen),
 sonst gar nicht (`wg_gw_next_tick`); vor dem ersten Paket nach einer Pause holt `catch_up` den Timerlauf nach (boringtun kennt die Uhrzeit nur daher). Test: `tests/test_wg_gateway.c`.
 
-**Für später gemerkt – Hotspot-Proxy (SOCKS5/HTTP), vor der ersten echten Nutzung beheben** (Nutzer nutzt ihn derzeit nicht, vielleicht künftig; WireGuard-Gateway nicht
-betroffen): (1) `cli_sock_pump_up` endet nach 16 Runden evtl. mit vollem Puffer → POLLIN aus, kein Write-Notify, Upload hängt für immer; Grenze nur vor `recv` prüfen.
-(2) `SocksServer`: kein Zeitlimit vor Login/Anfrage, keine Obergrenze, `stop()` schließt angenommene Sockets nicht; Zeitlimit danach wieder auf 0 (sonst brechen
-ruhende Verbindungen und UDP ASSOCIATE). (3) `GET http://127.0.0.1…`/Namen auf Loopback erreichen Dienste auf dem Handy: einmal auflösen, Loopback/any ablehnen,
-private Netze erlaubt lassen (NAS). (4) Halb geschlossene Clients können die letzten ≤ 64 KB verlieren (`cli_sock_on_stream_gone`).
-Ebenfalls offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
+Hotspot-Proxy (ebenfalls 1.5.2): `cli_sock_pump_up` hörte nach 16 Runden mit vollem Puffer auf → Upload hing für immer (Labor `lab/socks_lane_test.py`, 24 × 24 MB: vorher 0, jetzt
+24 fertig); Grenze jetzt nur vor `recv`. `SocksServer`: 15 s für Login + Anfrage, höchstens 256 Verbindungen, `stop()` beendet auch angenommene Sockets. Ziel wird einmal aufgelöst
+(`Socks5Session.resolveTarget`), Loopback/0.0.0.0 abgelehnt (SOCKS 2, HTTP 403), private Netze erlaubt. Ende bei langsamem Leser (`cli_sock_on_stream_gone`) nur vorsorglich, im Labor
+nie aufgetreten. Kotlin-Proxy ohne SDK testen: kotlin-compiler-embeddable + `org.robolectric:android-all` von `maven-central.storage-download.googleapis.com/maven2`.
+Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
 
 **Wartet auf Upstream** („neues Release“ → prüfen): unser PR #677 (Leerlauf-Wecker, Branch `fix/server-idle-wakeups` nicht löschen), #676 (redundante Kopien im
 Download → Anruf-/DNS-Kopien in Empfangsrichtung darauf aufbauen), #650 (Zeitfenster für DATAGRAM-Rückstau, würde den DATAGRAM-Teil von AdaptiveBacklog ersetzen), #675.

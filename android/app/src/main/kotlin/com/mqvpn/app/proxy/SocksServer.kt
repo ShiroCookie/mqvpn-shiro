@@ -20,6 +20,7 @@ import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,12 +58,13 @@ class SocksServer(
         Thread(r, "socks-scan").apply { isDaemon = true }
     }
     private val listeners = ConcurrentHashMap<String, Listener>()
-    private val sessions = AtomicInteger()
+    /** Client sockets held here (not the ones the native lane owns). */
+    private val clients = HashSet<Client>()
     private val laneTotal = AtomicInteger()
 
     /** "a.b.c.d:port" of every address currently listened on. */
     val addresses: List<String> get() = listeners.keys.sorted().map { "$it:$port" }
-    val activeSessions: Int get() = sessions.get()
+    val activeSessions: Int get() = synchronized(clients) { clients.size }
     /** CONNECTs handed to the native stream lane since start. */
     val laneConnections: Int get() = laneTotal.get()
     private val httpTotal = AtomicInteger()
@@ -75,9 +77,51 @@ class SocksServer(
 
     fun stop() {
         scanner.shutdownNow()
+        // blocked reads ignore the interrupt of shutdownNow()
+        synchronized(clients) {
+            stopped = true
+            clients.toList()
+        }.forEach { it.shutdown() }
         listeners.values.forEach { it.close() }
         listeners.clear()
         pool.shutdownNow()
+    }
+
+    private var stopped = false
+
+    /** One client socket; [shutdown] ends its session from any thread, [release] closes the fd. */
+    private inner class Client(val fd: FileDescriptor) {
+        private var closed = false
+        private var limit: ScheduledFuture<*>? = null
+
+        /** False = no room or stopped: the caller closes the fd. */
+        fun register(): Boolean = synchronized(clients) { !stopped && clients.size < MAX_CLIENTS && clients.add(this) }
+
+        /** Login and request must be there in time, or silent clients pile up. */
+        fun startLimit() = synchronized(this) {
+            limit = scanner.schedule({ synchronized(this) { if (limit != null) shutdown() } }, LOGIN_LIMIT_S, TimeUnit.SECONDS)
+        }
+
+        /** Cancelled under the lock [shutdown] takes: the socket may go to the native lane next. */
+        fun endLimit() = synchronized(this) {
+            limit?.cancel(false)
+            limit = null
+        }
+
+        fun shutdown() = synchronized(this) {
+            if (!closed) runCatching { Os.shutdown(fd, OsConstants.SHUT_RDWR) }
+        }
+
+        fun close() = release { Os.close(fd) }
+
+        fun release(closeFd: () -> Unit) {
+            synchronized(clients) { clients.remove(this) }
+            synchronized(this) {
+                endLimit()
+                if (!closed) runCatching(closeFd)
+                closed = true
+            }
+        }
     }
 
     private fun rescan() {
@@ -152,14 +196,15 @@ class SocksServer(
                     continue
                 }
                 val clientIp = (peerAddress(cfd) ?: addr)
-                pool.submit { serve(cfd, clientIp) }
+                val client = Client(cfd)
+                if (!client.register() || runCatching { pool.submit { serve(client, clientIp) } }.isFailure) client.close()
             }
         }
 
-        private fun serve(cfd: FileDescriptor, clientIp: InetAddress) {
-            val done = AtomicBoolean(false)
-            sessions.incrementAndGet()
+        private fun serve(client: Client, clientIp: InetAddress) {
+            val cfd = client.fd
             try {
+                client.startLimit()
                 protectFd(cfd)
                 runCatching { Os.setsockoptInt(cfd, OsConstants.IPPROTO_TCP, OsConstants.TCP_NODELAY, 1) }
                 // SOCKS5 starts with 0x05; anything else is an HTTP proxy request
@@ -172,7 +217,11 @@ class SocksServer(
                         // the native side gets its own descriptor; ours is closed below as usual
                         val dupFd = ParcelFileDescriptor.dup(cfd).detachFd()
                         laneTotal.incrementAndGet()
-                        lane(dupFd, a.address, p, http) { back -> pool.submit { fallback(back, a, p, http) } }
+                        lane(dupFd, a.address, p, http) { back ->
+                            if (runCatching { pool.submit { fallback(back, a, p, http) } }.isFailure) {
+                                runCatching { ParcelFileDescriptor.adoptFd(back).close() }
+                            }
+                        }
                         true
                     }
                 }
@@ -183,6 +232,7 @@ class SocksServer(
                         connect = ::connectOut, pool = pool,
                         shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
                         handOff = lane(http = true),
+                        onRequest = { client.endLimit() },
                     ).run()
                     return
                 }
@@ -198,12 +248,12 @@ class SocksServer(
                     pool = pool,
                     shutdownClientOutput = { Os.shutdown(cfd, OsConstants.SHUT_WR) },
                     handOff = lane(http = false),
+                    onRequest = { client.endLimit() },
                 ).run()
             } catch (e: Exception) {
                 Log.d(TAG, "session: ${e.message}")
             } finally {
-                sessions.decrementAndGet()
-                if (done.compareAndSet(false, true)) runCatching { Os.close(cfd) }
+                client.close()
             }
         }
 
@@ -217,9 +267,13 @@ class SocksServer(
     /** The native lane refused (no tunnel / TCP boost off): relay here instead. */
     private fun fallback(fd: Int, addr: InetAddress, port: Int, http: Boolean = false) {
         val pfd = ParcelFileDescriptor.adoptFd(fd)
-        sessions.incrementAndGet()
+        val cfd = pfd.fileDescriptor
+        val client = Client(cfd)
+        if (!client.register()) {
+            runCatching { pfd.close() }
+            return
+        }
         try {
-            val cfd = pfd.fileDescriptor
             val inp = FileInputStream(cfd)
             val out = FileOutputStream(cfd)
             val remote = try {
@@ -237,8 +291,7 @@ class SocksServer(
         } catch (e: Exception) {
             Log.d(TAG, "fallback: ${e.message}")
         } finally {
-            sessions.decrementAndGet()
-            runCatching { pfd.close() }
+            client.release { pfd.close() }
         }
     }
 
@@ -254,6 +307,8 @@ class SocksServer(
 
     companion object {
         private const val TAG = "SocksServer"
+        private const val MAX_CLIENTS = 256
+        private const val LOGIN_LIMIT_S = 15L
         private const val CONNECT_TIMEOUT_MS = 10_000
         /** NetworkCapabilities.NET_CAPABILITY_LOCAL_NETWORK (API 35). */
         private const val NET_CAPABILITY_LOCAL_NETWORK = 36

@@ -41,6 +41,9 @@ class Socks5Session(
      * not touch or close the socket any more (the reply comes from there).
      */
     private val handOff: ((addr: InetAddress, port: Int) -> Boolean)? = null,
+    private val resolve: (String) -> InetAddress = { resolveTarget(it) },
+    /** Login and request are read: the time limit for them ends. */
+    private val onRequest: () -> Unit = {},
 ) {
     /** True once [handOff] took the socket. */
     @Volatile
@@ -86,6 +89,7 @@ class Socks5Session(
         val cmd = inp.readUnsignedByte()
         inp.readUnsignedByte() // RSV
         val (host, port) = readAddress(inp)
+        onRequest()
         when (cmd) {
             CMD_CONNECT -> doConnect(host, port)
             CMD_UDP_ASSOCIATE -> doUdp()
@@ -94,20 +98,18 @@ class Socks5Session(
     }
 
     private fun doConnect(host: String, port: Int) {
-        if (handOff != null) {
-            val addr = try {
-                InetAddress.getByName(host) // system DNS = through the tunnel
-            } catch (e: Exception) {
-                reply(replyFor(e))
-                return
-            }
-            if (handOff.invoke(addr, port)) {
-                handedOff = true
-                return
-            }
+        val addr = try {
+            resolve(host) // system DNS = through the tunnel
+        } catch (e: Exception) {
+            reply(replyFor(e))
+            return
+        }
+        if (handOff?.invoke(addr, port) == true) {
+            handedOff = true
+            return
         }
         val remote = try {
-            connect(host, port)
+            connect(addr.hostAddress!!, port)
         } catch (e: Exception) {
             reply(replyFor(e))
             return
@@ -154,6 +156,7 @@ class Socks5Session(
         const val ATYP_IPV6 = 4
         const val REP_OK = 0
         const val REP_GENERAL_FAILURE = 1
+        const val REP_NOT_ALLOWED = 2
         const val REP_NET_UNREACHABLE = 3
         const val REP_HOST_UNREACHABLE = 4
         const val REP_REFUSED = 5
@@ -178,7 +181,18 @@ class Socks5Session(
             return byteArrayOf(t.toByte()) + b + byteArrayOf((port shr 8).toByte(), port.toByte())
         }
 
+        /**
+         * The address a client asked for. Never this phone itself (loopback, 0.0.0.0):
+         * apps offer services there that trust every caller. Private networks stay
+         * allowed (NAS behind the tunnel). Connect to the result, not to the name again.
+         */
+        fun resolveTarget(host: String): InetAddress = allowed(InetAddress.getByName(host))
+
+        internal fun allowed(a: InetAddress): InetAddress =
+            if (a.isLoopbackAddress || a.isAnyLocalAddress) throw BlockedTargetException() else a
+
         fun replyFor(e: Exception): Int = when (e) {
+            is BlockedTargetException -> REP_NOT_ALLOWED
             is java.net.ConnectException -> REP_REFUSED
             is java.net.NoRouteToHostException -> REP_HOST_UNREACHABLE
             is java.net.UnknownHostException -> REP_HOST_UNREACHABLE
@@ -231,3 +245,6 @@ class Socks5Session(
         }
     }
 }
+
+/** The client asked for the phone itself, see [Socks5Session.resolveTarget]. */
+class BlockedTargetException : IOException("target not allowed")

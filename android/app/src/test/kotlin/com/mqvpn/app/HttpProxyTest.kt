@@ -65,6 +65,16 @@ class HttpProxyTest {
     }
 
     @Test
+    fun thePhoneItselfIsNotATarget() {
+        for (req in listOf("GET http://127.0.0.1:8080/ HTTP/1.1", "GET http://[::1]/ HTTP/1.1", "CONNECT localhost:22 HTTP/1.1")) {
+            val out = ByteArrayOutputStream()
+            HttpProxySession(ByteArrayInputStream("$req\r\n$auth\r\n\r\n".toByteArray()), out, "u", "secret",
+                { _, _ -> error("no connect") }, pool, handOff = { _, _ -> error("no hand-off") }).run()
+            assertTrue(req, out.toString().startsWith("HTTP/1.1 403"))
+        }
+    }
+
+    @Test
     fun hostPortParsing() {
         assertEquals("example.org" to 443, HttpProxySession.splitHostPort("example.org:443", 80))
         assertEquals("::1" to 8443, HttpProxySession.splitHostPort("[::1]:8443", 80))

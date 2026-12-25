@@ -52,7 +52,10 @@ class Socks5Test {
     }
 
     /** A SOCKS5 proxy on loopback using [Socks5Session] (outbound = plain sockets). */
-    private fun proxy(user: String = "tab", pass: String = "secret"): ServerSocket {
+    private fun proxy(
+        user: String = "tab", pass: String = "secret",
+        resolve: (String) -> InetAddress = { InetAddress.getByName(it) }, // the targets here are on loopback
+    ): ServerSocket {
         val ss = ServerSocket(0, 50, lo)
         pool.submit {
             while (!ss.isClosed) {
@@ -62,10 +65,11 @@ class Socks5Test {
                         Socks5Session(
                             c.getInputStream(), c.getOutputStream(), user, pass,
                             connect = { h, p -> Socket().apply { connect(InetSocketAddress(h, p), 3000) } },
-                            udpAssociate = { ip -> UdpRelay(lo, ip, {}, pool) },
+                            udpAssociate = { ip -> UdpRelay(lo, ip, {}, pool, resolve = resolve) },
                             clientIp = c.inetAddress,
                             pool = pool,
                             shutdownClientOutput = { c.shutdownOutput() },
+                            resolve = resolve,
                         ).run()
                     }
                 }
@@ -116,6 +120,7 @@ class Socks5Test {
                 connect = { _, _ -> error("must not connect here") },
                 udpAssociate = null, clientIp = s.inetAddress, pool = pool,
                 handOff = { a, p -> got.put(a to p); true },
+                resolve = { InetAddress.getByName(it) },
             ).also { it.run() }
             // the lane owns the socket now: the session left it open
             s.getOutputStream().write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
@@ -129,6 +134,21 @@ class Socks5Test {
             assertTrue(session!!.handedOff)
         }
         ss.close()
+    }
+
+    @Test
+    fun `the phone itself is not a target`() {
+        val echo = upperEcho()
+        val px = proxy(resolve = { Socks5Session.resolveTarget(it) })
+        for (h in listOf("127.0.0.1", "127.8.8.8", "0.0.0.0")) Socket(lo, px.localPort).use { c ->
+            c.soTimeout = 5000
+            assertEquals(0, greet(c, "tab", "secret"))
+            assertEquals(h, 2, request(c, 1, InetAddress.getByName(h), echo.localPort)[1].toInt())
+        }
+        for (h in listOf("::1", "::", "::ffff:127.0.0.1", "localhost")) {
+            assertTrue(h, runCatching { Socks5Session.resolveTarget(h) }.isFailure)
+        }
+        assertEquals("192.168.1.5", Socks5Session.resolveTarget("192.168.1.5").hostAddress) // NAS
     }
 
     @Test

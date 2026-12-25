@@ -35,7 +35,9 @@ class HttpProxySession(
     private val shutdownClientOutput: () -> Unit = { output.close() },
     /** Native lane for CONNECT (see [Socks5Session]); true = it owns the socket now. */
     private val handOff: ((addr: InetAddress, port: Int) -> Boolean)? = null,
-    private val resolve: (String) -> InetAddress = { InetAddress.getByName(it) },
+    private val resolve: (String) -> InetAddress = { Socks5Session.resolveTarget(it) },
+    /** Login and request are read: the time limit for them ends. */
+    private val onRequest: () -> Unit = {},
 ) {
     @Volatile
     var handedOff = false
@@ -54,6 +56,7 @@ class HttpProxySession(
                 output.flush()
                 return
             }
+            onRequest()
             if (parts[0].equals("CONNECT", ignoreCase = true)) connectTunnel(parts[1])
             else forward(parts[0], parts[1], parts[2], headers)
         } catch (_: IOException) {
@@ -88,19 +91,13 @@ class HttpProxySession(
 
     private fun connectTunnel(target: String) {
         val (host, port) = splitHostPort(target, 443) ?: return status(400, "Bad Request")
-        if (handOff != null) {
-            val addr = try {
-                resolve(host)
-            } catch (_: Exception) {
-                return status(502, "Bad Gateway")
-            }
-            if (handOff.invoke(addr, port)) {
-                handedOff = true
-                return
-            }
+        val addr = target(host) ?: return
+        if (handOff?.invoke(addr, port) == true) {
+            handedOff = true
+            return
         }
         val remote = try {
-            connect(host, port)
+            connect(addr.hostAddress!!, port)
         } catch (_: Exception) {
             return status(502, "Bad Gateway")
         }
@@ -118,8 +115,9 @@ class HttpProxySession(
         }
         val port = if (uri.port > 0) uri.port else 80
         val path = (uri.rawPath?.ifEmpty { "/" } ?: "/") + (uri.rawQuery?.let { "?$it" } ?: "")
+        val addr = target(uri.host) ?: return
         val remote = try {
-            connect(uri.host, port)
+            connect(addr.hostAddress!!, port)
         } catch (_: Exception) {
             return status(502, "Bad Gateway")
         }
@@ -139,6 +137,14 @@ class HttpProxySession(
             r.getOutputStream().write(out.toString().toByteArray(Charsets.ISO_8859_1))
             Socks5Session.relay(input, output, r, pool, shutdownClientOutput)
         }
+    }
+
+    /** The resolved destination; null = refused, and the client has its answer. */
+    private fun target(host: String): InetAddress? = try {
+        resolve(host)
+    } catch (e: Exception) {
+        if (e is BlockedTargetException) status(403, "Forbidden") else status(502, "Bad Gateway")
+        null
     }
 
     private fun status(code: Int, text: String) {

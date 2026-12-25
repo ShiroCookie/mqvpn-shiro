@@ -32,7 +32,7 @@ class UdpRelay(
     private val clientIp: InetAddress,
     protect: (DatagramSocket) -> Unit,
     private val pool: ExecutorService,
-    private val resolve: (String) -> InetAddress = { InetAddress.getByName(it) },
+    private val resolve: (String) -> InetAddress = { Socks5Session.resolveTarget(it) },
     /** Destination ports dropped silently (QUIC block: 443). */
     private val blockedPorts: Set<Int> = emptySet(),
     private val nativeUdp: NativeUdp? = null,

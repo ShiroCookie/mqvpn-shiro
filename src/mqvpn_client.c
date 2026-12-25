@@ -2582,7 +2582,7 @@ cli_sock_maybe_finish(cli_sock_flow_t *f)
 static void
 cli_sock_pump_up(cli_sock_flow_t *f)
 {
-    for (int loops = 0; !f->dead && f->established && loops < CLI_SOCK_UP_LOOPS; loops++) {
+    for (int reads = 0; !f->dead && f->established;) {
         if (!f->stream) return;
         if (f->up_off < f->up_len) {
             ssize_t n = xqc_h3_request_send_body(f->stream->h3_request, f->up + f->up_off,
@@ -2599,6 +2599,9 @@ cli_sock_pump_up(cli_sock_flow_t *f)
             continue;
         }
         if (!f->fd_eof) {
+            /* stop only here, with the buffer empty: POLLIN calls again. With
+             * a full one neither POLLIN nor a write notify would. */
+            if (reads++ >= CLI_SOCK_UP_LOOPS) return;
             ssize_t n = recv(f->fd, f->up, sizeof(f->up), 0);
             if (n > 0) {
                 f->up_len = (size_t)n;
@@ -2709,6 +2712,12 @@ cli_sock_on_stream_gone(cli_stream_t *stream)
         cli_sock_socks_reply_now(f->fd, 1);
     else if (!f->established && (f->flags & MQVPN_STREAM_HTTP_REPLY) && f->fd >= 0)
         cli_sock_http_reply_now(f->fd, 0);
+    /* the server is done but its last bytes still wait for a slow reader:
+     * POLLOUT sends them, then the flow ends (cli_sock_maybe_finish) */
+    if (f->h3_fin && f->dn_off < f->dn_len && !f->dead) {
+        f->fd_eof = f->up_fin_sent = 1;
+        return;
+    }
     cli_sock_kill(f, 0);
 }
 
