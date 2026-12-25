@@ -2251,6 +2251,14 @@ cli_check_ipv6_mtu(cli_conn_t *conn, int mtu)
                                              conn->tx.peer_reorder_supported,
                                          0);
     if (!conn->addr6_assigned || mtu >= IPV6_MIN_MTU) return 0;
+    if (c->config.ipv6_optional && c->state != MQVPN_STATE_ESTABLISHED &&
+        c->state != MQVPN_STATE_TUNNEL_READY) {
+        /* before the platform hears of the address, so it never uses it */
+        conn->addr6_assigned = 0;
+        c->has_v6 = 0;
+        LOG_W(c, "no IPv6 in the tunnel: packets too small (inner MTU %d < 1280)", mtu);
+        return 0;
+    }
     LOG_E(c, "IPv6 requires an inner MTU of at least 1280 (available=%d)", mtu);
     cli_fail_conn(conn, MQVPN_ERR_INVALID_ARG);
     return -1;

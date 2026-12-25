@@ -264,6 +264,13 @@ Linux-GUI 0.7.0: `guard.rs` (eigene Sperre `MQVPN-GUI-KS` von Apply bis Stop, mq
 `XDG_RUNTIME_DIR`; Update-Neustart mit `--replace`), Test `lab/gui_supervisor_test.py`. GUI hier bauen/testen:
 `CARGO_TARGET_DIR` auf ein vorhandenes target-Verzeichnis legen (Platte knapp).
 
+**1.5.2 (Zug-WLAN, WIFIonICE):** UDP 8443 und WireGuard kamen dort nicht durch, UDP 443 schon (`http=http/3` auf cloudflare.com/cdn-cgi/trace). Router: UDP 443 außen →
+CT 112:8443, TCP 443 bleibt bei Caddy (Caddy ohne h3). Danach stand das WLAN mit MTU 1400 auf „contacting“, mit 1280 kam „Error code -1“ = Server antwortet, aber IPv6 im Tunnel braucht
+innen 1280 (evtl. über Mobilfunk). Auch HTTPS zum Heimserver ging nur
+über Mobilfunk → wahrscheinlicher: Geoblocking/Firewall zu Hause (geoip-shell) sperrt die Zug-IP; große Pakete nur zweiter Verdacht (offen). Client: `mqvpn_config_set_ipv6_optional` (JNI setzt es immer, sonst aus) lässt IPv6 dann weg statt abzubrechen;
+Android sperrt IPv6 selbst, wenn der Tunnel keins hat. Neue MTU-Wahl 1340 (innen 1235, QUIC mit 1200 passt noch; 1280: innen 1175, QUIC im Tunnel fällt auf TCP). Labor, A verwirft Pakete
+> 1340 B: MTU Automatic A 0, A+B 18 Mbit/s; 1340 und 1280 A 43, A+B 74. Offen: MTU je Leitung selbst erkennen (bisher gilt sie für alle Leitungen und nur per Einstellung).
+
 **Für später gemerkt – Hotspot-Proxy (SOCKS5/HTTP), vor der ersten echten Nutzung beheben** (Nutzer nutzt ihn derzeit nicht, vielleicht künftig; WireGuard-Gateway nicht
 betroffen): (1) `cli_sock_pump_up` endet nach 16 Runden evtl. mit vollem Puffer → POLLIN aus, kein Write-Notify, Upload hängt für immer; Grenze nur vor `recv` prüfen.
 (2) `SocksServer`: kein Zeitlimit vor Login/Anfrage, keine Obergrenze, `stop()` schließt angenommene Sockets nicht; Zeitlimit danach wieder auf 0 (sonst brechen
@@ -292,7 +299,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.1`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.2`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); signiert wird seit 1.5.1 im eigenen Job `sign` (nur dort liegen die Schlüssel, dort läuft kein Build-Code; `apksigner` ersetzt die Debug-Signatur und prüft das Zertifikat; Desktop: `openssl`), die GUI bekommt nur den öffentlichen Schlüssel aus Job `update-key`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh

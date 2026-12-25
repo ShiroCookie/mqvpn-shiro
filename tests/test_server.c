@@ -1654,11 +1654,13 @@ TEST(server_path_mtu_negotiated)
 }
 
 static int g_small_client_path_mtu;
+static int g_small_client_v6_optional;
 static void
 tweak_small_path_mtu(mqvpn_config_t *cfg)
 {
     ASSERT_EQ(mqvpn_config_set_reconnect(cfg, 0, 0), MQVPN_OK);
     ASSERT_EQ(mqvpn_config_set_path_mtu(cfg, g_small_client_path_mtu), MQVPN_OK);
+    ASSERT_EQ(mqvpn_config_set_ipv6_optional(cfg, g_small_client_v6_optional), MQVPN_OK);
     ASSERT_EQ(mqvpn_config_set_reorder_enabled(cfg, g_lb_server_reorder), MQVPN_OK);
     if (g_lb_server_reorder != MQVPN_REORDER_OFF)
         ASSERT_EQ(mqvpn_config_set_tun_mtu(cfg, 1280), MQVPN_OK);
@@ -1723,6 +1725,37 @@ TEST(client_path_mtu_v6_minimum)
     }
     g_lb_server_v6 = 0;
     g_lb_server_path_mtu = 0;
+    g_lb_server_reorder = MQVPN_REORDER_OFF;
+}
+
+/* ipv6_optional: too small for IPv6 brings the tunnel up without it; with
+ * room, IPv6 stays. */
+TEST(client_small_path_mtu_drops_v6)
+{
+    static const struct {
+        int path_mtu, reorder, has_v6, mtu;
+    } cases[] = {
+        {1280, 0, 0, 1182},
+        {1280, 1, 0, 1182 - MQVPN_REORDER_HDR_LEN},
+        {1340, 1, 0, 1242 - MQVPN_REORDER_HDR_LEN},
+        {1378 + MQVPN_REORDER_HDR_LEN, 1, 1, 1280},
+    };
+    g_small_client_v6_optional = 1;
+    g_lb_server_v6 = 1;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        loopback_t lb;
+        g_small_client_path_mtu = cases[i].path_mtu;
+        g_lb_server_reorder = cases[i].reorder ? MQVPN_REORDER_ON : MQVPN_REORDER_OFF;
+        loopback_setup(&lb, tweak_small_path_mtu);
+        loopback_pump_until(&lb, done_established, 10000);
+        ASSERT_EQ(g_cli_tunnel_ready_called, 1);
+        ASSERT_EQ(g_cli_tunnel_closed_count, 0);
+        ASSERT_EQ(g_cli_tunnel_info.has_v6, cases[i].has_v6);
+        ASSERT_EQ(g_cli_tunnel_info.mtu, cases[i].mtu);
+        loopback_teardown(&lb);
+    }
+    g_small_client_v6_optional = 0;
+    g_lb_server_v6 = 0;
     g_lb_server_reorder = MQVPN_REORDER_OFF;
 }
 
@@ -4550,6 +4583,7 @@ main(void)
     run_server_client_info_bytes_tx_is_sent_bytes();
     run_server_path_mtu_negotiated();
     run_client_path_mtu_v6_minimum();
+    run_client_small_path_mtu_drops_v6();
     run_server_reorder_mtu_only_when_negotiated();
     run_server_get_interest_wakes_for_reorder_gap_deadline();
     run_client_get_interest_wakes_for_reorder_gap_deadline();

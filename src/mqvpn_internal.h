@@ -163,6 +163,7 @@ struct mqvpn_config_s {
     int pmtud;    /* 1 = discover the path MTU, path_mtu is the upper bound */
     int ack_any_path; /* client: 1 = ACK-only packets on the lowest-RTT path */
     int path_health;  /* client: 1 = park paths that turn bad (see path_health.c) */
+    int ipv6_optional;    /* 1 = no room for IPv6: tunnel without it (default 0: fail) */
     int adaptive_backlog; /* 1 = stream backlog cap follows the path rate (default 1) */
     int idle_sleep;       /* client: 1 = idle SLEEPY paths close while the screen is off */
     int small_udp_copies; /* client: 1 = small low-rate UDP (calls, DNS) on every path */

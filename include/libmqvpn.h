@@ -776,6 +776,13 @@ MQVPN_API int mqvpn_config_set_small_udp_copies(mqvpn_config_t *cfg, int enable)
  * ~150-250 ms behind a parallel download at phone speeds. 0 = fixed cap. */
 MQVPN_API int mqvpn_config_set_adaptive_backlog(mqvpn_config_t *cfg, int enable);
 
+/* Client only. What to do when the server assigns an IPv6 address but the
+ * packets are too small for IPv6's 1280 bytes inside the tunnel (a small
+ * PathMTU, for a network that drops larger ones). 0 (default) = fail with
+ * MQVPN_ERR_INVALID_ARG. 1 = come up without IPv6 (tunnel info has_v6 = 0);
+ * only for a platform that keeps IPv6 from going around such a tunnel. */
+MQVPN_API int mqvpn_config_set_ipv6_optional(mqvpn_config_t *cfg, int enable);
+
 /* ─── Flow-aware reorder shim config ───
  *
  * The setters only store values; cross-field rules (cap a power of two,

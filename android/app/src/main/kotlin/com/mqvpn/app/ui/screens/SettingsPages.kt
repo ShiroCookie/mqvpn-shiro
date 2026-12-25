@@ -376,7 +376,8 @@ fun AdvancedScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onNavigate
 private val MTU_OPTIONS = listOf(
     Triple(0, "Automatic", "Full-size packets (default)"),
     Triple(1400, "1400", "If some networks connect but nothing loads"),
-    Triple(1280, "1280", "Smallest — only if the server gives no IPv6 address"),
+    Triple(1340, "1340", "For Wi-Fi that drops large packets, e.g. on trains; no IPv6 in the tunnel"),
+    Triple(1280, "1280", "Smallest, if 1340 does not help; no IPv6, some apps fall back from QUIC to TCP"),
 )
 
 @Composable

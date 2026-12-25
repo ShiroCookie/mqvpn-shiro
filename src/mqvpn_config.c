@@ -723,6 +723,14 @@ mqvpn_config_set_adaptive_backlog(mqvpn_config_t *cfg, int enable)
 }
 
 int
+mqvpn_config_set_ipv6_optional(mqvpn_config_t *cfg, int enable)
+{
+    if (!cfg) return MQVPN_ERR_INVALID_ARG;
+    cfg->ipv6_optional = enable ? 1 : 0;
+    return MQVPN_OK;
+}
+
+int
 mqvpn_config_set_path_health(mqvpn_config_t *cfg, int enable)
 {
     if (!cfg) return MQVPN_ERR_INVALID_ARG;
