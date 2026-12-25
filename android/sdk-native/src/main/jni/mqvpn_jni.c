@@ -606,8 +606,8 @@ JNI_FN(configNew)(JNIEnv *env, jobject thiz)
     (void)env;
     (void)thiz;
     mqvpn_config_t *cfg = mqvpn_config_new();
-    /* Android blocks an IP version the VPN has no address for (and the app
-     * routes ::/0 into the tunnel where it would not), so nothing leaks. */
+    /* Android blocks an IP version the VPN has no address, route or DNS server
+     * for; the app must add none then (MyVpnService.blocksIpv6), or IPv6 leaks. */
     if (cfg) mqvpn_config_set_ipv6_optional(cfg, 1);
     return (jlong)(intptr_t)cfg;
 }

@@ -29,9 +29,20 @@ class MyVpnServiceTest {
     @Test
     fun `an IPv6 DNS server keeps IPv6 blocked on a tunnel without it`() {
         val c = MqvpnConfig(serverAddress = "1.2.3.4", authKey = "k")
-        assertFalse(MyVpnService.blocksIpv6(c))
-        assertTrue(MyVpnService.blocksIpv6(c.copy(killSwitch = true)))
-        assertTrue(MyVpnService.blocksIpv6(c.copy(dnsServers = listOf("9.9.9.9", "2620:fe::fe"))))
+        assertFalse(MyVpnService.blocksIpv6(c, 1400))
+        assertTrue(MyVpnService.blocksIpv6(c.copy(killSwitch = true), 1400))
+        assertTrue(MyVpnService.blocksIpv6(c.copy(dnsServers = listOf("9.9.9.9", "2620:fe::fe")), 1280))
+    }
+
+    @Test
+    fun `a tunnel too small for IPv6 gets no IPv6 entry at all`() {
+        val c = MqvpnConfig(serverAddress = "1.2.3.4", authKey = "k", killSwitch = true, dnsServers = listOf("9.9.9.9", "2620:fe::fe"))
+        val info = TunnelInfo("10.0.0.2", 24, "10.0.0.1", 24, mtu = 1235)
+        assertFalse(MyVpnService.blocksIpv6(c, info.mtu))
+        assertEquals(listOf("9.9.9.9"), MyVpnService.dnsServers(c, info))
+        val only6 = MyVpnService.dnsServers(c.copy(dnsServers = listOf("2620:fe::fe")), info)
+        assertTrue(only6.isNotEmpty() && only6.none { ':' in it })
+        assertEquals(c.dnsServers, MyVpnService.dnsServers(c, info.copy(mtu = 1400)))
     }
 
     @Test

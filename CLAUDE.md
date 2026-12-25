@@ -281,6 +281,9 @@ Hotspot-Proxy (ebenfalls 1.5.2): `cli_sock_pump_up` hörte nach 16 Runden mit vo
 24 fertig); Grenze jetzt nur vor `recv`. `SocksServer`: 15 s für Login + Anfrage, höchstens 256 Verbindungen, `stop()` beendet auch angenommene Sockets. Ziel wird einmal aufgelöst
 (`Socks5Session.resolveTarget`), Loopback/0.0.0.0 abgelehnt (SOCKS 2, HTTP 403), private Netze erlaubt. Ende bei langsamem Leser (`cli_sock_on_stream_gone`) nur vorsorglich, im Labor
 nie aufgetreten. Kotlin-Proxy ohne SDK testen: kotlin-compiler-embeddable + `org.robolectric:android-all` von `maven-central.storage-download.googleapis.com/maven2`.
+**1.5.3 (Sicherheitsprüfung):** Tunnel ohne IPv6 mit TUN-MTU < 1280 (Wahl 1340/1280) + Kill-Switch oder IPv6-DNS ließ IPv6 am VPN vorbei: Linux hat auf so einem Interface kein IPv6,
+die `::/0`-Route scheitert, hebt aber Androids eigene Sperre auf. Jetzt dort weder Route noch IPv6-DNS (`MyVpnService.blocksIpv6`/`dnsServers`). Auf einem Gerät mit IPv6-WLAN noch nicht geprüft.
+
 Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
 
 **Wartet auf Upstream** („neues Release“ → prüfen): unser PR #677 (Leerlauf-Wecker, Branch `fix/server-idle-wakeups` nicht löschen), #676 (redundante Kopien im
@@ -304,7 +307,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
 
 - Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.2`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.5.3`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); signiert wird seit 1.5.1 im eigenen Job `sign` (nur dort liegen die Schlüssel, dort läuft kein Build-Code; `apksigner` ersetzt die Debug-Signatur und prüft das Zertifikat; Desktop: `openssl`), die GUI bekommt nur den öffentlichen Schlüssel aus Job `update-key`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh

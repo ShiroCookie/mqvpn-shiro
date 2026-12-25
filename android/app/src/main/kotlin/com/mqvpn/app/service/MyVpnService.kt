@@ -162,11 +162,11 @@ class MyVpnService : MqvpnVpnService() {
         if (info.hasV6 && ip6 != null) {
             builder.addAddress(ip6, info.prefix6)
             builder.addRoute("::", 0)
-        } else if (blocksIpv6(config)) {
+        } else if (blocksIpv6(config, info.mtu)) {
             builder.addRoute("::", 0)
         }
 
-        config.dnsServers.forEach { builder.addDnsServer(it) }
+        dnsServers(config, info).forEach { builder.addDnsServer(it) }
         for (pkg in config.excludedApps) {
             if (pkg == packageName) continue
             try {
@@ -450,9 +450,22 @@ class MyVpnService : MqvpnVpnService() {
         /**
          * Whether a tunnel without IPv6 still takes the IPv6 default route, so that no IPv6 goes around it.
          * Android blocks a family the VPN has nothing of, but an IPv6 DNS server alone lifts that block.
+         *
+         * Not below 1280 bytes: Linux has no IPv6 on such an interface, so the route fails, yet it still
+         * lifts Android's block, and IPv6 would go around the VPN. Without any IPv6 entry the block holds.
          */
-        internal fun blocksIpv6(config: MqvpnConfig): Boolean =
-            config.killSwitch || config.dnsServers.any { ':' in it }
+        internal fun blocksIpv6(config: MqvpnConfig, mtu: Int): Boolean =
+            mtu >= IPV6_MIN_MTU && (config.killSwitch || config.dnsServers.any { ':' in it })
+
+        /** The DNS servers for this tunnel; no IPv6 ones where they would lift Android's block (see [blocksIpv6]). */
+        internal fun dnsServers(config: MqvpnConfig, info: TunnelInfo): List<String> {
+            if (info.hasV6 || info.mtu >= IPV6_MIN_MTU) return config.dnsServers
+            val v4 = config.dnsServers.filter { ':' !in it }
+            // without any, names would be asked outside the tunnel
+            return if (v4.isEmpty() && config.dnsServers.isNotEmpty()) MqvpnConfig.DEFAULT_DNS else v4
+        }
+
+        private const val IPV6_MIN_MTU = 1280
 
         private const val TAG = "MqvpnService"
         private const val CHANNEL_ID = "mqvpn_vpn"
