@@ -115,6 +115,7 @@ struct platform_ctx {
     int server_pin_unscoped;
     char server_ip_str[INET6_ADDRSTRLEN];
     int server_port;
+    int server_pin_rule; /* Linux: the server pin is a policy rule */
     int has_v6;
 
     /* DNS */
