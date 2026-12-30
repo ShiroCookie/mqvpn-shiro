@@ -38,6 +38,14 @@ android {
         }
     }
 
+    buildTypes {
+        release { // what private-release.yml ships and signs
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
     buildFeatures {
         compose = true
     }

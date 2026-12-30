@@ -201,14 +201,14 @@ jobs:
       - name: Unit tests and APKs
         run: |
           cd android
-          ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug \
-            :tabconnect:testDebugUnitTest :tabconnect:assembleDebug
-          cp app/build/outputs/apk/debug/app-debug.apk "../mqvpn-$TAG.apk"
-          cp tabconnect/build/outputs/apk/debug/tabconnect-debug.apk "../mqvpn-connect-$TAG.apk"
+          ./gradlew --no-daemon :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleFork \
+            :tabconnect:testDebugUnitTest :tabconnect:assembleRelease
+          cp app/build/outputs/apk/fork/app-fork-unsigned.apk "../mqvpn-$TAG.apk"
+          cp tabconnect/build/outputs/apk/release/tabconnect-release-unsigned.apk "../mqvpn-connect-$TAG.apk"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: unsigned-apk # so far with the runner's throw-away debug key
+          name: unsigned-apk
           path: |
             mqvpn-${{ needs.version.outputs.tag }}.apk
             mqvpn-connect-${{ needs.version.outputs.tag }}.apk

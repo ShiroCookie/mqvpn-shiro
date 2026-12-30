@@ -77,7 +77,20 @@ android {
                 signingConfig = signingConfigs.getByName("release")
             }
         }
+        // What the fork ships (private-release.yml signs it): same app id as debug, so it
+        // updates the installed app, but optimized. A debug build runs Compose unoptimized
+        // and compiles the packet loop (sdk-native's reactor and JNI) with -O0.
+        create("fork") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".exp"
+            matchingFallbacks += "release"
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = null
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
     }
+    sourceSets.getByName("fork").res.directories += "src/debug/res" // the name "mqvpn-shiro"
 
     buildFeatures {
         compose = true
@@ -91,7 +104,8 @@ android {
 // The fork's builds: versionName = shiroVersion, versionCode = 1.2.3 -> 10203. That is
 // above every older "0.24.0-expNN" build (upstream code * 100 + NN, last 5237).
 androidComponents {
-    onVariants(selector().withBuildType("debug")) { variant ->
+    onVariants { variant ->
+        if (variant.buildType != "debug" && variant.buildType != "fork") return@onVariants
         val (major, minor, patch) = shiroVersion.split('.').map { it.toInt() }
         require(minor < 100 && patch < 100) { "shiroVersion $shiroVersion: parts must stay below 100" }
         variant.outputs.forEach {
