@@ -125,9 +125,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material:material-icons-extended")
-    implementation("androidx.activity:activity-compose:1.13.0")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
 
     // Hilt
     implementation("com.google.dagger:hilt-android:2.61")
@@ -138,11 +138,11 @@ dependencies {
     // DataStore
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     // QR codes for the WireGuard gateway's device setup
-    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.zxing:core:3.6.0")
 
     // Test
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20250517") // android.jar's org.json is only a stub in JVM tests
+    testImplementation("org.json:json:20261213") // android.jar's org.json is only a stub in JVM tests
     testImplementation("io.mockk:mockk:1.14.13")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
 }
