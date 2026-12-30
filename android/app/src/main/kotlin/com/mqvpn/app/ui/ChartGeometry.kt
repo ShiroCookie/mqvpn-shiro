@@ -46,6 +46,13 @@ private fun <S, T> List<S>.withGaps(wallMs: (S) -> Long, map: (S) -> T?): List<T
 private fun xFor(wallMs: Long, nowMs: Long, w: Float): Float =
     (wallMs - (nowMs - CHART_WINDOW_MS)).toFloat() / CHART_WINDOW_MS * w
 
+/** The part of the chart that [startMs]..[endMs] covers, null = outside the window. */
+fun bandX(startMs: Long, endMs: Long, nowMs: Long, w: Float): ClosedFloatingPointRange<Float>? {
+    val a = xFor(startMs, nowMs, w).coerceIn(0f, w)
+    val b = xFor(endMs, nowMs, w).coerceIn(0f, w)
+    return if (b > a) a..b else null
+}
+
 private fun gridYs(h: Float) = listOf(0f, h / 2, h)
 
 fun rateChart(

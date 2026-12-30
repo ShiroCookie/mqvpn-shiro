@@ -21,6 +21,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -80,5 +81,42 @@ class SessionRecorderTest {
 
         scope.cancel()
         dir.deleteRecursively()
+    }
+
+    @Test
+    fun theLiveSessionKeepsItsTotalsWhenALineGoesAndOverAReconnect() = runTest {
+        val state = MutableStateFlow<MqvpnState>(MqvpnState.Disconnected)
+        val paths = MutableStateFlow<List<PathInfo>>(emptyList())
+        val scope = CoroutineScope(StandardTestDispatcher(testScheduler))
+        val rec = SessionRecorder(
+            state, MutableStateFlow(VpnStats()), paths, flowOf(DemoSettings()),
+            SessionHistoryStore(Files.createTempDirectory("rec").toFile()), scope, { testScheduler.currentTime }, { testScheduler.currentTime * 1_000_000 },
+        )
+        rec.start(); runCurrent()
+        state.value = MqvpnState.Connected(info); runCurrent()
+        paths.value = listOf(PathInfo(1, 1, "wifi-1", 100, 1_000, 40), PathInfo(2, 1, "cellular-2", 200, 2_000, 50))
+        advanceTimeBy(1_001); runCurrent()
+        assertEquals(3_000, rec.live.value!!.record.bytesRx)
+
+        paths.value = listOf(PathInfo(2, 1, "cellular-2", 200, 2_500, 50)) // the Wi-Fi and its counter are gone
+        advanceTimeBy(1_001); runCurrent()
+        assertEquals(3_500, rec.live.value!!.record.bytesRx)
+        assertEquals("Wi-Fi", rec.live.value!!.interruptions.single().line)
+
+        state.value = MqvpnState.Reconnecting(ReconnectInfo(1)); runCurrent()
+        paths.value = emptyList()
+        advanceTimeBy(4_000)
+        state.value = MqvpnState.Connected(info); runCurrent()
+        paths.value = listOf(PathInfo(1, 1, "cellular-3", 10, 50, 50))
+        advanceTimeBy(1_001); runCurrent()
+        val live = rec.live.value!!
+        assertEquals(3_550, live.record.bytesRx)
+        assertEquals(1, live.record.reconnects)
+        val out = live.interruptions.first { it.line == null }
+        assertEquals(4_000, out.endMs!! - out.startMs)
+
+        state.value = MqvpnState.Disconnected; runCurrent()
+        assertNull(rec.live.value)
+        scope.cancel()
     }
 }

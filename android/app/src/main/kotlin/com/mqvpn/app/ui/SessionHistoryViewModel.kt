@@ -18,5 +18,7 @@ class SessionHistoryViewModel @Inject constructor(
     /** Finished sessions, newest first. */
     val history: StateFlow<List<SessionRecord>> = recorder.history
 
+    val live: StateFlow<com.mqvpn.app.history.LiveSession?> = recorder.live
+
     fun clear() = recorder.clear()
 }

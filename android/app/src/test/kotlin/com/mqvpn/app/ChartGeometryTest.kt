@@ -99,4 +99,11 @@ class ChartGeometryTest {
         assertNull(rate(2_000)[1])
         assertEquals(2, rate(1_400).size)
     }
+
+    @Test
+    fun outageBandIsCutToTheWindow() {
+        val now = 100_000L
+        assertEquals(0f..100f, com.mqvpn.app.ui.bandX(now - 60_000, now - 20_000, now, 300f))
+        assertNull(com.mqvpn.app.ui.bandX(now - 60_000, now - 40_000, now, 300f))
+    }
 }

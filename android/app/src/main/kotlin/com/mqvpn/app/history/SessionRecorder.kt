@@ -68,6 +68,12 @@ class SessionRecorder(
     /** Finished sessions, newest first. */
     val history: StateFlow<List<SessionRecord>> = _history.asStateFlow()
 
+    private val _live = MutableStateFlow<LiveSession?>(null)
+
+    /** The running session, null = none. */
+    val live: StateFlow<LiveSession?> = _live.asStateFlow()
+
+    private var interruptions = InterruptionLog()
     private var current: SessionAccumulator? = null
     private var ticker: Job? = null
     private var wasConnected = false
@@ -101,8 +107,11 @@ class SessionRecorder(
             is MqvpnState.Connected -> {
                 if (current == null) {
                     val cfg = settings.firstOrNull()
+                    interruptions = InterruptionLog()
                     current = SessionAccumulator(clock(), cfg?.serverAddress.orEmpty(), cfg?.let(::modeLabel).orEmpty())
                 }
+                interruptions.onTunnelBack(clock())
+                publishLive()
                 wasConnected = true
                 if (ticker?.isActive != true) ticker = scope.launch { tickLoop() }
             }
@@ -110,12 +119,14 @@ class SessionRecorder(
                 stopTicker()
                 if (wasConnected) current?.onReconnect()
                 wasConnected = false
+                tunnelLost()
             }
             is MqvpnState.Connecting -> {
                 // mid-session handshake: keep the session, pause sampling
                 stopTicker()
                 current?.pause()
                 wasConnected = false
+                tunnelLost()
             }
             is MqvpnState.Disconnected -> finish(EndReason.DISCONNECTED, null)
             is MqvpnState.Error -> finish(EndReason.ERROR, s.error.message)
@@ -127,6 +138,7 @@ class SessionRecorder(
         wasConnected = false
         val acc = current ?: return // never got connected: nothing to record
         current = null
+        _live.value = null
         // Last sample: catches the bytes since the final tick. If the service already
         // zeroed the metrics, the counters read that as a reset and keep their totals.
         acc.onTick(nanoClock(), stats.value, paths.value)
@@ -140,6 +152,8 @@ class SessionRecorder(
             val seenStats = stats.value
             val seenPaths = paths.value
             current?.onTick(nanoClock(), seenStats, seenPaths)
+            if (seenPaths.isNotEmpty()) interruptions.onPaths(seenPaths, clock())
+            publishLive()
             if (++n % CHECKPOINT_EVERY_TICKS == 0) {
                 current?.let { store.saveOngoing(it.snapshot(clock(), EndReason.INTERRUPTED)) }
             }
@@ -150,6 +164,16 @@ class SessionRecorder(
                 combine(stats, paths) { s, p -> s != seenStats || p != seenPaths }.first { it }
             }
         }
+    }
+
+    private fun tunnelLost() {
+        if (current == null) return // still the first connect
+        interruptions.onTunnelLost(clock())
+        publishLive()
+    }
+
+    private fun publishLive() {
+        _live.value = current?.let { LiveSession(it.snapshot(clock(), EndReason.INTERRUPTED), interruptions.items()) }
     }
 
     private fun stopTicker() {
