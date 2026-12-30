@@ -3,6 +3,7 @@
 
 package com.mqvpn.sdk.core
 
+import com.mqvpn.sdk.core.model.PathDetail
 import android.util.Log
 import com.mqvpn.sdk.core.internal.ReorderPlan
 import com.mqvpn.sdk.core.internal.TunnelCallbacks
@@ -124,7 +125,19 @@ class MqvpnTunnel internal constructor(
             dgramLost = arr[4],
             dgramAcked = arr[5],
             srttMs = arr[6].toInt(),
+            lanePktsTcp = arr[7],
+            lanePktsDgram = arr[8],
+            lanePktsRaw = arr[9],
+            tcpFlowsActive = arr[10],
+            tcpFlowsTotal = arr[11],
         )
+    }
+
+    fun getPathDetails(): List<PathDetail> {
+        val a = live(null) { NativeBridge.getPathDetails(it) } ?: return emptyList()
+        return (0..a.size - 8 step 8).map { i ->
+            PathDetail(a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5], a[i + 6], a[i + 7])
+        }
     }
 
     fun getPaths(): List<PathInfo> {

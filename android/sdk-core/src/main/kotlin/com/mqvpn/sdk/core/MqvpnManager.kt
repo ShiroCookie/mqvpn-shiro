@@ -29,6 +29,7 @@ class MqvpnManager(private val context: Context) {
     val vpnState: StateFlow<MqvpnState> = SessionStore.state.asStateFlow()
     val stats: StateFlow<VpnStats> = SessionStore.stats.asStateFlow()
     val paths: StateFlow<List<PathInfo>> = SessionStore.paths.asStateFlow()
+    val pathDetails: StateFlow<List<com.mqvpn.sdk.core.model.PathDetail>> = SessionStore.pathDetails.asStateFlow()
     val reorderStats: StateFlow<ReorderStats> = SessionStore.reorderStats.asStateFlow()
     val negotiated: StateFlow<Negotiated> = SessionStore.negotiated.asStateFlow()
     val serverLookup: StateFlow<ServerLookup> = SessionStore.serverLookup.asStateFlow()

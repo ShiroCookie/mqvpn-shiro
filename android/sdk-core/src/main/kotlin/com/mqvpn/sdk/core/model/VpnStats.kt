@@ -14,4 +14,10 @@ data class VpnStats(
     val dgramLost: Long = 0,
     val dgramAcked: Long = 0,
     val srttMs: Int = 0,
+    /** TCP boost: packets sent through the TCP lane, as datagrams and raw; its open and all connections. */
+    val lanePktsTcp: Long = 0,
+    val lanePktsDgram: Long = 0,
+    val lanePktsRaw: Long = 0,
+    val tcpFlowsActive: Long = 0,
+    val tcpFlowsTotal: Long = 0,
 )

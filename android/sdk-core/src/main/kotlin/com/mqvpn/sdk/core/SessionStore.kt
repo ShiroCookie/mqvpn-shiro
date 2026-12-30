@@ -3,6 +3,7 @@
 
 package com.mqvpn.sdk.core
 
+import com.mqvpn.sdk.core.model.PathDetail
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.Negotiated
 import com.mqvpn.sdk.core.model.PathInfo
@@ -24,6 +25,7 @@ internal object SessionStore {
     val state = MutableStateFlow<MqvpnState>(MqvpnState.Disconnected)
     val stats = MutableStateFlow(VpnStats())
     val paths = MutableStateFlow<List<PathInfo>>(emptyList())
+    val pathDetails = MutableStateFlow<List<PathDetail>>(emptyList())
     val reorderStats = MutableStateFlow(ReorderStats())
     val negotiated = MutableStateFlow(Negotiated())
     val serverLookup = MutableStateFlow(ServerLookup())
@@ -60,6 +62,7 @@ internal object SessionStore {
     fun resetMetrics() {
         stats.value = VpnStats()
         paths.value = emptyList()
+        pathDetails.value = emptyList()
         reorderStats.value = ReorderStats()
         negotiated.value = Negotiated()
         serverLookup.value = ServerLookup()

@@ -138,8 +138,10 @@ internal class Session(
             lastReorderStatsMs = now
             val reorder = t.getReorderStats()
             val negotiated = t.getNegotiated()
+            val details = t.getPathDetails()
             SessionStore.publish(service) {
                 reorderStats.value = reorder
+                pathDetails.value = details
                 this.negotiated.value = negotiated
             }
         }

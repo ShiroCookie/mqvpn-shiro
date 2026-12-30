@@ -299,9 +299,16 @@ object NativeBridge {
 
     /**
      * mqvpn_client_get_stats(client) → LongArray:
-     * [bytesTx, bytesRx, dgramSent, dgramRecv, dgramLost, dgramAcked, srttMs]
+     * [bytesTx, bytesRx, dgramSent, dgramRecv, dgramLost, dgramAcked, srttMs,
+     *  pktsLaneTcp, pktsLaneDgram, pktsLaneRaw, tcpFlowsActive, tcpFlowsTotal]
      */
     external fun getStats(client: Long): LongArray?
+
+    /**
+     * mqvpn_client_get_path_stats(client) → LongArray, 8 values per path that is up:
+     * [handle, srttUs, minRttUs, cwnd, bytesInFlight, pktSent, pktRecv, pktLost]
+     */
+    external fun getPathDetails(client: Long): LongArray?
 
     /**
      * mqvpn_client_get_paths(client) → Array of Object arrays.

@@ -1456,7 +1456,8 @@ JNI_FN(getState)(JNIEnv *env, jobject thiz, jlong client)
 
 /*
  * getStats(client) → LongArray:
- * [bytesTx, bytesRx, dgramSent, dgramRecv, dgramLost, dgramAcked, srttMs]
+ * [bytesTx, bytesRx, dgramSent, dgramRecv, dgramLost, dgramAcked, srttMs,
+ *  pktsLaneTcp, pktsLaneDgram, pktsLaneRaw, tcpFlowsActive, tcpFlowsTotal]
  */
 JNIEXPORT jlongArray JNICALL
 JNI_FN(getStats)(JNIEnv *env, jobject thiz, jlong client)
@@ -1469,14 +1470,49 @@ JNI_FN(getStats)(JNIEnv *env, jobject thiz, jlong client)
     int rc = mqvpn_client_get_stats((const mqvpn_client_t *)(intptr_t)client, &stats);
     if (rc != MQVPN_OK) return NULL;
 
-    jlong values[7] = {
+    jlong values[12] = {
         (jlong)stats.bytes_tx,   (jlong)stats.bytes_rx,   (jlong)stats.dgram_sent,
         (jlong)stats.dgram_recv, (jlong)stats.dgram_lost, (jlong)stats.dgram_acked,
         (jlong)stats.srtt_ms,
+        (jlong)stats.pkts_lane_tcp,    (jlong)stats.pkts_lane_dgram,
+        (jlong)stats.pkts_lane_raw,    (jlong)stats.tcp_flows_active,
+        (jlong)stats.tcp_flows_total,
     };
 
-    jlongArray arr = (*env)->NewLongArray(env, 7);
-    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 7, values);
+    jlongArray arr = (*env)->NewLongArray(env, 12);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, 12, values);
+    return arr;
+}
+
+/*
+ * getPathDetails(client) → LongArray, 8 per path that is up, in getPaths order:
+ * [handle, srttUs, minRttUs, cwnd, bytesInFlight, pktSent, pktRecv, pktLost]
+ */
+JNIEXPORT jlongArray JNICALL
+JNI_FN(getPathDetails)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)thiz;
+    mqvpn_client_path_stats_t ps[MQVPN_MAX_PATHS];
+    int n = 0;
+    if (mqvpn_client_get_path_stats((const mqvpn_client_t *)(intptr_t)client, ps,
+                                    sizeof(ps[0]), MQVPN_MAX_PATHS, &n) != MQVPN_OK)
+        return NULL;
+    jlong v[8 * MQVPN_MAX_PATHS];
+    jsize k = 0;
+    for (int i = 0; i < n; i++) {
+        const mqvpn_path_stats_t *s = &ps[i].stats;
+        if (s->cwnd == 0) continue; /* not live */
+        v[k++] = (jlong)ps[i].handle;
+        v[k++] = (jlong)s->srtt_us;
+        v[k++] = (jlong)s->min_rtt_us;
+        v[k++] = (jlong)s->cwnd;
+        v[k++] = (jlong)s->bytes_in_flight;
+        v[k++] = (jlong)s->pkt_sent;
+        v[k++] = (jlong)s->pkt_recv;
+        v[k++] = (jlong)s->pkt_lost;
+    }
+    jlongArray arr = (*env)->NewLongArray(env, k);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, k, v);
     return arr;
 }
 
