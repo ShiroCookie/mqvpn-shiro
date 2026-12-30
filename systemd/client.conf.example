@@ -27,7 +27,8 @@ Scheduler = wlb
 # Override the server's scheduler with Scheduler above for this client's downloads
 # (needs AllowClientScheduler = true on the server):
 # RequestServerScheduler = true
-# Congestion control (bbr2|bbr|cubic|none)
+# Congestion control (bbr2|bbr2-strict|bbr|cubic|none); bbr2 tolerates radio
+# loss up to 10%, bbr2-strict is the original
 # CC = bbr2
 # Path = eth0
 # Path = wlan0

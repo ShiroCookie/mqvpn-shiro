@@ -188,6 +188,7 @@ class DemoSettingsTest {
     fun `redundant mode sends with bbr, otherwise the default bbr2`() {
         assertEquals(MqvpnConfig.CongestionControl.BBR, DemoSettings(redundantEnabled = true).toMqvpnConfig().cc)
         assertEquals(MqvpnConfig.CongestionControl.BBR2, DemoSettings(redundantEnabled = false).toMqvpnConfig().cc)
+        assertEquals(MqvpnConfig.CongestionControl.BBR2_STRICT, DemoSettings(lossTolerant = false).toMqvpnConfig().cc)
     }
 
     @Test

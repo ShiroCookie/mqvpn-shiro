@@ -64,7 +64,8 @@ _Static_assert(MQVPN_PATH_PENDING == 0 && MQVPN_PATH_ACTIVE == 1 &&
 _Static_assert(MQVPN_SCHED_MINRTT == 0 && MQVPN_SCHED_WLB == 1 &&
                    MQVPN_SCHED_BACKUP_FEC == 2 && MQVPN_SCHED_WLB_UDP_PIN == 3,
                "MqvpnConfig.Scheduler");
-_Static_assert(MQVPN_CC_BBR2 == 0 && MQVPN_CC_BBR == 1 && MQVPN_CC_CUBIC == 2,
+_Static_assert(MQVPN_CC_BBR2 == 0 && MQVPN_CC_BBR == 1 && MQVPN_CC_CUBIC == 2 &&
+                   MQVPN_CC_BBR2_STRICT == 4,
                "MqvpnConfig.CongestionControl");
 _Static_assert(MQVPN_LOG_DEBUG == 0 && MQVPN_LOG_INFO == 1 && MQVPN_LOG_WARN == 2 &&
                    MQVPN_LOG_ERROR == 3,

@@ -79,6 +79,8 @@ data class DemoSettings(
     val socksPass: String = "",
     /** Find the packet size each connection carries; the server must enable it too. */
     val pmtud: Boolean = false,
+    /** Keep the speed up to 10 % packet loss, in both directions (the server from 1.7.2 on takes it over). */
+    val lossTolerant: Boolean = true,
     /** The tunnel's DNS servers as typed, comma-separated; blank = the [MqvpnConfig] default. */
     val dnsServers: String = "",
 ) {
@@ -251,7 +253,11 @@ data class DemoSettings(
             },
             requestServerScheduler = schedulerChoice() != SchedulerChoice.DEFAULT,
             // bbr2 slows a path down after random losses, which can leave it too slow for its full copy.
-            cc = if (redundantEnabled) MqvpnConfig.CongestionControl.BBR else MqvpnConfig.CongestionControl.BBR2,
+            cc = when {
+                redundantEnabled -> MqvpnConfig.CongestionControl.BBR
+                lossTolerant -> MqvpnConfig.CongestionControl.BBR2
+                else -> MqvpnConfig.CongestionControl.BBR2_STRICT
+            },
         )
         return if (dns.isEmpty()) config else config.copy(dnsServers = dns)
     }
@@ -367,6 +373,7 @@ fun DemoSettings.recommended(): DemoSettings = applySplitChoice(SplitChoice.LOW_
     pathHealth = true,
     idleSleep = true,
     smallUdpCopies = true,
+    lossTolerant = true,
     pathMtu = 0,
     socksBlockQuic = if (socksEnabled) true else socksBlockQuic,
 )

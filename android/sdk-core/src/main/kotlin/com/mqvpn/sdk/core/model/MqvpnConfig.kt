@@ -210,6 +210,8 @@ data class MqvpnConfig(
         BBR2(0),
         BBR(1),
         CUBIC(2),
+        /** BBR2 as published: slows down on any loss, where [BBR2] tolerates up to 10 %. */
+        BBR2_STRICT(4),
     }
 
     @Serializable

@@ -1675,7 +1675,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
 
     char auth_value[300];
 
-    xqc_http_header_t hdrs[10] = {
+    xqc_http_header_t hdrs[11] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -1734,7 +1734,16 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdr_count++;
         c->hold_extra_paths = 1;
     }
-    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 10};
+    if (mqvpn_cc_is_bbr2(c->config.cc)) {
+        const char *cn = mqvpn_cc_to_name(c->config.cc);
+        hdrs[hdr_count].name = (struct iovec){.iov_base = MQVPN_CC_HDR_NAME,
+                                              .iov_len = sizeof(MQVPN_CC_HDR_NAME) - 1};
+        hdrs[hdr_count].value =
+            (struct iovec){.iov_base = (void *)cn, .iov_len = strlen(cn)};
+        hdrs[hdr_count].flags = 0;
+        hdr_count++;
+    }
+    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 11};
 
     ssize_t ret = xqc_h3_request_send_headers(req, &headers, 0);
     if (ret < 0) {

@@ -111,6 +111,7 @@ class SettingsRepositoryTest {
             autoReconnect = false,
             scheduler = "WLB",
             pmtud = true,
+            lossTolerant = false,
             dnsServers = "9.9.9.9, 2620:fe::fe",
         )
 
@@ -273,6 +274,7 @@ class SettingsRepositoryTest {
             autoReconnect = false,
             scheduler = "WLB",
             pmtud = true,
+            lossTolerant = false,
             dnsServers = "9.9.9.9, 2620:fe::fe",
         )
 

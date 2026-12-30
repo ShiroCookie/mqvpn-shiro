@@ -207,6 +207,14 @@ test_propagation_cc(void)
     mqvpn_build_conn_settings(&in, &cs);
     ASSERT_PTR_EQ(cs.cong_ctrl_callback.xqc_cong_ctl_init, xqc_bbr2_cb.xqc_cong_ctl_init);
     ASSERT_EQ(cs.cc_params.cc_optimization_flags,
+              XQC_BBR2_FLAG_RTTVAR_COMPENSATION | XQC_BBR2_FLAG_FAST_CONVERGENCE |
+                  XQC_BBR2_FLAG_LOSS_TOLERANT);
+
+    /* the original BBR2: same, without the loss tolerance */
+    in.cc = MQVPN_CC_BBR2_STRICT;
+    mqvpn_build_conn_settings(&in, &cs);
+    ASSERT_PTR_EQ(cs.cong_ctrl_callback.xqc_cong_ctl_init, xqc_bbr2_cb.xqc_cong_ctl_init);
+    ASSERT_EQ(cs.cc_params.cc_optimization_flags,
               XQC_BBR2_FLAG_RTTVAR_COMPENSATION | XQC_BBR2_FLAG_FAST_CONVERGENCE);
 
     /* BBR — RTT-variance compensation, as BBR2 */
@@ -630,8 +638,8 @@ test_hybrid_stream_frame_cap(void)
 static int
 test_bbr2_flag_opt_outs(void)
 {
-    const uint32_t both =
-        XQC_BBR2_FLAG_RTTVAR_COMPENSATION | XQC_BBR2_FLAG_FAST_CONVERGENCE;
+    const uint32_t both = XQC_BBR2_FLAG_RTTVAR_COMPENSATION |
+                          XQC_BBR2_FLAG_FAST_CONVERGENCE | XQC_BBR2_FLAG_LOSS_TOLERANT;
 
     for (int side = 0; side < 2; side++) {
         xqc_conn_settings_t cs;
@@ -647,16 +655,18 @@ test_bbr2_flag_opt_outs(void)
 
         in.disable_bbr2_fast_convergence = true;
         mqvpn_build_conn_settings(&in, &cs);
-        ASSERT_EQ(cs.cc_params.cc_optimization_flags, XQC_BBR2_FLAG_RTTVAR_COMPENSATION);
+        ASSERT_EQ(cs.cc_params.cc_optimization_flags,
+                  XQC_BBR2_FLAG_RTTVAR_COMPENSATION | XQC_BBR2_FLAG_LOSS_TOLERANT);
 
         in.disable_bbr2_fast_convergence = false;
         in.disable_bbr2_rttvar_compensation = true;
         mqvpn_build_conn_settings(&in, &cs);
-        ASSERT_EQ(cs.cc_params.cc_optimization_flags, XQC_BBR2_FLAG_FAST_CONVERGENCE);
+        ASSERT_EQ(cs.cc_params.cc_optimization_flags,
+                  XQC_BBR2_FLAG_FAST_CONVERGENCE | XQC_BBR2_FLAG_LOSS_TOLERANT);
 
         in.disable_bbr2_fast_convergence = true;
         mqvpn_build_conn_settings(&in, &cs);
-        ASSERT_EQ(cs.cc_params.cc_optimization_flags, 0);
+        ASSERT_EQ(cs.cc_params.cc_optimization_flags, XQC_BBR2_FLAG_LOSS_TOLERANT);
         ASSERT_PTR_EQ(cs.cong_ctrl_callback.xqc_cong_ctl_init,
                       xqc_bbr2_cb.xqc_cong_ctl_init);
 

@@ -30,7 +30,8 @@
     X(MQVPN_CC_BBR2, "bbr2")   \
     X(MQVPN_CC_BBR, "bbr")     \
     X(MQVPN_CC_CUBIC, "cubic") \
-    X(MQVPN_CC_NONE, "none")
+    X(MQVPN_CC_NONE, "none")   \
+    X(MQVPN_CC_BBR2_STRICT, "bbr2-strict")
 
 #define MQVPN_REINJ_LIST(X)             \
     X(MQVPN_REINJ_OFF, "off")           \
@@ -97,6 +98,18 @@ mqvpn_cc_from_name(const char *s)
     if (strcmp(s, str) == 0) return (int)(enum_val);
     MQVPN_CC_LIST(MQVPN_CC_FROM_NAME_CASE)
 #undef MQVPN_CC_FROM_NAME_CASE
+    return -1;
+}
+
+/* Like mqvpn_sched_from_name_n(), for CC names. */
+static inline int
+mqvpn_cc_from_name_n(const char *s, size_t len)
+{
+    if (!s) return -1;
+#define MQVPN_CC_FROM_NAME_N_CASE(enum_val, str) \
+    if (len == sizeof(str) - 1 && memcmp(s, str, len) == 0) return (int)(enum_val);
+    MQVPN_CC_LIST(MQVPN_CC_FROM_NAME_N_CASE)
+#undef MQVPN_CC_FROM_NAME_N_CASE
     return -1;
 }
 
@@ -200,6 +213,15 @@ case enum_val: break;
 
 /* CONNECT-IP header that carries the scheduler name (request and response). */
 #define MQVPN_SCHED_HDR_NAME "mqvpn-scheduler"
+/* CONNECT-IP request header: "bbr2" or "bbr2-strict", how the server's BBR2
+ * should treat loss toward this client. A server on another CC ignores it. */
+#define MQVPN_CC_HDR_NAME "mqvpn-cc"
+
+static inline int
+mqvpn_cc_is_bbr2(int cc)
+{
+    return cc == (int)MQVPN_CC_BBR2 || cc == (int)MQVPN_CC_BBR2_STRICT;
+}
 
 typedef enum {
     MQVPN_SCHED_NEG_NONE = 0, /* no request header: nothing to do */

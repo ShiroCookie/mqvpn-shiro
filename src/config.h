@@ -81,7 +81,7 @@ typedef struct mqvpn_file_config_s {
     char scheduler[16];
     int allow_client_scheduler;   /* server */
     int request_server_scheduler; /* client */
-    char cc[16]; /* congestion control: bbr2 (default), bbr, cubic, none */
+    char cc[16]; /* congestion control: bbr2 (default), bbr2-strict, bbr, cubic, none */
 
     char reinjection[16];                    /* "off" | "deadline" | "idle" */
     int reinjection_srtt_factor_pct;         /* deadline mode only; [100,1000] */

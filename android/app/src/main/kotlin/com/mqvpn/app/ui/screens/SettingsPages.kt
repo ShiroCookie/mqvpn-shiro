@@ -283,6 +283,11 @@ fun AdvancedScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onNavigate
                         s.pathHealth, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(pathHealth = v) } }
                     ToggleRow(
+                        "Keep speed despite packet loss",
+                        "Wi-Fi and mobile data lose packets without being full. Off: slows down on every loss. Downloads need server 1.7.2 or newer",
+                        s.lossTolerant, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(lossTolerant = v) } }
+                    ToggleRow(
                         "Copy call and DNS packets",
                         "Sends the small packets of calls, games and DNS on every connection, so a hiccup on one isn't heard (upload only, a few kbit/s extra)",
                         s.smallUdpCopies, editable, last = true,

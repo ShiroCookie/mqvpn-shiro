@@ -10,6 +10,7 @@ This branch adds to the upstream Android app:
 | **Interruptions and technical details**: when the tunnel or a line went away and for how long, outages marked in the charts; latency, loss, send window and packets per line | `Interruptions.kt`, `StatsScreen.kt` | On |
 | **Wi-Fi / cellular statistics**: live split of the running connection, split bar and per-link down/up/active time per session, usage card for today / 7 / 30 days incl. cellular data | `UsageSummary.kt`, `UsageCards.kt` | On |
 | **Measurement recording**: one minute of speed, delay, window and loss per connection plus CPU load, as text to share; no server, addresses, network names or keys in it | `Measurement.kt`, `MeasurementCard.kt` | On request |
+| **Keep speed despite packet loss**: BBR2 slows down only from 10 % loss on, not on every lost packet; the app sets it for uploads and asks the server (1.7.2 or newer, `AllowClientScheduler = true`) to do the same for downloads | `patches/xquic/0002`, `svr_apply_client_cc`, `DemoSettings.lossTolerant` | On |
 
 The `fork` build (optimized, what the releases ship) and the debug build install as **`org.mqvpn.app.exp`** ("mqvpn-shiro") next to the
 F-Droid app.

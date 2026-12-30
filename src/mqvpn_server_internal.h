@@ -35,6 +35,7 @@ typedef struct {
     int has_sched_hdr; /* request carried mqvpn-scheduler */
     const char *sched; /* raw value, not NUL-terminated */
     size_t sched_len;
+    int cc; /* mqvpn-cc: MQVPN_CC_BBR2 or _STRICT, -1 = none or not usable */
     int has_reorder_hdr; /* request advertised mqvpn-reorder. Applied only by
                           * the request that establishes the CONNECT-IP tunnel,
                           * so a rejected duplicate cannot change the live one. */

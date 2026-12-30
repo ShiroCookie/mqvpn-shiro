@@ -78,6 +78,7 @@ class MqvpnConfigTest {
         assertEquals(0, MqvpnConfig.CongestionControl.BBR2.native)
         assertEquals(1, MqvpnConfig.CongestionControl.BBR.native)
         assertEquals(2, MqvpnConfig.CongestionControl.CUBIC.native)
+        assertEquals(4, MqvpnConfig.CongestionControl.BBR2_STRICT.native)
     }
 
     @Test

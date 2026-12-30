@@ -1126,6 +1126,7 @@ svr_notify_client_connected(mqvpn_server_t *s, svr_conn_t *conn, uint32_t ip_off
 
 static void svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
                                     const svr_req_headers_t *hdrs);
+static void svr_apply_client_cc(mqvpn_server_t *s, svr_conn_t *conn, int cc);
 
 static int
 svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
@@ -1144,6 +1145,7 @@ svr_masque_send_response(xqc_h3_request_t *h3_request, svr_stream_t *stream,
     /* Only a connection that gets the 200 may swap its scheduler; the echo
      * below carries the post-swap value. */
     svr_negotiate_scheduler(s, conn, req_hdrs);
+    svr_apply_client_cc(s, conn, req_hdrs->cc);
 
     /* 1. Send 200 response headers */
     xqc_http_header_t resp_hdrs[5] = {
@@ -1296,6 +1298,7 @@ svr_parse_request_headers(mqvpn_server_t *s, xqc_http_headers_t *headers,
                           svr_req_headers_t *out)
 {
     memset(out, 0, sizeof(*out));
+    out->cc = -1;
 
     for (int i = 0; i < (int)headers->count; i++) {
         xqc_http_header_t *h = &headers->headers[i];
@@ -1335,6 +1338,11 @@ svr_parse_request_headers(mqvpn_server_t *s, xqc_http_headers_t *headers,
             out->has_sched_hdr = 1;
             out->sched = (const char *)h->value.iov_base;
             out->sched_len = h->value.iov_len;
+        }
+        if (h->name.iov_len == sizeof(MQVPN_CC_HDR_NAME) - 1 &&
+            memcmp(h->name.iov_base, MQVPN_CC_HDR_NAME, h->name.iov_len) == 0) {
+            int cc = mqvpn_cc_from_name_n(h->value.iov_base, h->value.iov_len);
+            out->cc = mqvpn_cc_is_bbr2(cc) ? cc : -1;
         }
         if (mqvpn_reorder_header_match(h->name.iov_base, h->name.iov_len,
                                        h->value.iov_base, h->value.iov_len)) {
@@ -1489,6 +1497,27 @@ svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
     }
     LOG_I(s, "client requested scheduler %s: not applied (%s), using %s (user=%s)",
           req_name, reason, mqvpn_sched_to_name(conn->tx.sched), conn->username);
+}
+
+/* How BBR2 treats loss toward this client, as the client asked (mqvpn-cc).
+ * AllowClientScheduler covers it too. */
+static void
+svr_apply_client_cc(mqvpn_server_t *s, svr_conn_t *conn, int cc)
+{
+    if (cc < 0 || cc == (int)s->config.cc) return;
+    if (!s->config.allow_client_scheduler || !mqvpn_cc_is_bbr2(s->config.cc)) {
+        LOG_I(s, "client requested %s: not applied, using %s (user=%s)",
+              mqvpn_cc_to_name((mqvpn_cc_t)cc), mqvpn_cc_to_name(s->config.cc),
+              conn->username);
+        return;
+    }
+    xqc_conn_settings_t cs = {0};
+    if (cc == (int)MQVPN_CC_BBR2)
+        cs.cc_params.cc_optimization_flags = XQC_BBR2_FLAG_LOSS_TOLERANT;
+    xqc_conn_reapply_settings(xqc_h3_conn_get_xqc_conn(conn->tx.h3_conn), &cs,
+                              XQC_CONN_REAPPLY_BBR2_LOSS);
+    LOG_I(s, "client requested %s: applied (user=%s)", mqvpn_cc_to_name((mqvpn_cc_t)cc),
+          conn->username);
 }
 
 /* CONNECT-IP request: header-phase handling (validate, auth, 200 response).
