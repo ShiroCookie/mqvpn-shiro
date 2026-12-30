@@ -125,7 +125,30 @@ data class DemoSettings(
     private fun excludedTokens(): List<String> =
         excludedRoutes.split(',', ' ', ';', '\n').map { it.trim() }.filter { it.isNotEmpty() }
 
-    data class WgDevice(val name: String, val priv: String, val pub: String)
+    data class WgDevice(val name: String, val priv: String, val pub: String) {
+        val empty get() = priv.isBlank()
+    }
+
+    /**
+     * Devices by slot: slot i has the fixed address .(2+i), which is also in the device's own
+     * config. A removed device therefore leaves its slot empty (priv ""), with a key nobody
+     * has as a stand-in, instead of moving the ones after it to other addresses.
+     */
+    fun wgSlots(): List<WgDevice> = wgDevices.split(';').mapNotNull { e ->
+        val f = e.split('|')
+        if (f.size == 3 && f[2].isNotBlank()) WgDevice(f[0], f[1], f[2]) else null
+    }
+
+    /** [d] in the first empty slot, else at the end. */
+    fun withWgDevice(d: WgDevice): DemoSettings {
+        val slots = wgSlots()
+        val free = slots.indexOfFirst { it.empty }
+        return withWgDevices(if (free < 0) slots + d else slots.mapIndexed { i, x -> if (i == free) d else x })
+    }
+
+    /** [standIn]: public key of a private key that was thrown away. */
+    fun withoutWgDevice(slot: Int, standIn: String): DemoSettings =
+        withWgDevices(wgSlots().mapIndexed { i, x -> if (i == slot) WgDevice("", "", standIn) else x }.dropLastWhile { it.empty })
 
     fun wgDeviceList(): List<WgDevice> = wgDevices.split(';').mapNotNull { e ->
         val f = e.split('|')
@@ -199,7 +222,7 @@ data class DemoSettings(
             excludedApps = excludedAppSet().sorted(),
             wgPort = if (wgEnabled && wgDeviceList().isNotEmpty() && wgKey.isNotEmpty() && wgValid()) wgPort else 0,
             wgPrivateKey = if (wgEnabled) wgKey else "",
-            wgPeers = if (wgEnabled) wgDeviceList().map { it.pub } else emptyList(),
+            wgPeers = if (wgEnabled) wgSlots().map { it.pub } else emptyList(),
             socksPort = if (socksEnabled) socksPort else 0,
             socksUser = socksUser.trim(),
             socksPass = socksPass,

@@ -57,6 +57,7 @@ class MqvpnViewModelTest {
         every { it.stats } returns statsFlow
         every { it.paths } returns pathsFlow
         every { it.reorderStats } returns reorderStatsFlow
+        every { it.pathDetails } returns MutableStateFlow(emptyList())
     }
 
     private val testSettings = DemoSettings(serverAddress = "repo.example.com", serverPort = 1234)
@@ -381,6 +382,26 @@ class MqvpnViewModelTest {
         runCurrent()
         fakeNanos += 1_000_000_000L; advanceTimeBy(1_000); runCurrent()
         assertEquals(2, viewModel.bandwidthHistory.value.samples.size) // resumed
+    }
+
+    @Test
+    fun `nothing is sampled while the app is not visible and the gap is no rate`() = tickerTest {
+        fun p(rx: Long) = listOf(PathInfo(1L, 1, "wlan0", 0L, rx, 10L))
+        fun second() { fakeNanos += 1_000_000_000L; advanceTimeBy(1_000); runCurrent() }
+        pathsFlow.value = p(0)
+        stateFlow.value = MqvpnState.Connected(connectedInfo())
+        runCurrent()
+        second()
+        viewModel.setVisible(false)
+        repeat(60) { second() }
+        assertEquals(1, viewModel.bandwidthHistory.value.samples.size)
+
+        pathsFlow.value = p(75_000_000) // moved while nobody looked
+        viewModel.setVisible(true)
+        runCurrent()
+        pathsFlow.value = p(75_000_000 + 1_250)
+        second()
+        assertEquals(10_000L, viewModel.bandwidthHistory.value.samples.last().dlBps)
     }
 
     private fun reorder(delivered: Long, filled: Long) =

@@ -26,6 +26,21 @@ class WgSettingsTest {
     }
 
     @Test
+    fun removingADeviceKeepsTheAddressesOfTheOthers() {
+        fun dev(n: String) = DemoSettings.WgDevice(n, "priv$n", "pub$n")
+        val s = base.copy(wgKey = "K", wgPub = "P", wgEnabled = true).withWgDevices(listOf(dev("A"), dev("B"), dev("C")))
+        val without = s.withoutWgDevice(0, "nobody")
+        // the position in this list is the device's address
+        assertEquals(listOf("nobody", "pubB", "pubC"), without.toMqvpnConfig().wgPeers)
+        assertEquals(listOf("B", "C"), without.wgDeviceList().map { it.name })
+        // a new device takes the free address
+        assertEquals(listOf("pubD", "pubB", "pubC"), without.withWgDevice(dev("D")).toMqvpnConfig().wgPeers)
+        // nothing is left behind at the end
+        assertEquals("", without.withoutWgDevice(1, "x").withoutWgDevice(2, "y").wgDevices)
+        assertEquals(0, without.withoutWgDevice(1, "x").withoutWgDevice(2, "y").toMqvpnConfig().wgPort)
+    }
+
+    @Test
     fun gatewayChangesApplyWithoutReconnect() {
         val a = base.toMqvpnConfig()
         val b = base.copy(wgEnabled = true, wgKey = "K", wgPub = "P")

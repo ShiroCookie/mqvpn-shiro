@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -72,12 +73,11 @@ class MqvpnViewModel(
 
     private val bandwidth = BandwidthHistory()
     private var latestPaths: List<PathInfo> = emptyList()
+    private val visible = MutableStateFlow(true)
     private var tickerJob: Job? = null
 
-    // Ticker inputs come from eagerly collected manager flows (see init); the
-    // stateIn(WhileSubscribed) views below freeze when no tab subscribes.
-    private var latestStats: VpnStats = VpnStats()
-    private var latestReorderStats: ReorderStats = ReorderStats()
+    // The ticker reads the manager's flows directly: the stateIn(WhileSubscribed)
+    // views below freeze when no tab subscribes.
     private val reorder = ReorderHistory()
     private val dgramLoss = DgramLossWindow()
     private var connectedAt: Long? = null
@@ -88,6 +88,13 @@ class MqvpnViewModel(
     private val _lossPct = MutableStateFlow<Double?>(null)
     val lossPct: StateFlow<Double?> = _lossPct.asStateFlow()
 
+    /** Transport figures of each line, with its loss over the last 30 s (null = nothing sent). */
+    data class LineDetail(val detail: com.mqvpn.sdk.core.model.PathDetail, val loss: Double?)
+
+    private val lineLoss = mutableMapOf<Long, DgramLossWindow>()
+    private val _lineDetails = MutableStateFlow<List<LineDetail>>(emptyList())
+    val lineDetails: StateFlow<List<LineDetail>> = _lineDetails.asStateFlow()
+
     private val _elapsedSec = MutableStateFlow<Long?>(null)
     val elapsedSec: StateFlow<Long?> = _elapsedSec.asStateFlow()
 
@@ -97,10 +104,10 @@ class MqvpnViewModel(
     val vpnState: StateFlow<MqvpnState> = manager.vpnState
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MqvpnState.Disconnected)
 
-    val stats: StateFlow<VpnStats> = manager.stats
+    val stats: StateFlow<VpnStats> = manager.stats.calm()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), VpnStats())
 
-    val paths: StateFlow<List<PathInfo>> = manager.paths
+    val paths: StateFlow<List<PathInfo>> = manager.paths.calm(urgent = ::pathsChanged)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val reorderStats: StateFlow<ReorderStats> = manager.reorderStats
@@ -157,6 +164,8 @@ class MqvpnViewModel(
                         connectedAt = null
                         _reorderHistory.value = ReorderHistoryState()
                         _lossPct.value = null
+                        lineLoss.clear()
+                        _lineDetails.value = emptyList()
                         _elapsedSec.value = null
                     }
                     is MqvpnState.Connecting -> {
@@ -169,10 +178,8 @@ class MqvpnViewModel(
                 }
             }
         }
-        viewModelScope.launch { manager.stats.collect { latestStats = it } }
-        viewModelScope.launch { manager.reorderStats.collect { latestReorderStats = it } }
         viewModelScope.launch {
-            manager.paths.collect {
+            manager.paths.calm(urgent = ::pathsChanged).collect {
                 (latestState as? MqvpnState.Connected)?.let { s ->
                     val info = s.tunnelInfo
                     // The client's own setting decides which of its paths idle, whatever the server runs.
@@ -199,15 +206,32 @@ class MqvpnViewModel(
         _events.value = eventLog.events
     }
 
+    /** Whether the app is on screen; the charts and the clock stand still while it is not. */
+    fun setVisible(on: Boolean) {
+        visible.value = on
+    }
+
     private suspend fun bandwidthTickerLoop() {
         while (true) {
             delay(1_000)
+            if (!visible.value) {
+                visible.first { it }
+                bandwidth.rebase(manager.paths.value, nanoClock())
+                _elapsedSec.value = connectedAt?.let { (clock() - it) / 1000 }
+                continue
+            }
             val now = clock()
-            val samples = bandwidth.onTick(latestPaths, nanoClock(), now)
+            val samples = bandwidth.onTick(manager.paths.value, nanoClock(), now)
             _bandwidthHistory.value = BandwidthHistoryState(samples, bandwidth.ifaceSlots())
-            _reorderHistory.value = reorder.onTick(latestReorderStats, now)
-            _lossPct.value = dgramLoss.onTick(latestStats.dgramSent, latestStats.dgramLost, now)
+            _reorderHistory.value = reorder.onTick(manager.reorderStats.value, now)
+            val stats = manager.stats.value
+            _lossPct.value = dgramLoss.onTick(stats.dgramSent, stats.dgramLost, now)
             _elapsedSec.value = connectedAt?.let { (now - it) / 1000 }
+            val details = manager.pathDetails.value
+            lineLoss.keys.retainAll(details.mapTo(HashSet()) { it.handle })
+            _lineDetails.value = details.map { d ->
+                LineDetail(d, lineLoss.getOrPut(d.handle) { DgramLossWindow() }.onTick(d.pktSent, d.pktLost, now))
+            }
         }
     }
 

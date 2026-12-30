@@ -3,6 +3,15 @@
 
 package com.mqvpn.app.service
 
+import com.mqvpn.app.wg.GatewayState
+import com.mqvpn.app.data.ConnectGate
+import com.mqvpn.app.data.SettingsRepository
+import com.mqvpn.app.ui.calm
+import com.mqvpn.app.ui.pathsChanged
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -65,7 +74,7 @@ class MyVpnService : MqvpnVpnService() {
         val manager = MqvpnManager(this)
         val stall = WifiStall()
         var downSince: Long? = null
-        combine(manager.vpnState, manager.paths) { s, p -> s to p }.collectLatest { (state, paths) ->
+        combine(manager.vpnState, manager.paths.calm(urgent = ::pathsChanged)) { s, p -> s to p }.collectLatest { (state, paths) ->
             // again without a change while in doubt: a dead Wi-Fi reports nothing new
             while (true) {
                 val now = SystemClock.elapsedRealtime()
@@ -129,7 +138,8 @@ class MyVpnService : MqvpnVpnService() {
             return START_STICKY
         }
         val config = resolveConfig(intent) ?: run {
-            stopSelf()
+            // "Always-on VPN": Android starts the service itself, without a config
+            if (intent?.action == SERVICE_INTERFACE) startFromSettings() else stopSelf()
             return START_NOT_STICKY
         }
 
@@ -146,6 +156,29 @@ class MyVpnService : MqvpnVpnService() {
         lastConfig = config
         if (restart) restartTunnel(config) else startTunnel(config)
         return START_STICKY
+    }
+
+    /** Connects with the saved settings, like the button in the app. */
+    private fun startFromSettings() {
+        uiScope.launch {
+            val app = EntryPointAccessors.fromApplication(applicationContext, AlwaysOnEntry::class.java)
+            val cfg = runCatching { app.settings().settings.first().takeIf { it.isValid() }?.toMqvpnConfig() }.getOrNull()
+            if (cfg == null || prepare(this@MyVpnService) != null) {
+                Log.w(TAG, "always-on: no usable settings")
+                stopSelf()
+                return@launch
+            }
+            runCatching { MqvpnManager(this@MyVpnService).connect(cfg, MyVpnService::class.java) }
+                .onSuccess { app.gate().setActive(cfg) }
+                .onFailure { Log.w(TAG, "always-on: $it"); stopSelf() }
+        }
+    }
+
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface AlwaysOnEntry {
+        fun settings(): SettingsRepository
+        fun gate(): ConnectGate
     }
 
     // Not lastConfig = config here: this runs again on every reconnect with the config the
@@ -312,10 +345,8 @@ class MyVpnService : MqvpnVpnService() {
 
     // --- WireGuard gateway for hotspot devices (runs in the C core) ---
 
-    @Volatile private var wgDevices = 0
-
-    /** What the running gateway was started with: port, key, devices. */
-    @Volatile private var wgRunning: Triple<Int, String, List<String>>? = null
+    /** By what it was started with: port, key, devices. */
+    private val wg = GatewayState<Triple<Int, String, List<String>>>()
 
     private fun startWg(cfg: MqvpnConfig) {
         if (cfg.wgPort <= 0 || cfg.wgPeers.isEmpty()) return
@@ -325,19 +356,16 @@ class MyVpnService : MqvpnVpnService() {
         val port = cfg.wgPort
         val want = Triple(port, cfg.wgPrivateKey, cfg.wgPeers)
         // It survives a reconnect; a new one would cost the devices their WireGuard session.
-        if (wgRunning == want) return
+        if (!wg.begin(want)) return
         startWgGateway({ openWgSocket(port) }, priv, pubs, WgKeys.NET) { rc ->
-            wgDevices = if (rc == 0) pubs.size else 0
-            wgRunning = want.takeIf { rc == 0 }
+            wg.started(want, if (rc == 0) pubs.size else 0)
             if (rc == 0) Log.i(TAG, "WireGuard gateway on UDP $port, ${pubs.size} device(s)")
             else Log.w(TAG, "WireGuard gateway failed to start ($rc)")
         }
     }
 
     private fun stopWg() {
-        if (wgDevices == 0) return
-        wgDevices = 0
-        wgRunning = null
+        if (!wg.stop()) return
         wgStatus.value = emptyList()
         stopWgGateway()
     }
@@ -369,9 +397,9 @@ class MyVpnService : MqvpnVpnService() {
                 while (true) {
                     val paths = manager.paths.value
                     val rates = meter.sample(SystemClock.elapsedRealtimeNanos(), paths)
-                    val nWg = wgDevices
-                    if (nWg > 0) wgPeerInfo(nWg) { wgStatus.value = it }
+                    val nWg = wg.devices
                     if (power?.isInteractive != false) {
+                        if (nWg > 0) wgPeerInfo(nWg) { wgStatus.value = it }
                         val text = notificationText(rates, meter.totals)
                         val proxy = socks?.addresses?.takeIf { it.isNotEmpty() }
                             ?.let { "\nSOCKS5 proxy: " + it.joinToString(", ") + (socks?.activeSessions?.takeIf { n -> n > 0 }?.let { n -> " · $n open" } ?: "") +
@@ -380,10 +408,12 @@ class MyVpnService : MqvpnVpnService() {
                             ?: ""
                         val wg = if (nWg > 0) {
                             val up = wgStatus.value.count { it != null && it[0] in 0..180 }
-                            "\nWireGuard: $up of $nWg device(s) connected"
+                            "\nWireGuard: $up device" + (if (up == 1) "" else "s") + " connected"
                         } else ""
                         synchronized(liveLock) {
-                            if (liveOn) updateNotification(connectedTitle, text.short, text.expanded + proxy + wg, connectedAtMs)
+                            val full = text.expanded + proxy + wg
+                            // an idle tunnel shows the same text for minutes
+                            if (liveOn && posted != text.short to full) updateNotification(connectedTitle, text.short, full, connectedAtMs)
                         }
                     }
                     delay(LIVE_INTERVAL_MS)
@@ -441,7 +471,11 @@ class MyVpnService : MqvpnVpnService() {
 
     private fun updateNotification(text: String) = updateNotification(getString(R.string.app_name), text, null, 0)
 
+    /** What the notification shows now. */
+    @Volatile private var posted: Pair<String, String?>? = null
+
     private fun updateNotification(title: String, text: String, expanded: String?, sinceMs: Long) {
+        posted = text to expanded
         getSystemService<NotificationManager>()
             ?.notify(NOTIFICATION_ID, buildNotification(text, title, expanded, sinceMs))
     }

@@ -47,6 +47,17 @@ class BandwidthHistory(private val windowMs: Long = 30_000) {
         return samples.toList()
     }
 
+    /** Counts from here on: the time since the last tick (nobody was looking) is no sample. */
+    fun rebase(paths: List<PathInfo>, nowNanos: Long) {
+        lastNanos = nowNanos
+        rxBase.clear()
+        txBase.clear()
+        for ((iface, ps) in paths.groupBy { it.iface }) {
+            rxBase[iface] = ps.sumOf { it.bytesRx }
+            txBase[iface] = ps.sumOf { it.bytesTx }
+        }
+    }
+
     private fun rates(
         bytes: Map<String, Long>, base: MutableMap<String, Long>, prevNanos: Long?, nowNanos: Long,
     ): Map<String, Long> {

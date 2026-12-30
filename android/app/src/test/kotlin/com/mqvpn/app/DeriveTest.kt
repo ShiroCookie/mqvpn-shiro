@@ -49,7 +49,7 @@ class DeriveTest {
     @Test fun connectingAndReconnectingPulse() {
         for (s in listOf(MqvpnState.Connecting, MqvpnState.Reconnecting(ReconnectInfo(3)))) {
             val v = statusView(s, null)
-            assertEquals("Connecting…", v.title)
+            assertEquals(if (s is MqvpnState.Reconnecting) "Reconnecting…" else "Connecting…", v.title)
             assertEquals("Contacting server…", v.sub)
             assertTrue(v.pulsing)
         }

@@ -18,8 +18,8 @@ data class StatusView(val title: String, val sub: String, val tone: Tone, val pu
 /** derive.ts statusView (99-120). The "N connections down" suffix is not ported: Android has no per-path role/wasActive. */
 fun statusView(state: MqvpnState, elapsed: String?): StatusView = when (state) {
     // derive.ts:101 sub is connStep; the first step text is store.svelte.ts CONNECT_STEPS[0]
-    is MqvpnState.Connecting, is MqvpnState.Reconnecting ->
-        StatusView("Connecting…", "Contacting server…", Tone.MUTED, true)
+    is MqvpnState.Connecting -> StatusView("Connecting…", "Contacting server…", Tone.MUTED, true)
+    is MqvpnState.Reconnecting -> StatusView("Reconnecting…", "Contacting server…", Tone.WARN, true)
     is MqvpnState.Connected ->
         StatusView("Connected", "Protected · ${elapsed ?: fmtElapsed(0)}", Tone.OK, false)
     is MqvpnState.Error -> StatusView("Not Connected", state.error.message, Tone.WARN, false)
