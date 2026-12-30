@@ -7,9 +7,10 @@ This branch adds to the upstream Android app:
 | **Native packet path** (now upstream): since upstream #634 the native reactor (`src/platform/mobile/`) always reads the TUN; our switch for the same is gone. The engine loop keeps dropping its 1 ms floor for due timers (with a guard) | `src/platform/mobile/reactor.c`, `MqvpnPoller.kt` | Always on. Field test of our version: bonding over 100 Mbit/s on a 100 Mbit/s DSL + cellular, where the Kotlin path stayed well below |
 | **ACKs on fastest path** (switch removed from the app in 1.0.0, slower in every test): `mqvpn_config_set_ack_any_path` → xquic `mp_ack_on_any_path` | `src/mqvpn_conn_settings.c`, INI `[Multipath] AckAnyPath` | Switch, off by default. Lab and field: **not** better (lab bonding 81–82 → 65–76 Mbit/s) |
 | **Session history**: every finished session with duration, data, peak/average, latency, loss, reconnects, settings, end reason; survives a killed process (checkpoint every 30 s) | `android/app/.../history/` | On |
+| **Interruptions and technical details**: when the tunnel or a line went away and for how long, outages marked in the charts; latency, loss, send window and packets per line | `Interruptions.kt`, `StatsScreen.kt` | On |
 | **Wi-Fi / cellular statistics**: live split of the running connection, split bar and per-link down/up/active time per session, usage card for today / 7 / 30 days incl. cellular data | `UsageSummary.kt`, `UsageCards.kt` | On |
 
-The debug build installs as **`org.mqvpn.app.exp`** ("mqvpn-shiro") next to the
+The `fork` build (optimized, what the releases ship) and the debug build install as **`org.mqvpn.app.exp`** ("mqvpn-shiro") next to the
 F-Droid app.
 
 ## Build (no Android Studio)
@@ -18,7 +19,7 @@ F-Droid app.
 git submodule update --init --recursive
 bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/28.2.13676358
 cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug
-# -> android/app/build/outputs/apk/debug/app-debug.apk
+# -> android/app/build/outputs/apk/debug/app-debug.apk; what is released: :app:assembleFork
 ```
 
 Needs JDK 17, Android SDK platform 37.0, NDK 28.2.13676358, CMake 3.22.1.

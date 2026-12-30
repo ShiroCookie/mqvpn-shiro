@@ -288,6 +288,13 @@ die `::/0`-Route scheitert, hebt aber Androids eigene Sperre auf. Jetzt dort wed
 `NAT_STATS`/`nat_gw_stats_reply`); neue Felder nur ans Zeilenende.
 Dazu je Leitungsart die Sitzungssumme (`session wifi …`), auch von Leitungen, deren Platz schon neu vergeben ist (`c->gone`, `line_total_add`). Das Tablet fragt alle 2 s, nur solange die Statistik offen ist; ohne Antwort (altes mqvpn) fehlt der Abschnitt.
 
+**1.7.0 (App poliert):** Ausgeliefert wird `assembleFork` statt des Debug-Builds (APK 26,9 → 5,5 MB; Compose unoptimiert und Paketschleife mit -O0 sind weg), Tablet-App `assembleRelease`.
+R8 mit `-dontobfuscate`; neue JNI-/WebView-Aufrufe per Namen brauchen eine Keep-Regel. Zähler für die Anzeige über `StateFlow.calm` (1×/s statt 10×/s), Diagramm-Takt steht, wenn die App nicht sichtbar ist
+(`setVisible`), Benachrichtigung nur bei geändertem Text. WireGuard-Geräte haben feste Plätze (`wgSlots`; Entfernen verschob vorher die Adressen der folgenden Geräte), `GatewayState` gegen Stopp-während-Start.
+Always-on-VPN startet jetzt mit den gespeicherten Einstellungen. Statistik: `SessionRecorder.live` (Sitzungssummen über Reconnects), `InterruptionLog` (Tunnel oder Leitung weg, seit wann, wie lange), Ausfall rot im Diagramm,
+„Technical details“ je Leitung (JNI `getPathDetails`). Hotspot einschalten darf nur eine System-App (`TETHER_PRIVILEGED`) → Knopf öffnet die Android-Seite. Farben: WLAN blau, Mobilfunk orange, überall; Text in `okText`/`warnText`/`errText`.
+Sandbox: `dl.google.com` ist freigegeben, SDK + Gradle laufen; Maven Central über den Google-Spiegel (Init-Skript, das die URL von `mavenCentral()` ersetzt). Bildschirme rendern: Robolectric + compose ui-test, `GraphicsMode.NATIVE`.
+
 Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
 
 **Wartet auf Upstream** („neues Release“ → prüfen): unser PR #677 (Leerlauf-Wecker, Branch `fix/server-idle-wakeups` nicht löschen), #676 (redundante Kopien im
@@ -306,12 +313,12 @@ Android (ohne Android Studio): JDK 17, SDK `platforms;android-37.0`,
 ```
 git submodule update --init --recursive
 bash scripts/build_android.sh --abi arm64-v8a --ndk $ANDROID_HOME/ndk/30.0.16248370
-cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleDebug
+cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :app:assembleFork
 ```
 
-- Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
+- Build-Typ `fork` (seit 1.7.0, wird ausgeliefert: optimiert, R8 ohne Umbenennen) und Debug-Build = **`org.mqvpn.app.exp`** („mqvpn-shiro“), installiert sich neben der
   F-Droid-App. Seit exp26 zeigt die Fußzeile der Einstellungen die App-Version mit exp-Stand (`versionName` über PackageManager, Kern-Version nur wenn abweichend). Vor jedem Release `shiroVersion` in
-  `android/app/build.gradle.kts` hochzählen (zuletzt `1.6.0`).
+  `android/app/build.gradle.kts` hochzählen (zuletzt `1.7.0`).
 - **Releases über GitHub** (`.github/workflows/private-release.yml`): nur manuell (Actions → Private release → Run workflow, Branch + Auswahl `all`/`linux`/`android`; Teilbau lädt in das bestehende Release derselben Version hoch, SHA256SUMS wird zusammengeführt); Tag = `shiroVersion` und wird beim Release angelegt → baut exp-APK + gekürztes Linux-Binary (`mqvpn-linux-x86_64`, Server und Client in einem, ubuntu-24.04/glibc 2.39) + `mqvpn-shiro-desktop-linux-x86_64.tar.gz` (linux-gui mit eingebautem Client – `linux-gui/build.rs` + `MQVPN_EMBED_BIN`, `src/embedded.rs`: leeres Pfad-Feld = eingebaut, Root-Helfer schreibt nach `/var/lib/mqvpn-gui/mqvpn` (0700) –, dazu Client fürs Terminal + `install.sh`) und legt ein normales Release an (Tag ohne „v“, z. B. `1.0.0`, gleich der versionName, damit Obtainium Tag und installierte Version vergleichen kann; „v*“ würde upstreams release.yml anstoßen). Obtainium: GitHub-Quelle + bei öffentlichem Repo kein Token nötig. APK wird mit dem **eigenen Fork-Schlüssel** signiert (seit 14.12.2026): Secrets `DEBUG_KEYSTORE_B64` (base64 des mit `keytool -genkeypair` erzeugten Keystores, Name historisch) + `KEYSTORE_PASSWORD` (Key-Passwort = Store-Passwort, PKCS12); signiert wird seit 1.5.1 im eigenen Job `sign` (nur dort liegen die Schlüssel, dort läuft kein Build-Code; `apksigner` ersetzt die Debug-Signatur und prüft das Zertifikat; Desktop: `openssl`), die GUI bekommt nur den öffentlichen Schlüssel aus Job `update-key`. Lokale Sandbox-Builds sind weiter mit dem Android-Debug-Key signiert → installieren sich **nicht** über die Release-APK; APKs für den Nutzer daher nur noch über den Workflow. Die Secrets setzt der Nutzer selbst.
 - Linux/Tests: `./build.sh`, dann `cd build && ctest`. Eigene xquic-Änderungen liegen als
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
