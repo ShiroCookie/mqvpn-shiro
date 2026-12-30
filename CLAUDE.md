@@ -90,7 +90,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   das Hochtasten ab 2 % ab; jetzt beides erst ab 10 %. Feld S23U, nur WLAN (Anschluss 340): BBR2 232, BBR 321 Mbit/s; beide Leitungen: BBR2 407–415 (einmal 218), BBR 355/190 mit RTT bis 1 s
   → **`CC = bbr` nicht empfehlen**. MTU, Reorder, TCP boost, Native loop waren nicht die Ursache. Labor (340/5 ms + 300/20 ms), eine | beide Leitungen: 0,5 % Verlust stock 67–216 | 541–557,
   neu 310–315 | 564–571; 2 % stock 27–32 | 219–289, neu 303–309 | 570–580; ohne Verlust gleich. Ping anderer unter Last 3 ms (BBR 49). Offen: 5 % auf nur einer Leitung bricht weiter ein (~20);
-  Drops bei 3-ms-Puffer 1,8 statt 0,2 %. Upload, eine Leitung, 1 % Verlust: 180 → 310. **Feldtest der neuen Fassung steht aus.**
+  Drops bei 3-ms-Puffer 1,8 statt 0,2 %. Upload, eine Leitung, 1 % Verlust: 180 → 310. **Feld mit 1.7.2 (30.12.2026):** nur WLAN 258–265 (Spitze 282; vorher 232, BBR 321),
+  beide 389/396 und 353 (WLAN dabei nur 167–184), Halbierung kam in 3 Läufen nicht vor; Mobilfunk-Upload 111 bzw. 53 (vorher 44), einmal Laufzeit 543 ms am Upload-Start. Zweite Bremse beim Download offen;
+  Messung dafür: `homelab/mqvpn-server-measure.sh` (Verlust, Fenster, unterwegs je Leitung aus `get_status`). Labor-Falle: Relay mit Schüben ab 4 ms verliert selbst Pakete (alle Verfahren ~25), passt nicht zum Feld.
   Schalter in der Server-Konfig: `[Multipath] CC = bbr2-strict` = Original-BBR2 (Client-Konfig/`--cc` ebenso), `bbr2` = neu.
   App-Schalter „Keep speed despite packet loss“ (`lossTolerant`, Standard an) gilt für beide Richtungen: Client schickt Kopfzeile `mqvpn-cc: bbr2|bbr2-strict`, der Server übernimmt sie bei
   `AllowClientScheduler = true` und eigenem BBR2 (`svr_apply_client_cc`, live über `XQC_CONN_REAPPLY_BBR2_LOSS`), überstimmt also dessen `CC`.

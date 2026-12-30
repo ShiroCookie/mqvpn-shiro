@@ -58,6 +58,9 @@ bash mqvpn-server-update.sh --auto-on    # optional: jede Nacht gegen 04:40; --a
 Neu gestartet wird nur bei einer neuen Version (der Tunnel ist dann kurz weg). Nach `--rollback`
 das automatische Update abschalten, sonst kommt die neue Version in der nächsten Nacht zurück.
 
+Download zu langsam? `mqvpn-server-measure.sh` schreibt eine Minute lang Tempo, Laufzeit, Sendefenster
+und Verlust je Leitung mit (Aufruf steht im Kopf des Scripts), am besten gleichzeitig mit „Record a measurement“ in der App.
+
 `mqvpn-server-update.sh` findet das Programm über die systemd-Unit, sichert es als
 `<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `0.20.0+shiro`), ergänzt
 `AllowClientScheduler = true` in `[Multipath]` (damit „Low latency“ auch den Download
