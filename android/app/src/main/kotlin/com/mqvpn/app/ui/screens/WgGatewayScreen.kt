@@ -3,6 +3,14 @@
 
 package com.mqvpn.app.ui.screens
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import android.os.PersistableBundle
+import androidx.compose.material3.AlertDialog
+import com.mqvpn.app.ui.components.ToggleRow
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -65,16 +73,12 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
     val status by MyVpnService.wgStatus.collectAsStateWithLifecycle()
     var newName by rememberSaveable { mutableStateOf("Tablet") }
     var open by rememberSaveable { mutableStateOf(-1) }
-    var hotspot by remember { mutableStateOf(hotspotAddresses(ctx)) }
+    val hotspot = rememberHotspot()
     var error by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(3000)
-            hotspot = hotspotAddresses(ctx)
-        }
-    }
+    var removing by rememberSaveable { mutableStateOf(-1) }
     val d = s ?: return
-    val devices = d.wgDeviceList()
+    val slots = d.wgSlots()
+    val used = slots.count { !it.empty }
 
     /** Gateway keys on first use; null = this build has no WireGuard support. */
     fun ensureKeys(x: DemoSettings): DemoSettings? {
@@ -89,38 +93,25 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             "A tablet or laptop on this phone's hotspot installs the normal WireGuard app and scans a code below. " +
                 "Everything it sends – IPv4 and IPv6, calls, games, QUIC, ping – then goes through this phone's bonded tunnel, " +
                 "no proxy settings needed.",
-            color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Share the tunnel via WireGuard", color = c.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            Switch(d.wgEnabled, { v ->
-                settingsVm.update { x ->
-                    if (!v) x.copy(wgEnabled = false)
-                    else ensureKeys(x)?.copy(wgEnabled = true).also { if (it == null) error = "This build has no WireGuard support" } ?: x
-                }
-            }, enabled = editable)
+        ToggleRow("Share the tunnel via WireGuard", null, d.wgEnabled, editable, last = true) { v ->
+            settingsVm.update { x ->
+                if (!v) x.copy(wgEnabled = false)
+                else ensureKeys(x)?.copy(wgEnabled = true).also { if (it == null) error = "This build has no WireGuard support" } ?: x
+            }
         }
-        error?.let { Text(it, color = c.red, fontSize = 12.sp) }
-        OutlinedTextField(
-            value = d.wgPort.toString(),
-            onValueChange = { t -> t.toIntOrNull()?.let { p -> settingsVm.update { it.copy(wgPort = p) } } },
-            label = { Text("UDP port") },
-            isError = !d.wgValid(),
-            supportingText = { Text(if (!d.wgValid()) "1024–65535" else "The phone listens here; only the devices below can connect") },
-            singleLine = true,
-            enabled = editable,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        val endpoint = hotspot.firstOrNull()
-        Text(
-            if (endpoint != null) "Phone on the hotspot: ${hotspot.joinToString(", ")}"
-            else "Turn on the hotspot (or USB tethering) to see the phone's address there",
-            color = if (endpoint != null) c.text else c.t2, fontSize = 13.sp,
-        )
+        error?.let { Text(it, color = c.errText, fontSize = 13.sp) }
+        PortField("UDP port", d.wgPort, editable, "The phone listens here; only the devices below can connect") { p ->
+            settingsVm.update { it.copy(wgPort = p) }
+        }
+        val endpoint = hotspot?.firstOrNull()
+        HotspotRow(hotspot)
 
         Text("Devices", color = c.text, fontSize = 16.sp)
-        devices.forEachIndexed { i, dev ->
+        if (used == 0) Text("No devices yet. Add one below.", color = c.t2, fontSize = 14.sp)
+        slots.forEachIndexed { i, dev ->
+            if (dev.empty) return@forEachIndexed
             val st = status.getOrNull(i)
             val state = when {
                 st == null -> if (d.wgEnabled) "not connected yet" else "off"
@@ -131,14 +122,11 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text(dev.name, color = c.text, fontSize = 14.sp)
-                        Text("${WgKeys.deviceAddress(i)} · ${WgKeys.deviceAddress6(i)} · $state", color = c.t2, fontSize = 12.sp)
+                        Text(dev.name, color = c.text, fontSize = 15.sp)
+                        Text("${WgKeys.deviceAddress(i)} · ${WgKeys.deviceAddress6(i)} · $state", color = c.t2, fontSize = 13.sp)
                     }
                     TextButton({ open = if (open == i) -1 else i }) { Text(if (open == i) "Hide" else "Set up", color = c.accent) }
-                    TextButton({
-                        settingsVm.update { it.withWgDevices(devices.filterIndexed { k, _ -> k != i }) }
-                        if (open == i) open = -1
-                    }, enabled = editable) { Text("Remove", color = c.red) }
+                    TextButton({ removing = i }, enabled = editable) { Text("Remove", color = c.errText) }
                 }
                 if (open == i) {
                     val conf = WgKeys.deviceConfig(
@@ -149,16 +137,19 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
                     Text(
                         "In the WireGuard app: + → Scan from QR code. If the hotspot gets a new address later, " +
                             "edit Endpoint there (or scan again).",
-                        color = c.t2, fontSize = 12.sp, lineHeight = 17.sp,
+                        color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
                     )
                     if (qr != null) {
                         Image(qr.asImageBitmap(), "WireGuard setup code", Modifier.size(260.dp).background(Color.White).padding(8.dp))
                     }
-                    Text(conf, color = c.text, fontSize = 11.sp, fontFamily = FontFamily.Monospace, lineHeight = 15.sp)
+                    Text(conf, color = c.text, fontSize = 12.sp, fontFamily = FontFamily.Monospace, lineHeight = 17.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton({
-                            ctx.getSystemService(ClipboardManager::class.java)
-                                ?.setPrimaryClip(ClipData.newPlainText("WireGuard", conf))
+                            // holds the device's private key: keep it out of the clipboard preview
+                            val clip = ClipData.newPlainText("WireGuard", conf).apply {
+                                description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+                            }
+                            ctx.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
                         }) { Text("Copy") }
                         OutlinedButton({
                             ctx.startActivity(Intent.createChooser(
@@ -170,7 +161,7 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
                 }
             }
         }
-        if (devices.size < 8) {
+        if (used < 8) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = newName, onValueChange = { newName = it }, label = { Text("New device") },
@@ -183,16 +174,31 @@ fun WgGatewayScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
                         error = "This build has no WireGuard support"
                     } else {
                         settingsVm.update { x ->
-                            val k = ensureKeys(x) ?: x
-                            k.withWgDevices(k.wgDeviceList() + DemoSettings.WgDevice(newName.ifBlank { "Device" }.trim(), priv, pub))
+                            (ensureKeys(x) ?: x).withWgDevice(DemoSettings.WgDevice(newName.ifBlank { "Device" }.trim(), priv, pub))
                                 .copy(wgEnabled = true)
                         }
-                        open = devices.size
+                        open = slots.indexOfFirst { it.empty }.let { if (it < 0) slots.size else it }
                         newName = "Tablet"
                     }
                 }, enabled = editable) { Text("Add") }
             }
         }
+    }
+    slots.getOrNull(removing)?.takeIf { !it.empty }?.let { dev ->
+        AlertDialog(
+            onDismissRequest = { removing = -1 },
+            title = { Text("Remove ${dev.name}?") },
+            text = { Text("It can no longer use the tunnel. To bring it back, add it again and scan the new code.") },
+            confirmButton = {
+                TextButton({
+                    val slot = removing
+                    WgKeys.publicOf(WgKeys.newPrivate())?.let { k -> settingsVm.update { it.withoutWgDevice(slot, k) } }
+                    if (open == slot) open = -1
+                    removing = -1
+                }) { Text("Remove", color = c.errText) }
+            },
+            dismissButton = { TextButton({ removing = -1 }) { Text("Cancel") } },
+        )
     }
 }
 
@@ -203,25 +209,3 @@ private fun qrBitmap(text: String): Bitmap? = runCatching {
         bmp.setPixel(x, y, if (m[x, y]) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
     Bitmap.createScaledBitmap(bmp, m.width * 8, m.height * 8, false)
 }.getOrNull()
-
-/** IPv4 addresses of this phone on its hotspot / USB tethering (not on networks it joined). */
-private fun hotspotAddresses(ctx: Context): List<String> {
-    val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
-    val own = HashSet<String>()
-    @Suppress("DEPRECATION")
-    for (n in cm.allNetworks) {
-        val lp = cm.getLinkProperties(n) ?: continue
-        val caps = cm.getNetworkCapabilities(n)
-        if (caps != null && android.os.Build.VERSION.SDK_INT >= 35 &&
-            caps.hasCapability(36)) continue // NET_CAPABILITY_LOCAL_NETWORK: hotspot on Android 15+
-        lp.interfaceName?.let { own += it }
-    }
-    val out = ArrayList<String>()
-    for (ni in runCatching { NetworkInterface.getNetworkInterfaces() }.getOrNull() ?: return out) {
-        val name = ni.name
-        if (!ni.isUp || ni.isLoopback || name in own || name.startsWith("tun") || name.startsWith("rmnet") ||
-            name.startsWith("dummy") || name.startsWith("p2p")) continue
-        for (a in ni.inetAddresses) if (a is Inet4Address && a.isSiteLocalAddress) out += a.hostAddress!!
-    }
-    return out
-}

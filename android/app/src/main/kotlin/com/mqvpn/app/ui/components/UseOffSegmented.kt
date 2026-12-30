@@ -3,6 +3,7 @@
 
 package com.mqvpn.app.ui.components
 
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -42,9 +43,9 @@ fun <T> Segmented(options: List<Pair<String, T>>, value: T, enabled: Boolean = t
                 Modifier.weight(1f).clip(RoundedCornerShape(6.dp))
                     .background(if (sel) c.card else Color.Transparent)
                     .selectable(selected = sel, enabled = enabled, role = Role.RadioButton) { onChange(v) }
-                    .padding(vertical = 6.dp),
+                    .heightIn(min = 44.dp).padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center,
-            ) { Text(label, color = c.text, fontSize = 13.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) }
+            ) { Text(label, color = c.text, fontSize = 14.sp, fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal) }
         }
     }
 }

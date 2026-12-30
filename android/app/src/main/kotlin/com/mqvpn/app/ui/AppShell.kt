@@ -3,6 +3,10 @@
 
 package com.mqvpn.app.ui
 
+import com.mqvpn.app.ui.theme.MqTokens
+import com.mqvpn.app.ui.components.PageWidth
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.activity.compose.BackHandler
@@ -34,7 +38,6 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -84,17 +87,21 @@ fun startDestination(settings: DemoSettings): String =
 
 @Composable
 fun AppShell(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: NavHostController) {
+    LifecycleStartEffect(vm) {
+        vm.setVisible(true)
+        onStopOrDispose { vm.setVisible(false) }
+    }
     // Wait for the persisted settings so an upgrader is never routed to Setup by defaults.
-    val draft by settingsVm.draft.collectAsState()
-    val loadError by settingsVm.loadError.collectAsState()
+    val draft by settingsVm.draft.collectAsStateWithLifecycle()
+    val loadError by settingsVm.loadError.collectAsStateWithLifecycle()
     val settings = draft ?: run {
         loadError?.let { LoadErrorScreen(it, settingsVm::retryLoad) }
         return
     }
     // Frozen at first load: saving a server later must not re-route the live NavHost.
     val start = rememberSaveable { startDestination(settings) }
-    val prompt by settingsVm.linkPrompt.collectAsState()
-    val editable by settingsVm.isEditable.collectAsState()
+    val prompt by settingsVm.linkPrompt.collectAsStateWithLifecycle()
+    val editable by settingsVm.isEditable.collectAsStateWithLifecycle()
     // Pages switch at once: the default is a 700 ms cross-fade of two full pages.
     NavHost(
         nav, startDestination = start,
@@ -167,23 +174,23 @@ private fun MainTabs(vm: MqvpnViewModel, settingsVm: SettingsViewModel, nav: Nav
           }
         },
     ) { pad ->
-        val banner by vm.banner.collectAsState()
+        val banner by vm.banner.collectAsStateWithLifecycle()
         Column(Modifier.padding(pad)) {
             banner?.let { b ->
                 Text(
-                    b.text, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, lineHeight = 18.sp,
+                    b.text, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, lineHeight = 20.sp,
                     modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp)
-                        .clip(RoundedCornerShape(10.dp)).background(if (b.tone == Tone.OK) c.green else c.orange)
+                        .clip(RoundedCornerShape(10.dp)).background(if (b.tone == Tone.OK) MqTokens.light.okText else MqTokens.light.warnText)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 )
             }
-            val m = Modifier.weight(1f)
-            when (tab) {
+            val m = Modifier
+            PageWidth(Modifier.weight(1f)) { when (tab) {
                 Tab.HOME -> HomeScreen(vm, settingsVm, { tab = Tab.PATHS }, { tab = Tab.SETTINGS }, m)
                 Tab.PATHS -> PathsScreen(vm, settingsVm, m)
                 Tab.STATS -> StatsScreen(vm, settingsVm, { tab = Tab.HOME }, m)
                 Tab.SETTINGS -> SettingsScreen(vm, settingsVm, { nav.navigate(it) }, { tab = Tab.PATHS }, m)
-            }
+            } }
         }
     }
 }
@@ -205,8 +212,8 @@ private fun SettingsPage(vm: MqvpnViewModel, settingsVm: SettingsViewModel, cont
 @Composable
 private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Modifier = Modifier) {
     val c = LocalMqColors.current
-    val kind by settingsVm.pendingApply.collectAsState()
-    val draft by settingsVm.draft.collectAsState()
+    val kind by settingsVm.pendingApply.collectAsStateWithLifecycle()
+    val draft by settingsVm.draft.collectAsStateWithLifecycle()
     val d = draft ?: return
     if (kind == ApplyKind.NONE) return
     val auto = d.autoApply
@@ -226,13 +233,13 @@ private fun ApplyBar(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier
                 auto -> "Settings changed – reconnecting in a moment…"
                 else -> "Settings changed – apply with a short reconnect"
             },
-            color = c.text, fontSize = 12.5.sp, lineHeight = 17.sp, modifier = Modifier.weight(1f),
+            color = c.text, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.weight(1f),
         )
         Button(
             onClick = { vm.apply(d) },
             colors = ButtonDefaults.buttonColors(containerColor = c.accent),
             shape = RoundedCornerShape(10.dp),
-        ) { Text(if (auto) "Now" else "Apply", fontSize = 13.sp) }
+        ) { Text(if (auto) "Now" else "Apply", fontSize = 14.sp) }
     }
 }
 
@@ -250,12 +257,12 @@ private fun LoadErrorScreen(message: String, onRetry: () -> Unit) {
     ) {
         Text("Couldn't load your settings", color = c.text, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         Text(
-            message, color = c.t2, fontSize = 13.sp, textAlign = TextAlign.Center,
+            message, color = c.t2, fontSize = 14.sp, textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 8.dp, bottom = 20.dp),
         )
         Button(
             onRetry, shape = RoundedCornerShape(10.dp),
             colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
-        ) { Text("Try again", fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+        ) { Text("Try again", fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
     }
 }

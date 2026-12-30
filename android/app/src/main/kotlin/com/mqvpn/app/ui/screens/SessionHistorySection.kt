@@ -3,6 +3,7 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.app.ui.components.LinkText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -49,14 +50,14 @@ fun SessionHistorySection(records: List<SessionRecord>, onClear: () -> Unit) {
     var showAll by rememberSaveable { mutableStateOf(false) }
     var confirmClear by rememberSaveable { mutableStateOf(false) }
 
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text("Past sessions", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         if (records.isNotEmpty()) {
-            Text("Clear", color = c.accent, fontSize = 13.sp, modifier = Modifier.clickable { confirmClear = true }.padding(4.dp))
+            LinkText("Clear") { confirmClear = true }
         }
     }
     if (records.isEmpty()) {
-        Text("Finished sessions appear here.", color = c.t2, fontSize = 13.sp)
+        Text("Finished sessions appear here.", color = c.t2, fontSize = 14.sp)
         return
     }
     val shown = if (showAll) records else records.take(COLLAPSED_LIMIT)
@@ -70,8 +71,7 @@ fun SessionHistorySection(records: List<SessionRecord>, onClear: () -> Unit) {
         }
     }
     if (!showAll && records.size > COLLAPSED_LIMIT) {
-        Text("Show all ${records.size}", color = c.accent, fontSize = 13.sp,
-            modifier = Modifier.clickable { showAll = true }.padding(8.dp))
+        LinkText("Show all ${records.size}") { showAll = true }
     }
     if (confirmClear) {
         AlertDialog(
@@ -89,13 +89,13 @@ private fun SessionRow(r: SessionRecord, open: Boolean, last: Boolean, c: MqColo
     Column(Modifier.fillMaxWidth().clickable(onClick = onToggle).padding(vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(Modifier.fillMaxWidth()) {
-            Text(fmtWhen(r.startMs), color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            Text(fmtElapsed(r.connectedMs / 1000), color = c.t2, fontSize = 12.5.sp)
+            Text(fmtWhen(r.startMs), color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(fmtElapsed(r.connectedMs / 1000), color = c.t2, fontSize = 13.sp)
         }
         Text(
             "↓ ${fmtBytes(r.bytesRx)} · ↑ ${fmtBytes(r.bytesTx)} · avg ↓ ${fmtMbps(r.avgDlBps)} Mbps" +
                 if (r.endReason != EndReason.DISCONNECTED) " · ${endLabel(r)}" else "",
-            color = if (r.endReason == EndReason.ERROR) c.red else c.t2, fontSize = 12.sp,
+            color = if (r.endReason == EndReason.ERROR) c.errText else c.t2, fontSize = 13.sp,
         )
         val split = r.linkSplit()
         if (split.total > 0) LinkSplitBar(split, c, height = 5.dp)

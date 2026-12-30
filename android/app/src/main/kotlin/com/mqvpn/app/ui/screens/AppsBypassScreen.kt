@@ -3,6 +3,11 @@
 
 package com.mqvpn.app.ui.screens
 
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import com.mqvpn.app.ui.components.ToggleRow
+import com.mqvpn.app.ui.components.DetailList
 import android.Manifest
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -79,11 +84,22 @@ fun AppsBypassScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
 
     val d = s ?: return
     val selected = d.excludedAppSet()
-    DetailScreen("Apps that bypass the VPN", onBack) {
+    val list = apps
+    val q = query.trim().lowercase()
+    val shown = remember(list, selected, showSystem, q) {
+        list.orEmpty()
+            .filter { it.pkg in selected || showSystem || !it.system }
+            .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
+            .sortedByDescending { it.pkg in selected } // stable: selected first, then by name
+    }
+    // apps chosen earlier but no longer installed
+    val missing = if (list == null) emptyList() else (selected - list.map { it.pkg }.toSet()).toList()
+    DetailList("Apps that bypass the VPN", onBack) {
+      item(key = "head") { Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             "These apps use Wi-Fi or mobile data directly, without the tunnel and without bonding – " +
                 "useful for Android Auto, casting to a TV, or apps that refuse VPNs. Changes reconnect the tunnel.",
-            color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
         )
         OutlinedTextField(
             value = query,
@@ -92,46 +108,32 @@ fun AppsBypassScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Show system apps", color = c.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
-            Switch(showSystem, { showSystem = it })
-        }
-        val list = apps
-        if (list == null) {
-            Text("Loading apps…", color = c.t2, fontSize = 13.sp)
-            return@DetailScreen
-        }
-        val q = query.trim().lowercase()
-        val shown = list
-            .filter { it.pkg in selected || showSystem || !it.system }
-            .filter { q.isEmpty() || it.label.lowercase().contains(q) || it.pkg.lowercase().contains(q) }
-            .sortedByDescending { it.pkg in selected } // stable: selected first, then by name
-        // apps chosen earlier but no longer installed
-        val missing = selected - list.map { it.pkg }.toSet()
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            for (a in shown) {
+        ToggleRow("Show system apps", null, showSystem, enabled = true, last = true) { showSystem = it }
+        if (list == null) Text("Loading apps…", color = c.t2, fontSize = 14.sp)
+        else if (shown.isEmpty()) Text("No app found", color = c.t2, fontSize = 14.sp)
+      } }
+            items(shown, key = { it.pkg }) { a ->
                 val on = a.pkg in selected
                 Row(
                     Modifier.fillMaxWidth()
-                        .clickable(enabled = editable) { settingsVm.update { it.withExcludedApp(a.pkg, !on) } }
+                        .toggleable(on, enabled = editable, role = Role.Checkbox) { v -> settingsVm.update { it.withExcludedApp(a.pkg, v) } }
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (a.icon != null) Image(a.icon, null, Modifier.size(32.dp)) else Spacer(Modifier.size(32.dp))
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(a.label, color = c.text, fontSize = 14.sp)
-                        Text(a.pkg, color = c.t2, fontSize = 11.sp)
+                        Text(a.label, color = c.text, fontSize = 15.sp)
+                        Text(a.pkg, color = c.t2, fontSize = 12.sp)
                     }
-                    Checkbox(on, { v -> settingsVm.update { it.withExcludedApp(a.pkg, v) } }, enabled = editable)
+                    Checkbox(on, null, enabled = editable)
                 }
             }
-            for (pkg in missing) {
+            items(missing, key = { it }) { pkg ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("$pkg (not installed)", color = c.t2, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("$pkg (not installed)", color = c.t2, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     Checkbox(true, { settingsVm.update { it.withExcludedApp(pkg, false) } }, enabled = editable)
                 }
             }
-        }
     }
 }

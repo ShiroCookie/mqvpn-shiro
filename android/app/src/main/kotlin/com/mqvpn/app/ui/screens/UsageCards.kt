@@ -3,6 +3,11 @@
 
 package com.mqvpn.app.ui.screens
 
+import androidx.compose.runtime.remember
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +55,9 @@ internal fun kindName(kind: LinkKind) = when (kind) {
     LinkKind.OTHER -> "Other"
 }
 
+/** [kindColor] dark enough for text. */
+private fun kindText(kind: LinkKind, c: MqColors) = if (kind == LinkKind.CELLULAR) c.warnText else kindColor(kind, c)
+
 private fun pct(share: Double) = "${(share * 100).roundToInt()} %"
 
 /** Horizontal bar, one segment per link kind sized by its share of the bytes. */
@@ -69,7 +77,7 @@ internal fun LinkSplitBar(split: LinkSplit, c: MqColors, height: Dp = 8.dp) {
 @Composable
 internal fun LinkSplitLegend(split: LinkSplit, c: MqColors, withBytes: Boolean = false) {
     if (split.total <= 0) {
-        Text("No data yet", color = c.t2, fontSize = 12.sp)
+        Text("No data yet", color = c.t2, fontSize = 13.sp)
         return
     }
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -82,7 +90,7 @@ internal fun LinkSplitLegend(split: LinkSplit, c: MqColors, withBytes: Boolean =
             if (b > 0) {
                 Text(
                     "${kindName(k)} ${pct(split.share(k))}" + if (withBytes) " (${fmtBytes(b)})" else "",
-                    color = kindColor(k, c), fontSize = 12.sp, fontWeight = FontWeight.Medium,
+                    color = kindText(k, c), fontSize = 13.sp, fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -95,7 +103,7 @@ fun LiveSplitCard(split: LinkSplit) {
     val c = LocalMqColors.current
     MqCard(padding = PaddingValuesRows) {
         Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Connection split (this session)", color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+            Text("Connection split (this session)", color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             LinkSplitBar(split, c)
             LinkSplitLegend(split, c, withBytes = true)
         }
@@ -120,25 +128,26 @@ fun UsageSummaryCard(records: List<SessionRecord>) {
     if (records.isEmpty()) return
     val c = LocalMqColors.current
     var range by rememberSaveable { mutableIntStateOf(1) }
-    val u = UsageSummary.of(records, rangeStart(range, System.currentTimeMillis()))
+    val u = remember(records, range) { UsageSummary.of(records, rangeStart(range, System.currentTimeMillis())) }
 
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         Text("Usage", color = c.text, fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         RANGES.forEachIndexed { i, label ->
             Text(
-                label, fontSize = 12.5.sp,
+                label, fontSize = 13.sp,
                 color = if (i == range) c.text else c.t2,
                 fontWeight = if (i == range) FontWeight.Bold else FontWeight.Normal,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp))
                     .background(if (i == range) c.fill else Color.Transparent)
-                    .clickable { range = i }.padding(horizontal = 8.dp, vertical = 4.dp),
+                    .selectable(i == range, role = Role.RadioButton) { range = i }
+                    .heightIn(min = 44.dp).wrapContentHeight().padding(horizontal = 8.dp),
             )
         }
     }
     MqCard(padding = PaddingValuesRows) {
         Column {
             if (u.sessions == 0) {
-                Text("No finished sessions in this period.", color = c.t2, fontSize = 13.sp,
+                Text("No finished sessions in this period.", color = c.t2, fontSize = 14.sp,
                     modifier = Modifier.padding(vertical = 10.dp))
                 return@Column
             }

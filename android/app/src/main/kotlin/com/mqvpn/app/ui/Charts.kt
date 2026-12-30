@@ -3,6 +3,9 @@
 
 package com.mqvpn.app.ui
 
+import com.mqvpn.app.history.Interruption
+import com.mqvpn.app.ui.screens.kindColor
+import com.mqvpn.app.history.linkKindOf
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,12 +43,17 @@ private val CHART_HEIGHT = 120.dp
 fun RateChartCard(
     title: String, history: BandwidthHistoryState, dir: Direction, nowMs: Long,
     modifier: Modifier = Modifier,
+    outages: List<Interruption> = emptyList(),
 ) {
     val mq = LocalMqColors.current
     ChartCard(title, modifier) { w, h ->
-        val chart = rateChart(history.samples, history.ifaceSlots, dir, nowMs, w, h)
-        Legend(chart.legend, mq) { if (it == TOTAL_SLOT) mq.text else slotColor(it) }
-        LineCanvas(chart, mq, { if (it == TOTAL_SLOT) mq.text else slotColor(it) }, nowMs)
+        // A network that came back has a new name and slot: the old one leaves with its last sample.
+        val slots = history.ifaceSlots.filterKeys { i -> history.samples.any { i in it.perPathDlBps } }
+        val kinds = slots.entries.associate { (iface, slot) -> slot to linkKindOf(iface) }
+        val color = { slot: Int -> kinds[slot]?.let { kindColor(it, mq) } ?: mq.text }
+        val chart = rateChart(history.samples, slots, dir, nowMs, w, h)
+        Legend(chart.legend.map { if (it.slot == TOTAL_SLOT) it.copy(label = "Total") else it.copy(label = ifaceDisplayName(it.label)) }, mq, color)
+        LineCanvas(chart, mq, color, outages.mapNotNull { bandX(it.startMs, it.endMs ?: nowMs, nowMs, w) })
     }
 }
 
@@ -105,7 +113,7 @@ private fun ChartCard(title: String, modifier: Modifier, content: @Composable (F
         val density = androidx.compose.ui.platform.LocalDensity.current
         val (w, h) = with(density) { maxWidth.toPx() to CHART_HEIGHT.toPx() }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(title, color = mq.text, fontSize = 15.sp)
+            Text(title, color = mq.text, fontSize = 16.sp)
             content(w, h)
         }
     }
@@ -117,16 +125,17 @@ private fun Legend(entries: List<LegendEntry>, mq: MqColors, colorOf: (Int) -> C
         entries.forEach { e ->
             androidx.compose.foundation.layout.Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).background(colorOf(e.slot), RoundedCornerShape(4.dp)))
-                Text(" ${e.label} ${e.valueText}", color = mq.t2, fontSize = 11.sp)
+                Text(" ${e.label} ${e.valueText}", color = mq.t2, fontSize = 12.sp)
             }
         }
     }
 }
 
 @Composable
-private fun LineCanvas(chart: LineChart, mq: MqColors, colorOf: (Int) -> Color, nowMs: Long) {
+private fun LineCanvas(chart: LineChart, mq: MqColors, colorOf: (Int) -> Color, bands: List<ClosedFloatingPointRange<Float>>) {
     val measurer = rememberTextMeasurer()
     Canvas(Modifier.fillMaxWidth().height(CHART_HEIGHT)) {
+        bands.forEach { drawRect(mq.red.copy(alpha = 0.18f), Offset(it.start, 0f), Size(it.endInclusive - it.start, size.height)) }
         drawGrid(mq, chart.gridYs)
         chart.series.forEachIndexed { slot, pts -> drawPolyline(pts, colorOf(slot), 1.5.dp.toPx()) }
         if (chart.total.isNotEmpty()) drawPolyline(chart.total, colorOf(TOTAL_SLOT), 2.5.dp.toPx())
@@ -134,7 +143,7 @@ private fun LineCanvas(chart: LineChart, mq: MqColors, colorOf: (Int) -> Color, 
     }
 }
 
-private fun axisStyle(mq: MqColors) = TextStyle(color = mq.t2, fontSize = 10.sp)
+private fun axisStyle(mq: MqColors) = TextStyle(color = mq.t2, fontSize = 11.sp)
 
 private fun DrawScope.drawGrid(mq: MqColors, ys: List<Float> = listOf(0f, size.height / 2, size.height)) {
     val dash = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 6.dp.toPx()))

@@ -36,9 +36,9 @@ fun LinkPromptDialog(prompt: LinkPrompt, current: String?, canApply: Boolean, on
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     InfoRow("Server", prompt.server)
                     InfoRow("Security", if (prompt.pinned) "Server key pinned" else "Verified by certificate")
-                    if (current != null) Text("This replaces your current server ($current).", color = c.t2, fontSize = 12.sp, lineHeight = 17.sp)
-                    if (!canApply) Text("Disconnect first", color = c.orange, fontSize = 12.sp)
-                    prompt.error?.takeIf { it != "Disconnect first" }?.let { Text(it, color = c.red, fontSize = 12.sp) }
+                    if (current != null) Text("This replaces your current server ($current).", color = c.t2, fontSize = 13.sp, lineHeight = 19.sp)
+                    if (!canApply) Text("Disconnect first", color = c.orange, fontSize = 13.sp)
+                    prompt.error?.takeIf { it != "Disconnect first" }?.let { Text(it, color = c.red, fontSize = 13.sp) }
                 }
             },
             confirmButton = {
@@ -51,7 +51,7 @@ fun LinkPromptDialog(prompt: LinkPrompt, current: String?, canApply: Boolean, on
             containerColor = c.card,
             text = {
                 DropObscuredTouches()
-                Text(prompt.message, color = c.text, fontSize = 14.sp)
+                Text(prompt.message, color = c.text, fontSize = 15.sp)
             },
             confirmButton = { TextButton(onDismiss) { Text("OK", color = c.accent) } },
         )
@@ -72,8 +72,8 @@ private fun DropObscuredTouches() {
 private fun InfoRow(label: String, value: String) {
     val c = LocalMqColors.current
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(label, color = c.t2, fontSize = 13.sp)
-        Text(value, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+        Text(label, color = c.t2, fontSize = 14.sp)
+        Text(value, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -91,5 +91,5 @@ fun PasteLinkButton(settingsVm: SettingsViewModel, modifier: Modifier = Modifier
             }
         },
         modifier,
-    ) { Text("Paste connection link", color = c.accent, fontSize = 13.sp) }
+    ) { Text("Paste connection link", color = c.accent, fontSize = 14.sp) }
 }

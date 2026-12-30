@@ -3,6 +3,7 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.app.ui.components.LinkText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -94,7 +95,7 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
         Text(
             if (backupMode) "Use carries your traffic. Backup stays idle until no Use connection works. Off leaves it out."
             else "Use carries your traffic. If one connection fails, the others take over. Off leaves it out.",
-            color = c.t2, fontSize = 12.5.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 13.sp, lineHeight = 20.sp,
         )
         for (card in cards) {
             val t = TRANSPORTS.first { it.type == card.type }
@@ -111,35 +112,32 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
             MqCard(Modifier.alpha(if (card.available) 1f else 0.75f), PaddingValues14) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(card.type.icon(), contentDescription = null, tint = if (on && card.available) c.accent else c.t2, modifier = Modifier.size(22.dp))
+                        Icon(card.type.icon(), contentDescription = null, tint = if (on && card.available) typeColor(card.type, c) else c.t2, modifier = Modifier.size(22.dp))
                         Column(Modifier.weight(1f)) {
-                            Text(card.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-                            Text(reason?.text ?: card.sub, color = c.t2, fontSize = 11.sp)
+                            Text(card.name, color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(reason?.text ?: card.sub, color = c.t2, fontSize = 12.sp)
                             if (live && on && reason == null && card.serverIp.isNotEmpty()) {
                                 Text(
                                     "${if (':' in card.serverIp) "IPv6" else "IPv4"} to ${card.serverIp}",
-                                    color = c.t2, fontSize = 11.sp,
+                                    color = c.t2, fontSize = 12.sp,
                                 )
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-                            Text(label, color = c.t2, fontSize = 12.sp)
+                            Text(label, color = c.t2, fontSize = 13.sp)
                         }
                     }
                     if (live && card.available && on) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(c.fill)) {
-                                Box(Modifier.fillMaxHeight().fillMaxWidth(card.barFraction.coerceIn(0f, 1f)).clip(RoundedCornerShape(3.dp)).background(c.accent))
+                                Box(Modifier.fillMaxHeight().fillMaxWidth(card.barFraction.coerceIn(0f, 1f)).clip(RoundedCornerShape(3.dp)).background(typeColor(card.type, c)))
                             }
-                            Text("${fmtMbps(card.rateBps)} Mbps", color = c.t2, fontSize = 11.sp, textAlign = TextAlign.End, modifier = Modifier.width(78.dp))
+                            Text("${fmtMbps(card.rateBps)} Mbps", color = c.t2, fontSize = 12.sp, textAlign = TextAlign.End, modifier = Modifier.width(84.dp))
                         }
                     }
                     if (reason == WifiReason.LOGIN) {
-                        Text(
-                            "Open login page", color = c.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { WifiLoginWatcher.openLoginPage(ctx) }.padding(vertical = 6.dp),
-                        )
+                        LinkText("Open login page") { WifiLoginWatcher.openLoginPage(ctx) }
                     }
                     // also for a connection that is not there now: the choice applies when it appears
                     if (backupMode) {
@@ -148,12 +146,12 @@ fun PathsScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, modifier: Mod
                         UseOffSegmented(on, editable) { want -> apply { t.set(it, want) } }
                     }
                     if (!card.available && on && reason == null) {
-                        Text("Used as soon as it is available", color = c.t2, fontSize = 11.sp)
+                        Text("Used as soon as it is available", color = c.t2, fontSize = 12.sp)
                     }
                 }
             }
         }
-        if (blocked) Text(LAST_PATH_CAPTION, color = c.red, fontSize = 12.sp)
+        if (blocked) Text(LAST_PATH_CAPTION, color = c.errText, fontSize = 13.sp)
     }
 }
 

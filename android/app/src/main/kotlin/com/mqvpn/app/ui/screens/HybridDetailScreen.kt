@@ -24,7 +24,7 @@ fun HybridDetailScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
         Text(
             "Carries TCP over its own lane so it can use several connections. Needs hybrid support on " +
                 "the server; TCP connections fail otherwise.",
-            color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
         )
         EnumDropdownField(
             label = "TCP mode",
@@ -34,6 +34,6 @@ fun HybridDetailScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             onSelect = { m -> settingsVm.update { it.copy(hybridTcpMode = m.name) } },
             enabled = editable,
         )
-        Text("Auto decides per connection. Stream always uses the lane. Raw never does.", color = c.t2, fontSize = 12.sp, lineHeight = 17.sp)
+        Text("Auto decides per connection. Stream always uses the lane. Raw never does.", color = c.t2, fontSize = 13.sp, lineHeight = 19.sp)
     }
 }

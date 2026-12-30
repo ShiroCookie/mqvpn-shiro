@@ -3,6 +3,9 @@
 
 package com.mqvpn.app.ui.screens
 
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.heightIn
+import com.mqvpn.app.ui.components.LinkText
 import com.mqvpn.app.data.DemoSettings
 import androidx.compose.runtime.remember
 
@@ -104,8 +107,8 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", color = c.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        if (!editable) Text("Connecting… settings unlock in a moment.", color = c.t2, fontSize = 12.5.sp, lineHeight = 19.sp)
-        saveError?.let { Text(it, color = c.red, fontSize = 12.sp) }
+        if (!editable) Text("Connecting… settings unlock in a moment.", color = c.t2, fontSize = 13.sp, lineHeight = 20.sp)
+        saveError?.let { Text(it, color = c.errText, fontSize = 13.sp) }
 
         // One tap to the lab-measured best setup (DemoSettings.recommended).
         val rec = s.isRecommended()
@@ -118,12 +121,12 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     if (rec) "✓ Recommended settings in use" else "Use recommended settings",
-                    color = if (rec) c.t2 else c.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    color = if (rec) c.t2 else c.accent, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
                 )
                 Text(
                     "Low latency split, TCP boost, packet order, park misbehaving connections. " +
                         "Server, key, DNS and connections stay as they are.",
-                    color = c.t2, fontSize = 11.5.sp, lineHeight = 16.sp,
+                    color = c.t2, fontSize = 12.sp, lineHeight = 18.sp,
                 )
             }
         }
@@ -160,7 +163,7 @@ fun SettingsScreen(
                             enabled = editable,
                             visualTransformation = if (keyShown) VisualTransformation.None else PasswordVisualTransformation(),
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                            trailingIcon = { TextButton(settingsVm::toggleKeyShown) { Text(if (keyShown) "Hide" else "Show", color = c.accent, fontSize = 12.sp) } },
+                            trailingIcon = { TextButton(settingsVm::toggleKeyShown) { Text(if (keyShown) "Hide" else "Show", color = c.accent, fontSize = 13.sp) } },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
@@ -169,8 +172,8 @@ fun SettingsScreen(
                         Modifier.fillMaxWidth().clickable { srvOpen = !srvOpen }.padding(vertical = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Certificate options", color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text(if (srvOpen) "▼" else "▶", color = c.t2, fontSize = 10.sp)
+                        Text("Certificate options", color = c.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text(if (srvOpen) "▼" else "▶", color = c.t2, fontSize = 11.sp)
                     }
                     if (srvOpen) {
                         Column(Modifier.padding(vertical = 8.dp)) {
@@ -188,9 +191,9 @@ fun SettingsScreen(
                         Hairline()
                         if (s.serverPin.isNotEmpty()) {
                             Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Server key pinned", color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text("Server key pinned", color = c.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                 TextButton({ settingsVm.update { it.copy(serverPin = "") } }, enabled = editable) {
-                                    Text("Remove", color = c.accent, fontSize = 12.sp)
+                                    Text("Remove", color = c.accent, fontSize = 13.sp)
                                 }
                             }
                         } else {
@@ -221,7 +224,7 @@ fun SettingsScreen(
             SectionLabel("Bonding")
             MqCard(padding = PaddingValuesRows) {
                 Column(Modifier.padding(vertical = 11.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("How traffic is split", color = c.text, fontSize = 13.sp)
+                    Text("How traffic is split", color = c.text, fontSize = 14.sp)
                     val choice = s.splitChoice()
                     for ((opt, label, dim) in SPLIT_OPTIONS) {
                         SplitRadio(opt == choice, editable, label, dim, c) {
@@ -230,19 +233,13 @@ fun SettingsScreen(
                         }
                         if (opt == choice && applied != null) {
                             val note = if (applied) "✓ applied by the server" else info?.let(::serverSchedulerLine) ?: "not applied by the server"
-                            Text(note, color = if (applied) c.t2 else c.orange, fontSize = 11.sp, modifier = Modifier.padding(start = 26.dp))
+                            Text(note, color = if (applied) c.t2 else c.warnText, fontSize = 12.sp, modifier = Modifier.padding(start = 26.dp))
                         }
                         if (opt == SplitChoice.REDUNDANT && opt == choice) {
-                            Text(
-                                "Choose UDP ports ›", color = c.accent, fontSize = 12.sp,
-                                modifier = Modifier.padding(start = 26.dp).clickable { onNavigate("redundantDetail") },
-                            )
+                            LinkText("Choose UDP ports ›", Modifier.padding(start = 18.dp)) { onNavigate("redundantDetail") }
                         }
                         if (opt == SplitChoice.BACKUP && opt == choice) {
-                            Text(
-                                "Choose backup connections ›", color = c.accent, fontSize = 12.sp,
-                                modifier = Modifier.padding(start = 26.dp).clickable(onClick = onOpenPaths),
-                            )
+                            LinkText("Choose backup connections ›", Modifier.padding(start = 18.dp), onOpenPaths)
                         }
                     }
                 }
@@ -286,19 +283,19 @@ fun SettingsScreen(
             Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.card)
                 .clickable(enabled = editable) { onNavigate("setup") }.padding(12.dp),
             contentAlignment = Alignment.Center,
-        ) { Text("Run setup assistant again", color = if (editable) c.accent else c.t2, fontSize = 13.sp, fontWeight = FontWeight.Medium) }
+        ) { Text("Run setup assistant again", color = if (editable) c.accent else c.t2, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
 
         // Google Play's User Data policy requires a privacy policy link inside the app.
-        TextButton({ uriHandler.openUri(PRIVACY_POLICY_URL) }, Modifier.fillMaxWidth()) { Text("Privacy policy", color = c.accent, fontSize = 12.sp) }
+        TextButton({ uriHandler.openUri(PRIVACY_POLICY_URL) }, Modifier.fillMaxWidth()) { Text("Privacy policy", color = c.accent, fontSize = 13.sp) }
         // Our own version, then the upstream version it is based on (the core reports that).
         val ctx = androidx.compose.ui.platform.LocalContext.current
         val appVersion = remember {
             runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "—"
         }
-        val coreVersion = runCatching { MqvpnSdk.getVersion() }.getOrDefault("—")
+        val coreVersion = remember { runCatching { MqvpnSdk.getVersion() }.getOrDefault("—") }
         Text(
             "mqvpn-shiro $appVersion · based on mqvpn ${coreVersion.substringBefore('+')}",
-            color = c.t2, fontSize = 10.5.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            color = c.t2, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
         )
     }
 }
@@ -317,7 +314,8 @@ private val SPLIT_OPTIONS = listOf(
 internal fun SplitRadio(selected: Boolean, enabled: Boolean, label: String, dim: String, c: MqColors, onClick: () -> Unit) {
     val ring = if (selected) c.accent else c.t2
     Row(
-        Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick).padding(vertical = 2.dp),
+        Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 40.dp).wrapContentHeight().padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Box(Modifier.padding(top = 1.dp).size(16.dp).border(1.5.dp, ring, CircleShape), contentAlignment = Alignment.Center) {
@@ -328,7 +326,7 @@ internal fun SplitRadio(selected: Boolean, enabled: Boolean, label: String, dim:
                 append("$label ")
                 pushStyle(SpanStyle(color = c.t2)); append(dim); pop()
             },
-            color = c.text, fontSize = 12.5.sp, lineHeight = 17.sp,
+            color = c.text, fontSize = 13.sp, lineHeight = 19.sp,
         )
     }
 }

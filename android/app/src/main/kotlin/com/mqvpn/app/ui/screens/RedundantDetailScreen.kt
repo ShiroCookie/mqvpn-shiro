@@ -28,7 +28,7 @@ fun RedundantDetailScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             "Sends copies of UDP packets over more than one connection at once, which helps live streams " +
                 "keep going when a connection drops. Uses up to twice the data with two connections, " +
                 "three times with three.",
-            color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
         )
         OutlinedTextField(
             value = d.redundantPorts,

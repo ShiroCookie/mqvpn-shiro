@@ -3,6 +3,14 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.app.ui.components.LinkText
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
@@ -157,7 +165,7 @@ fun HomeScreen(
                 Modifier.size(148.dp).shadow(14.dp, CircleShape, ambientColor = btnColor, spotColor = btnColor)
                     .clip(CircleShape).background(btnColor)
                     .alpha(if (!isOn && !canCancel && !canConnect) 0.5f else 1f)
-                    .clickable(enabled = canCancel || (!isConnecting && (isOn || canConnect))) {
+                    .clickable(enabled = canCancel || (!isConnecting && (isOn || canConnect)), role = Role.Button) {
                         when (state) {
                             is MqvpnState.Connected, is MqvpnState.Reconnecting, is MqvpnState.Connecting -> vm.disconnect()
                             is MqvpnState.Disconnected, is MqvpnState.Error -> {
@@ -183,46 +191,49 @@ fun HomeScreen(
             if (isConnecting) CircularProgressIndicator(Modifier.size(164.dp), color = c.accent, strokeWidth = 3.dp)
         }
         Text(status.title, color = c.text, fontSize = 22.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = 22.dp))
+            modifier = Modifier.padding(top = 22.dp).semantics { liveRegion = LiveRegionMode.Polite })
         Text(
-            if (canCancel) connectingLine(host, lookup, paths) else status.sub, fontSize = 13.sp, textAlign = TextAlign.Center,
-            color = when (status.tone) { Tone.OK -> c.green; Tone.WARN -> c.orange; Tone.MUTED -> c.t2 },
+            if (canCancel) connectingLine(host, lookup, paths) else status.sub, fontSize = 14.sp, textAlign = TextAlign.Center,
+            color = when (status.tone) { Tone.OK -> c.okText; Tone.WARN -> c.warnText; Tone.MUTED -> c.t2 },
             modifier = Modifier.padding(top = 5.dp).alpha(if (status.pulsing) 0.7f else 1f),
         )
         if (canCancel) {
-            Text("Tap the button to cancel", color = c.t2, fontSize = 12.sp, modifier = Modifier.padding(top = 4.dp))
+            Text("Tap the button to cancel", color = c.t2, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
         }
         connectError?.let {
-            Text(it, color = c.red, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+            Text(it, color = c.errText, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
         }
         // Connect still goes ahead (the service runs on the config it is handed), but a
         // failed save means the next launch shows the older settings: say so here too.
         saveError?.let {
-            Text(it, color = c.red, fontSize = 12.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
+            Text(it, color = c.errText, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 6.dp))
         }
 
         val connected = state as? MqvpnState.Connected
         if (connected != null) {
             Row(Modifier.fillMaxWidth().padding(top = 22.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 RateTile("↓", c.accent, "Download", last?.dlBps ?: 0L, Modifier.weight(1f))
-                RateTile("↑", c.green, "Upload", last?.ulBps ?: 0L, Modifier.weight(1f))
+                RateTile("↑", c.okText, "Upload", last?.ulBps ?: 0L, Modifier.weight(1f))
             }
-            MqCard(Modifier.padding(top = 10.dp), PaddingValues14) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            MqCard(Modifier.padding(top = 10.dp), PaddingValues(start = 14.dp, end = 6.dp, bottom = 14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Using $usingCount of ${cards.size} connections", color = c.text, fontSize = 12.sp,
+                        Text("Using $usingCount of ${cards.size} connections", color = c.text, fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        Text("Manage", color = c.accent, fontSize = 12.sp, modifier = Modifier.clickable(onClick = onManage))
+                        LinkText("Manage", onClick = onManage)
                     }
                     cards.forEach { p ->
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(p.name, color = c.text, fontSize = 12.sp, modifier = Modifier.width(62.dp))
+                        Row(
+                            Modifier.padding(end = 8.dp).semantics(mergeDescendants = true) {},
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(p.name, color = c.text, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(72.dp))
                             Box(Modifier.weight(1f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(c.fill)) {
                                 Box(Modifier.fillMaxWidth(p.barFraction.coerceIn(0f, 1f)).height(6.dp)
-                                    .background(if (p.type == PathType.CELLULAR) c.green else c.accent))
+                                    .background(typeColor(p.type, c)))
                             }
-                            Text("${fmtMbps(p.rateBps)} Mbps", color = c.t2, fontSize = 11.sp,
-                                textAlign = TextAlign.End, modifier = Modifier.width(66.dp))
+                            Text("${fmtMbps(p.rateBps)} Mbps", color = c.t2, fontSize = 12.sp,
+                                textAlign = TextAlign.End, modifier = Modifier.width(84.dp))
                         }
                     }
                 }
@@ -239,9 +250,11 @@ fun HomeScreen(
                 }
             }
             if (!applied) serverSchedulerLine(info)?.takeIf { info.requestedScheduler != null }?.let {
-                Text(it, color = c.t2, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
+                Text(it, color = c.t2, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             }
         }
+
+        if (draft?.let { it.wgEnabled || it.socksEnabled } == true) HotspotRow(rememberHotspot(), Modifier.padding(top = 10.dp))
 
         if (state is MqvpnState.Disconnected || state is MqvpnState.Error) {
             MqCard(Modifier.padding(top = 22.dp), PaddingValues14) {
@@ -251,7 +264,7 @@ fun HomeScreen(
                         append("Your traffic is ")
                         withStyle(SpanStyle(color = c.text, fontWeight = FontWeight.SemiBold)) { append("not encrypted") }
                         append(" right now. Connect to protect it and combine your connections.")
-                    }, color = c.t2, fontSize = 12.5.sp, lineHeight = 18.sp)
+                    }, color = c.t2, fontSize = 13.sp, lineHeight = 20.sp)
                 }
             }
         }
@@ -265,10 +278,17 @@ fun HomeScreen(
                 append(" ")
                 withStyle(SpanStyle(color = c.accent)) { append("Change") }
             },
-            color = c.t2, fontSize = 12.sp,
-            modifier = Modifier.padding(top = 12.dp).clickable(onClick = onOpenSettings).padding(8.dp),
+            color = c.t2, fontSize = 13.sp,
+            modifier = Modifier.padding(top = 12.dp).clickable(role = Role.Button, onClick = onOpenSettings).heightIn(min = 48.dp).wrapContentHeight().padding(8.dp),
         )
     }
+}
+
+/** One colour per kind of connection on every page. */
+internal fun typeColor(t: PathType, c: MqColors): Color = when (t) {
+    PathType.WIFI -> c.accent
+    PathType.CELLULAR -> c.orange
+    else -> c.t2
 }
 
 private fun SplitChoice.label() = when (this) {
@@ -299,10 +319,10 @@ private fun RateTile(arrow: String, arrowColor: Color, label: String, bps: Long,
             Text(buildAnnotatedString {
                 withStyle(SpanStyle(color = arrowColor, fontWeight = FontWeight.Bold)) { append(arrow) }
                 append(" $label")
-            }, color = c.t2, fontSize = 11.sp)
+            }, color = c.t2, fontSize = 12.sp)
             Text(buildAnnotatedString {
                 append(fmtMbps(bps))
-                withStyle(SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.Medium, color = c.t2)) { append(" Mbps") }
+                withStyle(SpanStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium, color = c.t2)) { append(" Mbps") }
             }, color = c.text, fontSize = 19.sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -312,12 +332,15 @@ private fun RateTile(arrow: String, arrowColor: Color, label: String, bps: Long,
 @Composable
 internal fun KvRow(label: String, value: String, c: MqColors, last: Boolean, tick: Boolean = false) {
     Column {
-        Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-            Text(label, color = c.t2, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 10.dp).semantics(mergeDescendants = true) {},
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(label, color = c.t2, fontSize = 13.sp, modifier = Modifier.weight(1f))
             Text(buildAnnotatedString {
                 append(value)
-                if (tick) withStyle(SpanStyle(color = c.green)) { append(" ✓") }
-            }, color = c.text, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                if (tick) withStyle(SpanStyle(color = c.okText)) { append(" ✓") }
+            }, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 240.dp))
         }
         if (!last) Box(Modifier.fillMaxWidth().height(1.dp).background(c.sep))
     }

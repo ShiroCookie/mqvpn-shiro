@@ -20,20 +20,24 @@ data class MqColors(
     val win: Color, val card: Color, val text: Color, val t2: Color, val sep: Color,
     val accent: Color, val green: Color, val red: Color, val orange: Color,
     val fill: Color, val fill2: Color, val segsh: Color,
+    // green, orange and red as text (or under white text): the fills are too pale to read on white
+    val okText: Color, val warnText: Color, val errText: Color,
 )
 
 object MqTokens {
     val light = MqColors(
         win = Color(0xFFF5F5F7), card = Color(0xFFFFFFFF), text = Color(0xFF1D1D1F),
-        t2 = Color(0xFF86868B), sep = Color(0x14000000), accent = Color(0xFF0071E3),
+        t2 = Color(0xFF6A6A6F), sep = Color(0x14000000), accent = Color(0xFF0071E3),
         green = Color(0xFF34C759), red = Color(0xFFFF3B30), orange = Color(0xFFFF9500),
         fill = Color(0x1A787880), fill2 = Color(0x38787880), segsh = Color(0x29000000),
+        okText = Color(0xFF1E7B34), warnText = Color(0xFFB34700), errText = Color(0xFFD70015),
     )
     val dark = MqColors(
         win = Color(0xFF1E1E20), card = Color(0xFF2B2B2E), text = Color(0xFFF5F5F7),
-        t2 = Color(0xFF98989D), sep = Color(0x1AFFFFFF), accent = Color(0xFF0A84FF),
+        t2 = Color(0xFFA5A5AA), sep = Color(0x1AFFFFFF), accent = Color(0xFF0A84FF),
         green = Color(0xFF30D158), red = Color(0xFFFF453A), orange = Color(0xFFFF9F0A),
         fill = Color(0x33787880), fill2 = Color(0x5C787880), segsh = Color(0x80000000),
+        okText = Color(0xFF30D158), warnText = Color(0xFFFF9F0A), errText = Color(0xFFFF6961),
     )
 }
 

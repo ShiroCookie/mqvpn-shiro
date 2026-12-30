@@ -30,7 +30,7 @@ fun ReorderDetailScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
         Text(
             "Re-orders packets that arrive mixed-up across connections, so apps see them in order. " +
                 "It only touches UDP traffic on the ports below.",
-            color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+            color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
         )
         EnumDropdownField(
             label = "Profile",
@@ -51,11 +51,11 @@ fun ReorderDetailScreen(settingsVm: SettingsViewModel, onBack: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
         if (d.distinctValidPortCount() > DemoSettings.MAX_REORDER_PORTS) {
-            Text("Only the first ${DemoSettings.MAX_REORDER_PORTS} ports take effect", color = WarningColor, fontSize = 12.sp)
+            Text("Only the first ${DemoSettings.MAX_REORDER_PORTS} ports take effect", color = WarningColor, fontSize = 13.sp)
         }
         val invalid = d.invalidPortTokens()
         if (invalid.isNotEmpty()) {
-            Text("Invalid ports ignored: " + invalid.joinToString(", "), color = WarningColor, fontSize = 12.sp)
+            Text("Invalid ports ignored: " + invalid.joinToString(", "), color = WarningColor, fontSize = 13.sp)
         }
     }
 }

@@ -75,8 +75,8 @@ fun BackupScreen(
 
     DetailScreen(if (restoreOnly) "Restore a backup" else "Backup and restore", onBack) {
         if (ui.busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent)
-        ui.message?.let { Text(it, color = c.green, fontSize = 13.sp, lineHeight = 19.sp) }
-        ui.error?.let { Text(it, color = c.red, fontSize = 13.sp, lineHeight = 19.sp) }
+        ui.message?.let { Text(it, color = c.green, fontSize = 14.sp, lineHeight = 20.sp) }
+        ui.error?.let { Text(it, color = c.errText, fontSize = 14.sp, lineHeight = 20.sp) }
         if (ui.restored) ActionButton("Done", true, onRestored)
 
         val preview = ui.preview
@@ -84,10 +84,10 @@ fun BackupScreen(
             Preview(preview)
             Text(
                 "Restoring replaces the settings on this phone. Learned Wi-Fi logins and past sessions are added to the ones here.",
-                color = c.t2, fontSize = 12.sp, lineHeight = 17.sp,
+                color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
             )
             ActionButton("Restore", !ui.busy) { vm.restore(settingsVm) }
-            TextButton(vm::cancel, Modifier.fillMaxWidth(), enabled = !ui.busy) { Text("Cancel", color = c.t2, fontSize = 13.sp) }
+            TextButton(vm::cancel, Modifier.fillMaxWidth(), enabled = !ui.busy) { Text("Cancel", color = c.t2, fontSize = 14.sp) }
             return@DetailScreen
         }
 
@@ -98,7 +98,7 @@ fun BackupScreen(
                     Text(
                         "One file with everything: server and key, all settings, WireGuard devices, proxy login, " +
                             "Wi-Fi logins and past sessions. It is encrypted with your password.",
-                        color = c.t2, fontSize = 12.sp, lineHeight = 17.sp,
+                        color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
                     )
                     PasswordField("Password", pw, !ui.busy, pw.isNotEmpty() && pw.length < BackupFile.MIN_PASSWORD, "At least ${BackupFile.MIN_PASSWORD} characters") { pw = it }
                     PasswordField("Repeat password", pw2, !ui.busy, pw2.isNotEmpty() && pw2 != pw, if (pw2.isNotEmpty() && pw2 != pw) "Not the same" else null) { pw2 = it }
@@ -112,12 +112,12 @@ fun BackupScreen(
             MqCard(padding = PaddingValues14) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!ui.needsPassword) {
-                        Text("Choose a backup file. You see what is in it before anything changes.", color = c.t2, fontSize = 12.sp, lineHeight = 17.sp)
+                        Text("Choose a backup file. You see what is in it before anything changes.", color = c.t2, fontSize = 13.sp, lineHeight = 19.sp)
                         ActionButton("Choose backup…", !ui.busy) { opener.launch(arrayOf("*/*")) }
                     } else {
                         PasswordField("Password of the backup", openPw, !ui.busy, false, null) { openPw = it }
                         ActionButton("Open", !ui.busy && openPw.isNotEmpty()) { vm.unlock(openPw) }
-                        TextButton(vm::cancel, Modifier.fillMaxWidth(), enabled = !ui.busy) { Text("Cancel", color = c.t2, fontSize = 13.sp) }
+                        TextButton(vm::cancel, Modifier.fillMaxWidth(), enabled = !ui.busy) { Text("Cancel", color = c.t2, fontSize = 14.sp) }
                     }
                 }
             }
@@ -143,8 +143,8 @@ private fun Preview(p: BackupPreview) {
         Column {
             rows.forEachIndexed { i, (k, v) ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(k, color = c.t2, fontSize = 12.5.sp)
-                    Text(v, color = c.text, fontSize = 12.5.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+                    Text(k, color = c.t2, fontSize = 13.sp)
+                    Text(v, color = c.text, fontSize = 13.sp, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
                 }
                 if (i != rows.lastIndex) Hairline()
             }
@@ -161,7 +161,7 @@ private fun PasswordField(label: String, value: String, enabled: Boolean, isErro
         supportingText = hint?.let { { Text(it) } },
         visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show", color = c.accent, fontSize = 12.sp) } },
+        trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Hide" else "Show", color = c.accent, fontSize = 13.sp) } },
         modifier = Modifier.fillMaxWidth(),
     )
 }
@@ -172,5 +172,5 @@ private fun ActionButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Button(
         onClick, Modifier.fillMaxWidth(), enabled = enabled, shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = androidx.compose.ui.graphics.Color.White),
-    ) { Text(label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+    ) { Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
 }

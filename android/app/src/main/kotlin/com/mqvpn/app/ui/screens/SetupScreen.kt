@@ -3,6 +3,7 @@
 
 package com.mqvpn.app.ui.screens
 
+import com.mqvpn.app.ui.components.PageWidth
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -74,11 +75,11 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
     val editable by settingsVm.isEditable.collectAsStateWithLifecycle()
     val parsed = ServerAddressField.parse(addr)
 
-    Column(
-        modifier.fillMaxSize().background(c.win).windowInsetsPadding(WindowInsets.safeDrawing)
+    PageWidth(modifier.background(c.win).windowInsetsPadding(WindowInsets.safeDrawing)) { Column(
+        Modifier.fillMaxSize()
             .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 20.dp),
     ) {
-        Text("Step ${step + 1} of 3", color = c.t2, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+        Text("Step ${step + 1} of 3", color = c.t2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (step) {
                 0 -> {
@@ -99,7 +100,7 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
                     Heading("Connect to your server")
                     Text(
                         "Your server admin gives you these two values. On your own server, run mqvpn --genkey to create a key.",
-                        color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+                        color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
                     )
                     PasteLinkButton(settingsVm)
                     OutlinedTextField(
@@ -119,35 +120,35 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
                         singleLine = true,
                         visualTransformation = if (keyShown) VisualTransformation.None else PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                        trailingIcon = { TextButton(settingsVm::toggleKeyShown) { Text(if (keyShown) "Hide" else "Show", color = c.accent, fontSize = 12.sp) } },
+                        trailingIcon = { TextButton(settingsVm::toggleKeyShown) { Text(if (keyShown) "Hide" else "Show", color = c.accent, fontSize = 13.sp) } },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     MqCard(padding = PaddingValues14) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (s.serverPin.isNotEmpty()) {
-                                Text("Server key pinned", color = c.text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                Text("Server key pinned", color = c.text, fontSize = 14.sp, modifier = Modifier.weight(1f))
                                 TextButton({ settingsVm.update { it.copy(serverPin = "") } }, enabled = editable) {
-                                    Text("Remove", color = c.accent, fontSize = 12.sp)
+                                    Text("Remove", color = c.accent, fontSize = 13.sp)
                                 }
                             } else {
                                 Column(Modifier.weight(1f)) {
-                                    Text("Trust self-signed certificate", color = c.text, fontSize = 13.sp)
+                                    Text("Trust self-signed certificate", color = c.text, fontSize = 14.sp)
                                     Text(
                                         "Only for test servers you own. Turn off once your server has a real certificate.",
-                                        color = c.t2, fontSize = 11.sp, lineHeight = 15.sp,
+                                        color = c.t2, fontSize = 12.sp, lineHeight = 17.sp,
                                     )
                                 }
                                 Switch(s.insecure, { v -> settingsVm.update { it.copy(insecure = v) } })
                             }
                         }
                     }
-                    Text("Android will ask for VPN permission the first time you connect.", color = c.t2, fontSize = 12.sp, lineHeight = 17.sp)
+                    Text("Android will ask for VPN permission the first time you connect.", color = c.t2, fontSize = 13.sp, lineHeight = 19.sp)
                 }
                 else -> {
                     Heading("Your connections")
                     Text(
                         "We found these on your device. Use carries traffic; Off leaves a connection out. Change this anytime in Paths.",
-                        color = c.t2, fontSize = 13.sp, lineHeight = 19.sp,
+                        color = c.t2, fontSize = 14.sp, lineHeight = 20.sp,
                     )
                     for (t in TRANSPORTS) {
                         val found = t.type in available
@@ -155,8 +156,8 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
                         MqCard(Modifier.alpha(if (found) 1f else 0.5f), PaddingValues14) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Column {
-                                    Text(t.name, color = c.text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(if (found) t.sub else "Not available", color = c.t2, fontSize = 11.sp)
+                                    Text(t.name, color = c.text, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                    Text(if (found) t.sub else "Not available", color = c.t2, fontSize = 12.sp)
                                 }
                                 if (found) UseOffSegmented(on) { want ->
                                     // Turning the last connection Off would leave no path (never persistable): refuse.
@@ -165,15 +166,15 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
                             }
                         }
                     }
-                    errors["paths"]?.let { Text(it, color = c.red, fontSize = 12.sp) }
+                    errors["paths"]?.let { Text(it, color = c.errText, fontSize = 13.sp) }
                 }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (step == 0) {
                 PrimaryButton("Get Started", true) { step = 1 }
-                TextButton(onRestore, Modifier.fillMaxWidth()) { Text("Restore from a backup", color = c.accent, fontSize = 13.sp) }
-                TextButton(onDone, Modifier.fillMaxWidth()) { Text("Skip setup", color = c.t2, fontSize = 13.sp) }
+                TextButton(onRestore, Modifier.fillMaxWidth()) { Text("Restore from a backup", color = c.accent, fontSize = 14.sp) }
+                TextButton(onDone, Modifier.fillMaxWidth()) { Text("Skip setup", color = c.t2, fontSize = 14.sp) }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
@@ -186,7 +187,7 @@ fun SetupScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onDone: () ->
                 }
             }
         }
-    }
+    } }
 }
 
 internal class Transport(
@@ -209,8 +210,8 @@ private fun Heading(text: String) =
 private fun Bullet(text: String) {
     val c = LocalMqColors.current
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("✓", color = c.green, fontWeight = FontWeight.Bold)
-        Text(text, color = c.text, fontSize = 13.sp, lineHeight = 19.sp)
+        Text("✓", color = c.okText, fontWeight = FontWeight.Bold)
+        Text(text, color = c.text, fontSize = 14.sp, lineHeight = 20.sp)
     }
 }
 
@@ -220,7 +221,7 @@ private fun PrimaryButton(label: String, enabled: Boolean, modifier: Modifier = 
     Button(
         onClick, modifier.fillMaxWidth(), enabled = enabled, shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = Color.White),
-    ) { Text(label, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp)) }
+    ) { Text(label, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 4.dp)) }
 }
 
 /** The mqvpn mark on its tile (website/public/img/mqvpn-mark-violet.svg, 64x64 source). */
