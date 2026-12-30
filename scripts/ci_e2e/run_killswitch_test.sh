@@ -46,11 +46,13 @@ IPTABLES_COMMENT="mqvpn-ks-test:$$"
 
 SERVER_PID=""
 CLIENT_PID=""
+TCP_PID=""
 SANITIZER_FAIL=0
 
 cleanup() {
     echo ""
     echo "Cleaning up..."
+    [ -z "$TCP_PID" ] || kill "$TCP_PID" 2>/dev/null || true
     stop_and_check_sanitizer "$CLIENT_PID" "client" || SANITIZER_FAIL=1
     stop_and_check_sanitizer "$SERVER_PID" "server" || SANITIZER_FAIL=1
     sleep 1
@@ -179,7 +181,7 @@ start_ks_client() {
         --server "${SERVER_ADDR}:4433" \
         --auth-key "$PSK" \
         --insecure \
-        --kill-switch \
+        --kill-switch ${KS_CLIENT_ARGS:-} \
         ${KS_CLIENT_RECONNECT:---no-reconnect} \
         --log-level debug > "$1" 2>&1 &
     CLIENT_PID=$!
@@ -530,3 +532,100 @@ if [ "$rc" -ne 1 ] || [ -z "$(ks_rules)" ] ||
 fi
 echo ""
 echo "=== Test 7 (Rules that cannot be removed are reported): PASS ==="
+# The rules left on purpose would block the next client's own checks.
+for ipt in iptables ip6tables; do
+    ip netns exec vpn-client "$ipt" -F OUTPUT
+done
+
+echo ""
+echo "=== Test 8: Other traffic to the server's address uses the tunnel ==="
+# Issue #671. The server is behind a gateway here, so mqvpn has to pin the way
+# to it. No --path and strict rp_filter: the tunnel's own packets need that
+# pin, and everything else to the same address must go into the tunnel.
+stop_server
+SERVER_ADDR="198.51.100.9"
+ip netns exec vpn-server ip addr add "${SERVER_ADDR}/32" dev lo
+ip netns exec vpn-client sysctl -qw net.ipv4.conf.all.rp_filter=1
+start_server "$PSK"
+ip netns exec vpn-server python3 -c '
+import socket
+s = socket.create_server(("198.51.100.9", 8022))
+while True:
+    c, peer = s.accept()
+    c.sendall(peer[0].encode())
+    c.close()' &
+TCP_PID=$!
+start_ks_client "${WORK_DIR}/client_own_addr.log"
+wait_tunnel "server behind a gateway" "${WORK_DIR}/client_own_addr.log"
+# A killed client leaves its policy rule; the next one must replace it, also
+# when the old one was for another port.
+kill -9 "$CLIENT_PID"
+wait "$CLIENT_PID" 2>/dev/null || true
+ip netns exec vpn-client ip rule del priority 32765
+ip netns exec vpn-client ip rule add priority 32765 to "${SERVER_ADDR}/32" \
+    lookup 28017 ipproto udp dport 4499
+start_ks_client "${WORK_DIR}/client_own_addr.log"
+wait_tunnel "server behind a gateway, after a kill" "${WORK_DIR}/client_own_addr.log"
+PEER=$(ip netns exec vpn-client python3 -c '
+import socket
+print(socket.create_connection(("198.51.100.9", 8022), 3).recv(64).decode())' 2>&1 |
+    tail -n 1) || true
+kill "$TCP_PID"
+wait "$TCP_PID" 2>/dev/null || true
+TCP_PID=""
+if [ "${PEER#10.0.0.}" = "$PEER" ] ||
+        grep -q "stays outside the tunnel" "${WORK_DIR}/client_own_addr.log"; then
+    echo "=== Test 8: FAIL — TCP to the server's address came from '${PEER}' ==="
+    ip netns exec vpn-client ip rule
+    ip netns exec vpn-client ip route show table all
+    cat "${WORK_DIR}/client_own_addr.log"
+    exit 1
+fi
+echo "OK: the server saw the TCP connection from ${PEER}, inside the tunnel"
+expect_clean_stop "SIGTERM with the server behind a gateway" \
+    "${WORK_DIR}/client_own_addr.log" 'kill "$CLIENT_PID"'
+if [ -n "$(ip netns exec vpn-client ip rule show priority 32765)" ] ||
+        [ -n "$(ip netns exec vpn-client ip route show table 28017 2>/dev/null)" ]; then
+    echo "=== Test 8: FAIL — policy rule or its table left behind ==="
+    ip netns exec vpn-client ip rule
+    exit 1
+fi
+echo ""
+echo "=== Test 8 (Other traffic to the server's address): PASS ==="
+
+echo ""
+echo "=== Test 9: A path comes back without its default route ==="
+# A path is held back until its interface has a route to the server. Here only
+# the policy rule leads there, so that check must see the rule.
+ip link add veth-c2 netns vpn-client type veth peer name veth-s2 netns vpn-server
+ip netns exec vpn-client ip addr add 192.168.101.1/24 dev veth-c2
+ip netns exec vpn-server ip addr add 192.168.101.2/24 dev veth-s2
+ip netns exec vpn-client ip link set veth-c2 up
+ip netns exec vpn-server ip link set veth-s2 up
+ip netns exec vpn-client ip route add default via 192.168.101.2 dev veth-c2 metric 200
+# Strict mode would drop the replies on the second path.
+ip netns exec vpn-client sysctl -qw net.ipv4.conf.all.rp_filter=2
+PATH_LOG="${WORK_DIR}/client_two_paths.log"
+# wait_path_lines <pattern> <count> <what>
+wait_path_lines() {
+    for _ in $(seq 1 100); do
+        [ "$(grep -c "$1" "$PATH_LOG")" -ge "$2" ] && return 0
+        sleep 0.2
+    done
+    echo "=== Test 9: FAIL — $3 ==="
+    ip netns exec vpn-client ip route show table all
+    grep -E "path\[|carrier|route" "$PATH_LOG" | tail -n 40
+    exit 1
+}
+KS_CLIENT_ARGS="--path veth-c --path veth-c2" start_ks_client "$PATH_LOG"
+wait_tunnel "two paths" "$PATH_LOG"
+wait_path_lines "name=veth-c2\].* -> ACTIVE" 1 "the second path did not come up"
+ip netns exec vpn-client ip route del default dev veth-c
+ip netns exec vpn-server ip link set veth-s down
+wait_path_lines "name=veth-c\].* -> CLOSED_DROPPED" 1 "the path was not dropped"
+UP_BEFORE=$(grep -c "name=veth-c\].* -> ACTIVE" "$PATH_LOG")
+ip netns exec vpn-server ip link set veth-s up
+wait_path_lines "name=veth-c\].* -> ACTIVE" $((UP_BEFORE + 1)) "the path did not come back"
+expect_clean_stop "SIGTERM with two paths" "$PATH_LOG" 'kill "$CLIENT_PID"'
+echo ""
+echo "=== Test 9 (A path comes back without its default route): PASS ==="

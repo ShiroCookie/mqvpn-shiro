@@ -86,6 +86,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- Upstream **main `c067d629`** gemergt (30.12.2026, nach 1.7.0): Linux legt statt der Host-Route zum Server eine Policy-Regel an (nur UDP zum
+  Server-Port, Prio 32765, Tabelle 28017; #684) → SSH/HTTPS zur Server-Adresse gehen durch den Tunnel. Unser #677 ist drin. Rest macOS/Windows/Doku.
+  Sandbox ohne IPv6: `run_killswitch_test.sh` nur mit entfernten IPv6-Teilen (Test 6, `ip6tables-save`).
 - Davor: Upstream **v0.21.0** (`e0f1f9a`) gemergt (02.12.2026; vorher `b8e1e12`). Darin: xquic `fd4d7d4`,
   Datagram-Warteschlange pro Flow (`dgram_fq`, #534), Reorder-Gap-Wake (#541), PMTUD-Schalter Android (#542),
   Docker (unwichtig; `test_server_info` scheitert nur in der Sandbox). Upstream-PR #383 (Pfad-IDs aus →
@@ -301,7 +304,7 @@ Sandbox: `dl.google.com` ist freigegeben, SDK + Gradle laufen; Maven Central üb
 
 Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).
 
-**Wartet auf Upstream** („neues Release“ → prüfen): unser PR #677 (Leerlauf-Wecker, Branch `fix/server-idle-wakeups` nicht löschen), #676 (redundante Kopien im
+**Wartet auf Upstream** („neues Release“ → prüfen; unser #677 ist seit 30.12.2026 drin): #676 (redundante Kopien im
 Download → Anruf-/DNS-Kopien in Empfangsrichtung darauf aufbauen), #650 (Zeitfenster für DATAGRAM-Rückstau, würde den DATAGRAM-Teil von AdaptiveBacklog ersetzen), #675.
 
 Offene Ideen: Keep-alive-Intervall an NAT-Zeitlimits anpassen (Mobilfunk-only im Standby pingt weiter alle 15 s;
