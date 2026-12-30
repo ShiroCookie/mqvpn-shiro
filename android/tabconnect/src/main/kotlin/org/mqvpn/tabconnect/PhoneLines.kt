@@ -20,7 +20,7 @@ data class PhoneView(val now: List<LineRate>, val session: List<LineTotal>)
 
 private fun lineName(kind: String) = when (kind) {
     "wifi" -> "Wi-Fi"
-    "cellular" -> "Mobile"
+    "cellular" -> "Cellular"
     "ethernet" -> "Ethernet"
     "bluetooth" -> "Bluetooth"
     else -> kind

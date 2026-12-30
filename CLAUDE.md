@@ -11,6 +11,9 @@ die Regeln in `AGENTS.md` (vom Original-Projekt) – diese Datei ergänzt sie nu
   fängt ohne Vorwissen an und kostet Kontingent).
 - Schreiben Agenten gleichzeitig Code, dann in getrennten Worktrees. Builds und Labor-Messungen nie parallel (2 Kerne, wenig
   Plattenplatz, das Labor teilt sich Netns und `pkill -x mqvpn`). Commit, Push und Release macht nur die Hauptsitzung.
+- **Abhängigkeiten immer prüfen und aktuell halten** (Wunsch des Nutzers, 30.12.2026): vor jedem Release `scripts/check_deps.py` (Gradle),
+  Gradle-Wrapper, `cargo update` in `wg/`, `cargo audit` in `wg/` und `linux-gui/` (dort nur gezielt mit `-p`, ein volles Update zieht hunderte
+  Pakete). Nur stabile Versionen, danach alle Tests + Release-Build. Ausnahme Kotlin 2.5: wartet auf ein Hilt, das dessen Metadaten liest (> 2.61).
 
 ## Was dieses Repo ist
 
@@ -293,6 +296,7 @@ R8 mit `-dontobfuscate`; neue JNI-/WebView-Aufrufe per Namen brauchen eine Keep-
 (`setVisible`), Benachrichtigung nur bei geändertem Text. WireGuard-Geräte haben feste Plätze (`wgSlots`; Entfernen verschob vorher die Adressen der folgenden Geräte), `GatewayState` gegen Stopp-während-Start.
 Always-on-VPN startet jetzt mit den gespeicherten Einstellungen. Statistik: `SessionRecorder.live` (Sitzungssummen über Reconnects), `InterruptionLog` (Tunnel oder Leitung weg, seit wann, wie lange), Ausfall rot im Diagramm,
 „Technical details“ je Leitung (JNI `getPathDetails`). Hotspot einschalten darf nur eine System-App (`TETHER_PRIVILEGED`) → Knopf öffnet die Android-Seite. Farben: WLAN blau, Mobilfunk orange, überall; Text in `okText`/`warnText`/`errText`.
+mqvpn Connect: ab 840 dp Breite zweispaltig, Farben und Schrift wie die Handy-App, Anteil als Balken.
 Sandbox: `dl.google.com` ist freigegeben, SDK + Gradle laufen; Maven Central über den Google-Spiegel (Init-Skript, das die URL von `mavenCentral()` ersetzt). Bildschirme rendern: Robolectric + compose ui-test, `GraphicsMode.NATIVE`.
 
 Offen, geringe Wirkung: `cli_send_ptb` erreicht WireGuard-Geräte nicht (nur MTU-Wahl 1280 ohne IPv6).

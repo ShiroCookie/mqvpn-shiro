@@ -1,6 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 package org.mqvpn.tabconnect
 
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.Box
 import android.Manifest
 import android.app.Activity
 import android.net.VpnService
@@ -79,13 +94,13 @@ class MainActivity : ComponentActivity() {
                 darkColorScheme(
                     primary = Color(0xFF0A84FF), onPrimary = Color.White, background = Color(0xFF1E1E20),
                     onBackground = Color(0xFFF5F5F7), surface = Color(0xFF2B2B2E), onSurface = Color(0xFFF5F5F7),
-                    onSurfaceVariant = Color(0xFF98989D),
+                    onSurfaceVariant = Color(0xFFA5A5AA),
                 )
             } else {
                 lightColorScheme(
                     primary = Color(0xFF0071E3), onPrimary = Color.White, background = Color(0xFFF5F5F7),
                     onBackground = Color(0xFF1D1D1F), surface = Color.White, onSurface = Color(0xFF1D1D1F),
-                    onSurfaceVariant = Color(0xFF6E6E73),
+                    onSurfaceVariant = Color(0xFF6A6A6F),
                 )
             }
             MaterialTheme(colorScheme = colors) {
@@ -144,8 +159,11 @@ private fun App(rates: Rates) {
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(Modifier.widthIn(max = 640.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("mqvpn Connect", fontSize = 22.sp)
+        val link by ConnectService.link.collectAsStateWithLifecycle()
+        // a tablet held sideways: status left, statistics right
+        val wide = !setup && link.linked && LocalConfiguration.current.screenWidthDp >= 840
+        Column(Modifier.widthIn(max = if (wide) 1200.dp else 640.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("mqvpn Connect", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.semantics { heading() })
             if (setup) {
                 SetupCard(
                     onCancel = if (store.config != null) ({ setup = false }) else null,
@@ -157,22 +175,33 @@ private fun App(rates: Rates) {
                     },
                 )
             } else {
-                StatusCard(
-                    auto = auto,
-                    onAuto = { on ->
-                        if (on) {
-                            allowed(ConnectService.SYNC)
-                        } else {
-                            store.auto = false
-                            auto = false
-                            ConnectService.send(ctx, ConnectService.SYNC)
-                        }
-                    },
-                    onConnect = { allowed(ConnectService.CONNECT) },
-                    onDisconnect = { ConnectService.send(ctx, ConnectService.DISCONNECT) },
-                )
-                StatsCard(rates)
-                TextButton({ setup = true }) { Text("Set up again") }
+                val status = @Composable {
+                    StatusCard(
+                        auto = auto,
+                        onAuto = { on ->
+                            if (on) {
+                                allowed(ConnectService.SYNC)
+                            } else {
+                                store.auto = false
+                                auto = false
+                                ConnectService.send(ctx, ConnectService.SYNC)
+                            }
+                        },
+                        onConnect = { allowed(ConnectService.CONNECT) },
+                        onDisconnect = { ConnectService.send(ctx, ConnectService.DISCONNECT) },
+                    )
+                }
+                val again = @Composable { TextButton({ setup = true }) { Text("Set up again") } }
+                if (wide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(2f), verticalArrangement = Arrangement.spacedBy(12.dp)) { status(); again() }
+                        Column(Modifier.weight(3f), verticalArrangement = Arrangement.spacedBy(12.dp)) { StatsCard(rates) }
+                    }
+                } else {
+                    status()
+                    StatsCard(rates)
+                    again()
+                }
             }
         }
     }
@@ -187,7 +216,7 @@ private fun Card(content: @Composable () -> Unit) {
 
 @Composable
 private fun Hint(text: String) =
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
+    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp)
 
 @Composable
 private fun SetupCard(onCancel: (() -> Unit)?, onSave: (String) -> Unit) {
@@ -216,7 +245,7 @@ private fun SetupCard(onCancel: (() -> Unit)?, onSave: (String) -> Unit) {
         OutlinedTextField(
             text, { text = it }, Modifier.fillMaxWidth(), label = { Text("Config text") }, minLines = 4, maxLines = 12,
         )
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 14.sp) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton({ save(text) }, enabled = text.isNotBlank()) { Text("Use text") }
             if (onCancel != null) TextButton(onCancel) { Text("Cancel") }
@@ -228,11 +257,20 @@ private fun SetupCard(onCancel: (() -> Unit)?, onSave: (String) -> Unit) {
 private fun StatusCard(auto: Boolean, onAuto: (Boolean) -> Unit, onConnect: () -> Unit, onDisconnect: () -> Unit) {
     val s by ConnectService.link.collectAsStateWithLifecycle()
     Card {
-        Text(title(s.phase), fontSize = 18.sp)
+        Row(
+            Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(Modifier.size(12.dp).clip(CircleShape).background(phaseColor(s.phase)))
+            Text(title(s.phase), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        }
         Hint(detail(s))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("Connect automatically", Modifier.weight(1f))
-            Switch(auto, onAuto)
+        Row(
+            Modifier.fillMaxWidth().toggleable(auto, role = Role.Switch, onValueChange = onAuto).heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Connect automatically", Modifier.weight(1f), fontSize = 16.sp)
+            Switch(auto, null)
         }
         when (s.phase) {
             Phase.CONNECTED, Phase.SILENT -> OutlinedButton(onDisconnect) { Text("Disconnect") }
@@ -240,6 +278,26 @@ private fun StatusCard(auto: Boolean, onAuto: (Boolean) -> Unit, onConnect: () -
             else -> Button(onConnect) { Text("Connect") }
         }
     }
+}
+
+private val LinkState.linked get() = phase == Phase.CONNECTED || phase == Phase.SILENT
+
+@Composable
+private fun phaseColor(p: Phase) = when (p) {
+    Phase.CONNECTED -> Color(0xFF34C759)
+    Phase.SILENT, Phase.STOPPED, Phase.NO_CONSENT -> ORANGE
+    Phase.SEARCHING, Phase.WAITING -> MaterialTheme.colorScheme.primary
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private val ORANGE = Color(0xFFFF9800)
+
+/** Same colours as in the phone app: Wi-Fi blue, mobile data orange. */
+@Composable
+private fun kindColor(kind: String) = when (kind) {
+    "wifi" -> MaterialTheme.colorScheme.primary
+    "cellular" -> ORANGE
+    else -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 private class Shown(
@@ -251,7 +309,7 @@ private class Shown(
 @Composable
 private fun StatsCard(rates: Rates) {
     val s by ConnectService.link.collectAsStateWithLifecycle()
-    val linked = s.phase == Phase.CONNECTED || s.phase == Phase.SILENT
+    val linked = s.linked
     val vpn = Vpn.get(LocalContext.current)
     val owner = LocalLifecycleOwner.current
     var shown by remember { mutableStateOf<Shown?>(null) }
@@ -297,12 +355,12 @@ private fun StatsCard(rates: Rates) {
 
     val x = shown ?: return
     val down = MaterialTheme.colorScheme.primary
-    val up = Color(0xFFFF9800)
+    val up = if (isSystemInDarkTheme()) Color(0xFF30D158) else Color(0xFF1E7B34)
     Card {
         val last = x.chart.lastOrNull()
         Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            Text("↓ ${formatBps(last?.down ?: 0)}", color = down, fontSize = 18.sp)
-            Text("↑ ${formatBps(last?.up ?: 0)}", color = up, fontSize = 18.sp)
+            Text("↓ ${formatBps(last?.down ?: 0)}", color = down, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            Text("↑ ${formatBps(last?.up ?: 0)}", color = up, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
         }
         val top = ceilNice(x.chart.maxOfOrNull { maxOf(it.down, it.up) } ?: 0)
         Hint("Last 60 s, top line ${formatBps(top)}")
@@ -332,17 +390,37 @@ private fun StatsCard(rates: Rates) {
     }
     lines?.let { l ->
         Card {
-            Text("The phone's connections", fontSize = 18.sp)
+            Text("The phone's connections", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Hint("All traffic of the phone's tunnel, its own included")
-            for (r in l.now) Line(r.line.name, PhoneLines.describe(r))
-            if (l.session.isNotEmpty()) Hint("Since the phone connected")
-            for (t in l.session) Line(t.name, PhoneLines.describe(t, l.session))
+            for (r in l.now) Dotted(r.line.id.substringBefore('-'), r.line.name, PhoneLines.describe(r))
+            val all = l.session.sumOf { it.rx + it.tx }
+            if (all > 0) {
+                Text("Since the phone connected", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 6.dp))
+                Row(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp))) {
+                    for (t in l.session) {
+                        val w = (t.rx + t.tx).toFloat() / all
+                        if (w > 0) Box(Modifier.weight(w).fillMaxHeight().background(kindColor(t.kind)))
+                    }
+                }
+                for (t in l.session) Dotted(t.kind, t.name, PhoneLines.describe(t, l.session))
+            }
         }
     }
 }
 
 @Composable
-private fun Line(label: String, value: String) = Row {
-    Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp)
-    Text(value, fontSize = 14.sp)
+private fun Dotted(kind: String, label: String, value: String) = Row(
+    Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(8.dp),
+) {
+    Box(Modifier.padding(top = 6.dp).size(8.dp).clip(CircleShape).background(kindColor(kind)))
+    Column {
+        Text(label, fontSize = 15.sp)
+        Hint(value)
+    }
+}
+
+@Composable
+private fun Line(label: String, value: String) = Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 15.sp)
+    Text(value, fontSize = 15.sp, textAlign = TextAlign.End)
 }
