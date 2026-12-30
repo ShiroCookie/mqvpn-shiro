@@ -47,6 +47,17 @@ pct exec 112 -- bash -c 'tar -xzf /root/mqvpn-server.tar.gz -C /root && bash /ro
 # zurück:   pct exec 112 -- bash /root/mqvpn-server/mqvpn-server-update.sh --rollback
 ```
 
+Ab 1.7.2 geht es auch direkt aus dem GitHub-Release, im Container als root:
+
+```
+curl -fsSLO https://raw.githubusercontent.com/ShiroCookie/mqvpn-shiro/main/homelab/mqvpn-server-update.sh
+bash mqvpn-server-update.sh --latest     # neuestes Release holen, prüfen, einspielen
+bash mqvpn-server-update.sh --auto-on    # optional: jede Nacht gegen 04:40; --auto-off schaltet es ab
+```
+
+Neu gestartet wird nur bei einer neuen Version (der Tunnel ist dann kurz weg). Nach `--rollback`
+das automatische Update abschalten, sonst kommt die neue Version in der nächsten Nacht zurück.
+
 `mqvpn-server-update.sh` findet das Programm über die systemd-Unit, sichert es als
 `<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `0.20.0+shiro`), ergänzt
 `AllowClientScheduler = true` in `[Multipath]` (damit „Low latency“ auch den Download
