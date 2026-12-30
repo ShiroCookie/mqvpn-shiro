@@ -4,6 +4,7 @@
 package com.mqvpn.app.ui
 
 import androidx.lifecycle.ViewModel
+import com.mqvpn.app.history.MeasurementRecorder
 import com.mqvpn.app.history.SessionRecord
 import com.mqvpn.app.history.SessionRecorder
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -14,6 +15,7 @@ import javax.inject.Inject
 @HiltViewModel
 class SessionHistoryViewModel @Inject constructor(
     private val recorder: SessionRecorder,
+    val measurement: MeasurementRecorder,
 ) : ViewModel() {
     /** Finished sessions, newest first. */
     val history: StateFlow<List<SessionRecord>> = recorder.history

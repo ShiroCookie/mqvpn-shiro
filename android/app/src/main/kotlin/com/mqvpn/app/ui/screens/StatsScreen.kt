@@ -13,6 +13,7 @@ import com.mqvpn.app.ui.ifaceDisplayName
 import com.mqvpn.app.ui.fmtMbps
 import com.mqvpn.app.history.linkSplit
 import com.mqvpn.app.history.Interruption
+import com.mqvpn.app.history.MeasurementRecorder
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
@@ -128,6 +129,7 @@ fun StatsScreen(
                 }
             }
             InterruptionsCard(live?.interruptions.orEmpty(), nowMs, c)
+            MeasurementCard(historyVm.measurement, c)
             Disclosure("Technical details", details) { details = !details }
             if (details) {
                 livePaths.filter { it.status != PATH_CLOSED }.forEach { p -> LineDetailCard(p, lines.firstOrNull { it.detail.handle == p.handle }, c) }
@@ -171,6 +173,11 @@ fun StatsScreen(
                 Text("Connect to see live statistics", color = c.t2, fontSize = 14.sp)
                 LinkText("Go to Home", onClick = onGoHome)
             }
+        }
+        if (live == null && state !is MqvpnState.Connected && state !is MqvpnState.Reconnecting) {
+            // one that ended with the tunnel can still be passed on
+            val m by historyVm.measurement.ui.collectAsStateWithLifecycle()
+            if (m !is MeasurementRecorder.Ui.Idle) MeasurementCard(historyVm.measurement, c)
         }
         UsageSummaryCard(sessions)
         SessionHistorySection(sessions, historyVm::clear)

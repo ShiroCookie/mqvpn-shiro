@@ -69,7 +69,7 @@ private fun PathType.cardName() = when (this) {
 }
 
 /** Iface names are "<type>-<n>" (NetworkMonitor.networkName); legacy prefixes kept. */
-private fun ifaceType(iface: String): PathType = when {
+internal fun ifaceType(iface: String): PathType = when {
     iface.startsWith("wifi") || iface.startsWith("wlan") -> PathType.WIFI
     iface.startsWith("cellular") || iface.startsWith("rmnet") || iface.startsWith("ccmni") -> PathType.CELLULAR
     iface.startsWith("bluetooth") || iface.startsWith("bnep") -> PathType.BLUETOOTH

@@ -86,6 +86,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **1.7.1 (30.12.2026):** Statistik → „Record a measurement“ (`history/Measurement.kt`, `MeasurementCard.kt`): 60 s je Sekunde und Leitung Tempo/RTT/Fenster/Verlust/Pakete + CPU
+  (App gesamt, stärkster Thread), Teilen als Text oder Datei, ohne Server/IPs/Netznamen/Schlüssel. Anlass: Feld S23U (WLAN 340, Mobilfunk 200–400, Server 1 Gbit/s): MTU Automatic 400+,
+  fest 1280 knapp 200, WireGuard nur WLAN 330 Mbit/s. Labor 340/8 ms + 300/20 ms (C-Relay statt Python, das ist zu langsam): Automatic 552, 1280 528 (1 Strom 545/468), nur WLAN 303/283 –
+  die Halbierung tritt dort nicht auf, Ursache offen. „MTU“ in der App ist innen (Automatic 1382, mit PMTUD 1280), die Wahl in den Einstellungen außen (1280 → innen 1182, kein IPv6).
 - Upstream **main `c067d629`** gemergt (30.12.2026, nach 1.7.0): Linux legt statt der Host-Route zum Server eine Policy-Regel an (nur UDP zum
   Server-Port, Prio 32765, Tabelle 28017; #684) → SSH/HTTPS zur Server-Adresse gehen durch den Tunnel. Unser #677 ist drin. Rest macOS/Windows/Doku.
   Sandbox ohne IPv6: `run_killswitch_test.sh` nur mit entfernten IPv6-Teilen (Test 6, `ip6tables-save`).

@@ -1,0 +1,217 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.mqvpn.app.history
+
+import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
+import com.mqvpn.app.data.DemoSettings
+import com.mqvpn.app.data.SettingsRepository
+import com.mqvpn.app.ui.fmtMbps
+import com.mqvpn.app.ui.ifaceType
+import com.mqvpn.app.ui.pathStatusName
+import com.mqvpn.sdk.core.MqvpnManager
+import com.mqvpn.sdk.core.model.MqvpnState
+import com.mqvpn.sdk.core.model.PathDetail
+import com.mqvpn.sdk.core.model.PathInfo
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
+import java.util.Locale
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+
+/** [cpuMs]: CPU time of the app so far; [threads]: the same for each of its threads, id to (name, ms). */
+data class CpuSample(val cpuMs: Long, val threads: Map<Int, Pair<String, Long>>)
+
+/**
+ * One line of text per second and connection, made from the counters. The text is meant to be
+ * passed on: no server, no addresses, no network names, no keys (an interface of an unknown
+ * kind is "Other").
+ */
+class MeasurementLog {
+    private class Seen(val path: PathInfo, val detail: PathDetail?)
+    private class Sum(var rx: Long = 0, var tx: Long = 0, var peakRx: Long = 0)
+
+    private var last = emptyMap<Long, Seen>()
+    private var lastCpu: CpuSample? = null
+    private var lastMs = 0L
+    private var firstMs = 0L
+    private val rows = StringBuilder()
+    private val sums = linkedMapOf<String, Sum>()
+    private var peakAll = 0L
+
+    /** [nowMs]: a monotonic clock. The first call only sets the starting point. */
+    fun add(nowMs: Long, state: MqvpnState, paths: List<PathInfo>, details: List<PathDetail>, cpu: CpuSample) {
+        val now = paths.associate { p -> p.handle to Seen(p, details.firstOrNull { it.handle == p.handle }) }
+        val prevCpu = lastCpu
+        val dt = nowMs - lastMs
+        if (prevCpu == null) {
+            firstMs = nowMs
+        } else if (dt > 0) {
+            val t = String.format(Locale.US, "%.1f", (nowMs - firstMs) / 1000.0)
+            var all = 0L
+            for ((handle, s) in now) {
+                val p = s.path
+                val before = last[handle]
+                // counters start again after a reconnect
+                val rx = before?.let { p.bytesRx - it.path.bytesRx }?.takeIf { it >= 0 } ?: 0
+                val tx = before?.let { p.bytesTx - it.path.bytesTx }?.takeIf { it >= 0 } ?: 0
+                val name = lineName(p.iface)
+                val sum = sums.getOrPut(name) { Sum() }
+                sum.rx += rx
+                sum.tx += tx
+                sum.peakRx = maxOf(sum.peakRx, rx * 8000 / dt)
+                all += rx * 8000 / dt
+                val d = s.detail
+                val b = before?.detail
+                val sent = if (d != null && b != null) d.pktSent - b.pktSent else 0
+                val lost = if (d != null && b != null) d.pktLost - b.pktLost else 0
+                val got = if (d != null && b != null) d.pktRecv - b.pktRecv else 0
+                row(
+                    t, name, pathStatusName(p.status), fmtMbps(rx * 8000 / dt), fmtMbps(tx * 8000 / dt),
+                    d?.let { it.srttUs / 1000 } ?: p.srttMs, d?.let { it.minRttUs / 1000 } ?: "",
+                    d?.let { it.cwnd / 1024 } ?: "", d?.let { it.inFlight / 1024 } ?: "",
+                    maxOf(sent, 0), maxOf(lost, 0), maxOf(got, 0),
+                )
+            }
+            peakAll = maxOf(peakAll, all)
+            val busiest = cpu.threads
+                .map { (id, v) -> v.first to v.second - (prevCpu.threads[id]?.second ?: v.second) }
+                .maxByOrNull { it.second }
+            rows.append(t).append(",phone,").append(state::class.simpleName ?: "?").append(",cpu ")
+                .append((cpu.cpuMs - prevCpu.cpuMs) * 100 / dt).append("%")
+            busiest?.let { rows.append(",busiest thread ").append(it.first.replace(',', ' ')).append(' ').append(it.second * 100 / dt).append('%') }
+            rows.append('\n')
+        }
+        last = now
+        lastCpu = cpu
+        lastMs = nowMs
+    }
+
+    private fun row(vararg v: Any) {
+        v.joinTo(rows, ",")
+        rows.append('\n')
+    }
+
+    /** [head]: lines about the phone, the app and its settings. */
+    fun report(head: List<String>): String = buildString {
+        val ms = (lastMs - firstMs).coerceAtLeast(1)
+        appendLine("mqvpn measurement, ${(ms + 500) / 1000} s")
+        head.forEach(::appendLine)
+        appendLine()
+        for ((name, s) in sums) {
+            appendLine("$name: down ${fmtMbps(s.rx * 8000 / ms)} average, ${fmtMbps(s.peakRx)} peak; up ${fmtMbps(s.tx * 8000 / ms)} average (Mbps)")
+        }
+        appendLine("Together: down ${fmtMbps(sums.values.sumOf { it.rx } * 8000 / ms)} average, ${fmtMbps(peakAll)} peak (Mbps)")
+        appendLine()
+        appendLine("second,line,status,down_mbps,up_mbps,rtt_ms,lowest_rtt_ms,send_window_kib,on_the_way_kib,packets_sent,packets_lost,packets_received")
+        append(rows)
+    }
+
+    private fun lineName(iface: String) = when (ifaceType(iface).name) {
+        "WIFI" -> "Wi-Fi"
+        "CELLULAR" -> "Cellular"
+        "ETHERNET" -> "Ethernet"
+        "BLUETOOTH" -> "Bluetooth"
+        else -> "Other"
+    }
+
+    companion object {
+        /** The settings that matter for speed, nothing that identifies the server or the user. */
+        fun settingsLines(s: DemoSettings): List<String> = listOf(
+            "Settings: ${SessionRecorder.modeLabel(s)}",
+            "Packet size: ${if (s.pathMtu == 0) "automatic" else s.pathMtu.toString()}, adjusts itself: ${yes(s.pmtud)}",
+            "IPv6 to the server: ${yes(s.ipv6Transport)}, hotspot proxy: ${yes(s.socksEnabled)}, WireGuard gateway: ${yes(s.wgEnabled)}",
+        )
+
+        fun yes(b: Boolean) = if (b) "yes" else "no"
+    }
+}
+
+/**
+ * Writes down one minute of the running tunnel for whoever looks into its speed. Lives in the
+ * application, so the user can leave for a speed test app meanwhile. Kept in memory only.
+ */
+@Singleton
+class MeasurementRecorder @Inject constructor(
+    private val manager: MqvpnManager,
+    private val settings: SettingsRepository,
+    @ApplicationContext private val context: Context,
+) {
+    sealed interface Ui {
+        data object Idle : Ui
+        data class Running(val secondsLeft: Int) : Ui
+        data class Done(val text: String) : Ui
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val _ui = MutableStateFlow<Ui>(Ui.Idle)
+    val ui: StateFlow<Ui> = _ui.asStateFlow()
+    private var job: Job? = null
+
+    @Volatile private var stop = false
+
+    /** Main thread. */
+    fun start() {
+        if (job?.isActive == true) return
+        stop = false
+        _ui.value = Ui.Running(SECONDS)
+        job = scope.launch {
+            val log = MeasurementLog()
+            // at the start: they can be changed while this runs
+            val head = head()
+            for (left in SECONDS downTo 0) {
+                log.add(SystemClock.elapsedRealtime(), manager.vpnState.value, manager.paths.value, manager.pathDetails.value, cpu())
+                if (left == 0 || stop) break
+                _ui.value = Ui.Running(left)
+                delay(1_000)
+            }
+            _ui.value = Ui.Done(log.report(head))
+        }
+    }
+
+    /** Ends early; what was written down so far stays. */
+    fun stop() {
+        stop = true
+    }
+
+    private suspend fun head(): List<String> {
+        val info = (manager.vpnState.value as? MqvpnState.Connected)?.tunnelInfo
+        val n = manager.negotiated.value
+        val version = context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        return listOf(
+            "App $version, Android ${Build.VERSION.RELEASE}, ${Build.MANUFACTURER} ${Build.MODEL}",
+        ) + MeasurementLog.settingsLines(settings.settings.first()) + listOf(
+            "In the tunnel: MTU ${info?.mtu ?: "?"}, IPv6: ${info?.let { MeasurementLog.yes(it.hasV6) } ?: "?"}, " +
+                "scheduler of the server: ${info?.serverScheduler ?: "?"}, TCP boost: ${n.hybrid ?: "?"}, Reorder: ${n.reorder ?: "?"}",
+        )
+    }
+
+    private fun cpu() = CpuSample(
+        Process.getElapsedCpuTime(),
+        File("/proc/self/task").listFiles().orEmpty().mapNotNull { t ->
+            // "id (name) state …": utime and stime are the 12th and 13th field after the name
+            val s = runCatching { File(t, "stat").readText() }.getOrNull() ?: return@mapNotNull null
+            val f = s.substringAfterLast(") ").split(' ')
+            val ticks = (f.getOrNull(11)?.toLongOrNull() ?: 0) + (f.getOrNull(12)?.toLongOrNull() ?: 0)
+            t.name.toInt() to (s.substringAfter('(').substringBeforeLast(')') to ticks * 1000 / TICKS_PER_S)
+        }.toMap(),
+    )
+
+    private companion object {
+        const val SECONDS = 60
+        val TICKS_PER_S = Os.sysconf(OsConstants._SC_CLK_TCK).coerceAtLeast(1)
+    }
+}

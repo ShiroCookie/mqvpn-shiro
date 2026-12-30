@@ -185,9 +185,9 @@ class SessionRecorder(
         _history.value = oldestFirst.asReversed().toList()
     }
 
-    private companion object {
-        const val CHECKPOINT_EVERY_TICKS = 30
-        const val IDLE_EXTRA_MS = 3_000L
+    internal companion object {
+        private const val CHECKPOINT_EVERY_TICKS = 30
+        private const val IDLE_EXTRA_MS = 3_000L
 
         fun modeLabel(s: DemoSettings): String = buildList {
             add(
