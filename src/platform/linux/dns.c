@@ -62,6 +62,14 @@ apply_resolvectl(mqvpn_dns_t *dns)
         LOG_WRN("dns: resolvectl default-route failed (continuing)");
     }
 
+    /* resolvectl domain <tun> ~.   Without the catch-all routing domain,
+     * resolved also asks every other link that is a default route (Wi-Fi,
+     * tethering), and a link that has the domain wins over this one. */
+    const char *dom_argv[] = {"resolvectl", "domain", dns->tun_name, "~.", NULL};
+    if (run_cmd(dom_argv) < 0) {
+        LOG_WRN("dns: resolvectl domain failed (continuing)");
+    }
+
     LOG_INF("dns: configured %d server(s) via resolvectl on %s", dns->n_servers,
             dns->tun_name);
     return 0;
@@ -185,25 +193,29 @@ dns_lock_release(mqvpn_dns_t *dns)
     dns->lock_fd = -1;
 }
 
-int
-mqvpn_dns_apply(mqvpn_dns_t *dns)
+/* Whether resolv.conf sends programs to systemd-resolved, i.e. names its stub
+ * listener. resolved answering `resolvectl status` does not show that: D-Bus
+ * starts it on the first question, also where nothing uses it. The file with
+ * the uplinks' own servers (/run/systemd/resolve/resolv.conf) does not count,
+ * as programs then ask those servers directly. */
+static int
+resolv_uses_resolved(const char *path)
 {
-    if (dns->n_servers == 0) {
-        return 0; /* nothing to do */
-    }
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    char line[256], addr[64];
+    int found = 0;
+    while (!found && fgets(line, sizeof(line), fp))
+        found = sscanf(line, " nameserver %63s", addr) == 1 &&
+                (strcmp(addr, "127.0.0.53") == 0 || strcmp(addr, "127.0.0.54") == 0);
+    fclose(fp);
+    return found;
+}
 
-    /* Try resolvectl first */
-    if (detect_resolvectl()) {
-        dns->use_resolvectl = 1;
-        int rc = apply_resolvectl(dns);
-        if (rc == 0) {
-            dns->active = 1;
-            return 0;
-        }
-        LOG_WRN("dns: resolvectl failed, falling back to resolv.conf");
-        dns->use_resolvectl = 0;
-    }
-
+/* Back up resolv.conf and write one with our servers. */
+static int
+apply_resolv_conf(mqvpn_dns_t *dns)
+{
     /* Prevents multiple mqvpn instances from clobbering each other's
      * resolv.conf backup. */
     if (dns_lock_acquire(dns, 1) < 0) {
@@ -264,9 +276,35 @@ mqvpn_dns_apply(mqvpn_dns_t *dns)
     }
     fclose(fp);
 
-    dns->active = 1;
+    dns->resolv_conf_written = 1;
     LOG_INF("dns: configured %d server(s), backed up to %s", dns->n_servers,
             dns->backup_path);
+    return 0;
+}
+
+int
+mqvpn_dns_apply(mqvpn_dns_t *dns)
+{
+    if (dns->n_servers == 0) {
+        return 0; /* nothing to do */
+    }
+
+    dns->use_resolvectl = 0;
+    if (detect_resolvectl()) {
+        if (apply_resolvectl(dns) == 0) {
+            dns->use_resolvectl = 1;
+            dns->active = 1;
+            if (resolv_uses_resolved(dns->resolv_path)) return 0;
+            /* Both: nss-resolve asks resolved whatever resolv.conf says. */
+            LOG_INF("dns: %s does not point to systemd-resolved, writing it too",
+                    dns->resolv_path);
+        } else {
+            LOG_WRN("dns: resolvectl failed, falling back to resolv.conf");
+        }
+    }
+
+    if (apply_resolv_conf(dns) < 0) return -1;
+    dns->active = 1;
     return 0;
 }
 
@@ -275,11 +313,10 @@ mqvpn_dns_restore(mqvpn_dns_t *dns)
 {
     if (!dns->active) return;
 
-    if (dns->use_resolvectl) {
-        restore_resolvectl(dns);
-        dns->active = 0;
-        return;
-    }
+    dns->active = 0;
+    if (dns->use_resolvectl) restore_resolvectl(dns);
+    if (!dns->resolv_conf_written) return;
+    dns->resolv_conf_written = 0;
 
     /* A failure leaves the backup for the next start to restore from. */
     dns->restore_failed = copy_file(dns->backup_path, dns->resolv_path) < 0;
@@ -289,8 +326,6 @@ mqvpn_dns_restore(mqvpn_dns_t *dns)
         unlink(dns->backup_path);
         LOG_INF("dns: restored %s", dns->resolv_path);
     }
-
-    dns->active = 0;
 
     dns_lock_release(dns);
 }
