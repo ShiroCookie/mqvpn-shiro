@@ -160,6 +160,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   (App gesamt, stärkster Thread), Teilen als Text oder Datei, ohne Server/IPs/Netznamen/Schlüssel. Anlass: Feld S23U (WLAN 340, Mobilfunk 200–400, Server 1 Gbit/s): MTU Automatic 400+,
   fest 1280 knapp 200, WireGuard nur WLAN 330 Mbit/s. Labor 340/8 ms + 300/20 ms (C-Relay statt Python, das ist zu langsam): Automatic 552, 1280 528 (1 Strom 545/468), nur WLAN 303/283 –
   die Halbierung tritt dort nicht auf, Ursache offen. „MTU“ in der App ist innen (Automatic 1382, mit PMTUD 1280), die Wahl in den Einstellungen außen (1280 → innen 1182, kein IPv6).
+- Upstream **main `6faa8fbc`** gemergt (31.12.2026, nach 1.7.8): #700 (Reorder nimmt einen als ACK-Richtung eingestuften Fluss wieder auf, sobald er
+  Daten trägt), #699 (alte IPv6-Adressen auf dauerhaftem TUN), #688 (Android-Build konfiguriert xquic immer neu: `rm -rf build-android/…/xquic` von
+  Hand entfällt), #691/#692 (Server), #693 (systemd-Units nur mit nötigen Rechten; Zertifikat und Schlüssel müssen root gehören oder für root lesbar
+  sein), #694 (`TunTxQueueLen`). Konflikte nur in `build.sh`, `build_android.sh`, `test_cli_cfg.c`. Offen und interessant: #650, #675, #676, #698.
 - Upstream **main `c067d629`** gemergt (30.12.2026, nach 1.7.0): Linux legt statt der Host-Route zum Server eine Policy-Regel an (nur UDP zum
   Server-Port, Prio 32765, Tabelle 28017; #684) → SSH/HTTPS zur Server-Adresse gehen durch den Tunnel. Unser #677 ist drin. Rest macOS/Windows/Doku.
   Sandbox ohne IPv6: `run_killswitch_test.sh` nur mit entfernten IPv6-Teilen (Test 6, `ip6tables-save`).

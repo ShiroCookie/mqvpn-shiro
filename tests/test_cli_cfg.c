@@ -137,6 +137,7 @@ static const struct field client_fields[] = {
     CN(udp_gro),
     CN(tun_offload),
     CN(tun_gro),
+    CN(tun_tx_queue_len),
     /* private fork */
     CN(ack_any_path),
     CN(path_health),
@@ -179,6 +180,7 @@ static const struct field server_fields[] = {
     SN(udp_gro),
     SN(tun_offload),
     SN(tun_gro),
+    SN(tun_tx_queue_len),
     SN(adaptive_backlog), /* private fork */
 };
 
