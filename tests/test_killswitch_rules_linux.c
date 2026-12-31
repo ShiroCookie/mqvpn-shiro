@@ -216,6 +216,27 @@ test_v4_server(fake_cmd_env_t *e)
 /* ================================================================
  * 2. v6 server: the server ACCEPT moves to ip6tables
  * ================================================================ */
+/* IPv4 server with an IPv6 address the paths try: both get through. */
+static void
+test_both_servers(fake_cmd_env_t *e)
+{
+    fake_cmd_reset(e);
+    platform_ctx_t p, six;
+    init_ctx_v4(&p);
+    init_ctx_v6(&six);
+    p.server_addr6 = six.server_addr;
+    p.server_addr6_len = six.server_addrlen;
+
+    ASSERT_EQ_INT(setup_killswitch(&p), 0, "both setup rc");
+    char log[8192], needle[NEEDLE_MAX];
+    fake_cmd_read_log(e, log, sizeof(log));
+    on_chain(needle, "iptables", "-A", V4_SERVER_RULE);
+    ASSERT_TRUE(strstr(log, needle) != NULL, "both: the IPv4 address");
+    on_chain(needle, "ip6tables", "-A", V6_SERVER_RULE);
+    ASSERT_TRUE(strstr(log, needle) != NULL, "both: the IPv6 address");
+    cleanup_killswitch(&p);
+}
+
 static void
 test_v6_server(fake_cmd_env_t *e)
 {
@@ -422,6 +443,7 @@ main(void)
 
     test_v4_server(&e);
     test_v6_server(&e);
+    test_both_servers(&e);
     test_tun_rule_follows_tun(&e);
     test_setup_failure_undoes(&e);
     test_gating_noops(&e);

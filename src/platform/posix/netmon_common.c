@@ -184,10 +184,43 @@ netmon_iface_has_usable_ip(const char *ifname, sa_family_t af)
     return found;
 }
 
+int
+netmon_iface_wants_v6(const platform_ctx_t *p, const char *ifname)
+{
+    return p->server_addr6_len > 0 && ifname && ifname[0] &&
+           netmon_iface_has_usable_ip(ifname, AF_INET6) == 1 &&
+           iface_has_route_to_server(ifname, &p->server_addr6) == 1;
+}
+
+int
+netmon_iface_usable(const platform_ctx_t *p, const char *ifname)
+{
+    int r = netmon_iface_has_usable_ip(ifname, p->server_addr.ss_family);
+    return r == 0 && netmon_iface_wants_v6(p, ifname) ? 1 : r;
+}
+
+int
+netmon_iface_has_route(const platform_ctx_t *p, const char *ifname)
+{
+    int r = iface_has_route_to_server(ifname, &p->server_addr);
+    return r == 0 && netmon_iface_wants_v6(p, ifname) ? 1 : r;
+}
+
+void
+netmon_set_v6_peer(platform_ctx_t *p, const platform_path_t *s)
+{
+    if (!s->v6_peer) return;
+    if (mqvpn_client_set_path_peer(p->client, s->handle,
+                                   (const struct sockaddr *)&p->server_addr6,
+                                   p->server_addr6_len) == MQVPN_OK)
+        LOG_INF("path %s: trying the server's IPv6 address, IPv4 if it does not answer",
+                s->iface);
+}
+
 void
 netmon_try_reactivate_by_ifname(platform_ctx_t *p, const char *ifname)
 {
-    if (iface_has_route_to_server(ifname, &p->server_addr) == 0) return;
+    if (netmon_iface_has_route(p, ifname) == 0) return;
 
     /* The library accepts a reactivate for public DEGRADED, PENDING and
      * CLOSED (reactivate_slot_eligible). Only DEGRADED and CLOSED are tried:
@@ -265,7 +298,9 @@ platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
             LOG_ERR("path_mgr: max paths (%d) reached", MQVPN_MAX_PATHS);
         } else {
             int step = 0;
-            s->fd = path_socket_open(p, p->server_addr.ss_family, &step);
+            s->v6_peer = netmon_iface_wants_v6(p, iface);
+            s->fd = path_socket_open(
+                p, s->v6_peer ? AF_INET6 : p->server_addr.ss_family, &step);
             if (s->fd < 0) {
                 if (step == PLATFORM_PATH_STEP_DONTFRAG)
                     LOG_ERR("path_mgr: cannot set DF, which PMTUD needs: %s",
@@ -298,7 +333,8 @@ platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
 static int
 readd_open_socket(platform_ctx_t *p, platform_path_t *s, const char *ifname)
 {
-    sa_family_t af = p->server_addr.ss_family;
+    s->v6_peer = netmon_iface_wants_v6(p, ifname);
+    sa_family_t af = s->v6_peer ? AF_INET6 : p->server_addr.ss_family;
     int step = 0;
     int fd = path_socket_open(p, af, &step);
     if (fd < 0) {
@@ -345,6 +381,7 @@ recovery_register_with_lib(platform_ctx_t *p, platform_path_t *s, void *tctx,
     }
     s->handle = handle;
     s->bind_ctx = tctx; /* library-owned from here */
+    netmon_set_v6_peer(p, s);
     return handle;
 }
 
@@ -391,7 +428,7 @@ netmon_try_readd_removed_path(platform_ctx_t *p, const char *ifname)
     /* Never on a down link or without a usable address. Most callers check
      * this already; the address-gained handler does not. */
     if (!netmon_iface_is_up_and_running(ifname)) return 0;
-    if (netmon_iface_has_usable_ip(ifname, p->server_addr.ss_family) != 1) return 0;
+    if (netmon_iface_usable(p, ifname) != 1) return 0;
 
     mqvpn_path_info_t pinfo[MQVPN_MAX_PATHS];
     int n = 0;
@@ -407,7 +444,7 @@ netmon_try_readd_removed_path(platform_ctx_t *p, const char *ifname)
 
         /* No route: the challenge would vanish into the assume-on-link
          * blackhole (see iface_has_route_to_server); the timer retries. */
-        if (iface_has_route_to_server(ifname, &p->server_addr) == 0) return 0;
+        if (netmon_iface_has_route(p, ifname) == 0) return 0;
 
         netmon_platform_pre_readd(p, ifname);
 
@@ -512,8 +549,7 @@ recover_dropped_paths_cb(evutil_socket_t fd, short what, void *arg)
                     const char *rifname = s->iface;
                     /* route gate runs inside netmon_try_reactivate_by_ifname */
                     if (netmon_iface_is_up_and_running(rifname) &&
-                        netmon_iface_has_usable_ip(rifname, p->server_addr.ss_family) ==
-                            1)
+                        netmon_iface_usable(p, rifname) == 1)
                         netmon_try_reactivate_by_ifname(p, rifname);
                     break;
                 }
@@ -527,8 +563,8 @@ recover_dropped_paths_cb(evutil_socket_t fd, short what, void *arg)
 
         const char *ifname = s->iface;
         if (!netmon_iface_is_up_and_running(ifname)) continue;
-        if (netmon_iface_has_usable_ip(ifname, p->server_addr.ss_family) != 1) continue;
-        if (iface_has_route_to_server(ifname, &p->server_addr) == 0) {
+        if (netmon_iface_usable(p, ifname) != 1) continue;
+        if (netmon_iface_has_route(p, ifname) == 0) {
             /* First block, then every 10th (about 30 s). e2e marker:
              * run_route_gate_test.sh and run_readd_recycled_slot_test.sh
              * need the first block's line (Linux "netlink:" rendering). */

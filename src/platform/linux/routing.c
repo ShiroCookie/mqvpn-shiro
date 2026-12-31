@@ -425,7 +425,7 @@ warn_unusable_paths(const platform_ctx_t *p)
 
     for (int i = 0; i < p->n_paths; i++) {
         const char *ifn = p->paths[i].iface;
-        if (!ifn[0]) continue;
+        if (!ifn[0] || netmon_iface_wants_v6(p, ifn)) continue;
         if (netmon_iface_has_usable_ip(ifn, af) == 0) {
             LOG_WRN("path %s unusable: it has no %s address, and the server is "
                     "contacted over %s",

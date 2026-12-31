@@ -136,6 +136,7 @@ links_after_removal() {
 }
 client_pid() { systemctl show -p MainPID --value "$CLIENT"; }
 mode_is() { [ "$(stat -c %a "$1")" = "$2" ]; }
+if [ -s /proc/net/if_inet6 ]; then ANY="[::]"; else ANY=0.0.0.0; fi # as mqvpn-server-setup
 conf_has() { grep -qxF "$1" "$CONF"; }
 auth_key() { sed -n '/^\[Auth\]/,/^\[/ s/^Key = //p' "$CONF"; }
 cert_fp() { openssl x509 -in "$CRT" -noout -fingerprint -sha256; }
@@ -198,7 +199,7 @@ pass "debs: ${RT##*/} ${SRV##*/} ${DEV##*/}; old: ${OLD_DEB##*/}"
 phase "1-4, 9: install all three debs (MQVPN_PORT=10443 MQVPN_SUBNET=10.77.0.0/24)"
 apt_run MQVPN_PORT=10443 MQVPN_SUBNET=10.77.0.0/24 install "$RT" "$SRV" "$DEV" || fail "apt-get install of the three debs"
 check "1: server.conf has mode 600" mode_is "$CONF" 600
-check "1: server.conf has Listen = 0.0.0.0:10443" conf_has "Listen = 0.0.0.0:10443"
+check "1: server.conf listens on every address, port 10443" conf_has "Listen = $ANY:10443"
 check "1: server.conf has Subnet = 10.77.0.0/24" conf_has "Subnet = 10.77.0.0/24"
 PSK=$(auth_key)
 check "1: [Auth] Key is set" test -n "$PSK"
@@ -316,7 +317,7 @@ check "6b: $UNIT is not active" is_inactive
 check "6b: $UNIT is not enabled" bash -c "[ \"\$(systemctl is-enabled $UNIT 2>/dev/null)\" != enabled ]"
 check "6b: no server.conf" test ! -e "$CONF"
 timeout 300 env MQVPN_SUBNET=10.77.0.0/24 dpkg-reconfigure -f noninteractive mqvpn-server </dev/null > "$LOG" 2>&1 || fail "dpkg-reconfigure after a failed setup"
-check "6b: the recovery uses the debconf port" conf_has "Listen = 0.0.0.0:10443"
+check "6b: the recovery uses the debconf port" conf_has "Listen = $ANY:10443"
 check "6b: the recovery uses the environment" conf_has "Subnet = 10.77.0.0/24"
 systemctl enable --now "$UNIT" >/dev/null 2>&1 || fail "systemctl enable --now after the recovery"
 check "6b: $UNIT is enabled after the recovery" is_enabled
@@ -342,7 +343,7 @@ mqvpn-server mqvpn-server/port string 10443
 EOF
 apt_run install "$SRV" || fail "apt-get install with preseeded answers"
 check "11: server.conf uses the preseeded subnet" conf_has "Subnet = 10.88.0.0/24"
-check "11: server.conf uses the preseeded port" conf_has "Listen = 0.0.0.0:10443"
+check "11: server.conf uses the preseeded port" conf_has "Listen = $ANY:10443"
 apt_run purge mqvpn-server || fail "apt-get purge mqvpn-server"
 
 # ── 12: subnet collision detection ───────────────────────────────────────────

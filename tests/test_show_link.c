@@ -108,7 +108,7 @@ test_classify(void)
 /* ---- run ---- */
 
 static int probe_v4, probe_v6;
-static int probe_fail;
+static int probe_fail, probe_no_v4;
 
 static int
 fake_probe(int family, struct sockaddr_storage *out)
@@ -123,7 +123,7 @@ fake_probe(int family, struct sockaddr_storage *out)
         ((struct sockaddr_in6 *)out)->sin6_family = AF_INET6;
         inet_pton(AF_INET6, "2001:4860::9", &((struct sockaddr_in6 *)out)->sin6_addr);
     }
-    return probe_fail ? -1 : 0;
+    return probe_fail || (probe_no_v4 && family == AF_INET) ? -1 : 0;
 }
 
 /* Runs show_link_run into a non-terminal stream; returns the exit code and
@@ -241,23 +241,29 @@ test_run(void)
            MQVPN_EXIT_NO_PUBLIC_ADDR);
     assert(run("not-an-ip", 443, "pin_selfsigned.pem", KEY, NULL, buf, sizeof(buf)) == 1);
 
-    /* family follows Listen, never the other one */
+    /* 0.0.0.0 takes only IPv4; :: takes both, so IPv4 first, else IPv6 */
     probe_v4 = probe_v6 = 0;
     assert(run("0.0.0.0", 443, "pin_selfsigned.pem", KEY, NULL, buf, sizeof(buf)) == 0);
     assert(probe_v4 == 1 && probe_v6 == 0);
     expect_link(buf, "203.0.113.9", 443, KEY, SELFSIGNED_PIN);
     probe_v4 = probe_v6 = 0;
     assert(run("::", 443, "pin_selfsigned.pem", KEY, NULL, buf, sizeof(buf)) == 0);
-    assert(probe_v4 == 0 && probe_v6 == 1);
+    assert(probe_v4 == 1 && probe_v6 == 0);
+    expect_link(buf, "203.0.113.9", 443, KEY, SELFSIGNED_PIN);
+    probe_v4 = probe_v6 = 0;
+    probe_no_v4 = 1;
+    assert(run("::", 443, "pin_selfsigned.pem", KEY, NULL, buf, sizeof(buf)) == 0);
+    probe_no_v4 = 0;
+    assert(probe_v4 == 1 && probe_v6 == 1);
     expect_link(buf, "2001:4860::9", 443, KEY, SELFSIGNED_PIN);
     assert(strncmp(buf, "mqvpn://[2001:4860::9]:443?key=", 31) == 0);
 
-    /* the probe fails for the family: exit code 3, no switch to the other one */
+    /* the probe fails for every family: exit code 3 */
     probe_v4 = probe_v6 = 0;
     probe_fail = 1;
     assert(run("::", 443, "pin_selfsigned.pem", KEY, NULL, buf, sizeof(buf)) ==
            MQVPN_EXIT_NO_PUBLIC_ADDR);
-    assert(probe_v4 == 0 && probe_v6 == 1 && buf[0] == '\0');
+    assert(probe_v4 == 1 && probe_v6 == 1 && buf[0] == '\0');
     probe_fail = 0;
 
     /* a probe that finds a private address is "unknown", not an error */

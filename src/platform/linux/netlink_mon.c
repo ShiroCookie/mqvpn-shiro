@@ -136,10 +136,26 @@ handle_rtm_newaddr(platform_ctx_t *p, struct nlmsghdr *nh)
         netmon_try_reactivate_by_ifname(p, ifname);
 }
 
+/* The family of the server address the path on `ifname` sends to right now. */
+static sa_family_t
+path_family_in_use(const platform_ctx_t *p, const char *ifname)
+{
+    for (int i = 0; i < p->n_paths; i++) {
+        const platform_path_t *s = &p->paths[i];
+        struct sockaddr_storage ss = {0};
+        socklen_t len = sizeof(ss);
+        if (s->v6_peer && s->fd >= 0 && strcmp(s->iface, ifname) == 0 &&
+            mqvpn_client_get_path_peer(p->client, s->handle, (struct sockaddr *)&ss,
+                                       &len) == MQVPN_OK)
+            return ss.ss_family;
+    }
+    return p->server_addr.ss_family;
+}
+
 /* RTM_DELADDR: an address went away while the link stayed up (nmcli
  * disconnect, profile switch, DHCP expiry). No link event fires and sends
  * keep succeeding into a black hole, so drop the path when no usable source
- * address of the server's family is left; RTM_NEWADDR re-adds it. The gates
+ * address of the family it talks to the server over is left; RTM_NEWADDR re-adds it. The gates
  * are in netmon_on_addr_removed. Its up-and-running gate matters: on admin
  * down or link delete the kernel sends RTM_DELADDR before the link event, and
  * dropping here would report ADDR_REMOVED instead of the link reason. */
@@ -147,9 +163,9 @@ static void
 handle_rtm_deladdr(platform_ctx_t *p, struct nlmsghdr *nh)
 {
     struct ifaddrmsg *ifa = (struct ifaddrmsg *)NLMSG_DATA(nh);
-    if (ifa->ifa_family != p->server_addr.ss_family) return;
     char ifname[IFNAMSIZ];
     if (!if_indextoname(ifa->ifa_index, ifname)) return;
+    if (ifa->ifa_family != path_family_in_use(p, ifname)) return;
     netmon_on_addr_removed(p, ifname, ifa->ifa_family);
 }
 
@@ -192,7 +208,7 @@ handle_rtm_newlink(platform_ctx_t *p, struct nlmsghdr *nh)
     }
 
     if (!(ifi->ifi_flags & IFF_RUNNING)) return;
-    if (netmon_iface_has_usable_ip(ifname, p->server_addr.ss_family) != 1) return;
+    if (netmon_iface_usable(p, ifname) != 1) return;
 
     /* First: try to re-add paths removed by RTM_DELLINK (dead fd).
      * Otherwise: reactivate degraded/closed paths (fd still valid). */

@@ -143,10 +143,17 @@ info "[4/5] Starte offiziellen mqvpn-Installer..."
 fetch_installer
 # Bei erneutem Aufruf behält der Installer die alte Config: Port hier nachziehen
 # (ohne --port ist es der alte).
+NEW=1
 if [ -f "$CONF" ]; then
+    NEW=0
     sed -i "$IFACE s/$LISTEN/\1$PORT/I" "$CONF"
 fi
 bash "$TMP/install.sh" --port "$PORT" --subnet "$SUBNET"
+# Der offizielle Installer lässt nur IPv4 zu. Neue Config: [::] nimmt IPv4 und
+# IPv6 an (nur mit IPv6 im Container). Eine vorhandene bleibt, wie sie ist.
+if [ "$NEW" -eq 1 ] && [ -s /proc/net/if_inet6 ]; then
+    sed -i "$IFACE s/^\([[:space:]]*Listen[[:space:]]*=[[:space:]]*\)0\.0\.0\.0:/\1[::]:/I" "$CONF"
+fi
 
 # --- DNS ins Heimnetz umleiten (optional) -----------------------------------
 DROPIN_DIR=/etc/systemd/system/mqvpn-server.service.d
@@ -240,6 +247,8 @@ cat <<EOF
 ==================================================================
  Router: Portweiterleitung einrichten
    UDP ${PUBLIC_PORT} (extern)  ->  ${LXC_IP}:${PORT} (Container)
+   Für IPv6 zusätzlich: UDP ${PORT} auf die IPv6-Adresse des Containers erlauben
+   und diese als AAAA-Eintrag im DNS hinterlegen (ohne beides läuft alles über IPv4)
 
  Android-App (mqvpn aus F-Droid):
    Server address : ${PUBLIC_HOST}:${PUBLIC_PORT}

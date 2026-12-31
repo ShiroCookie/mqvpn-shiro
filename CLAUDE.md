@@ -86,11 +86,16 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
-- **1.7.8: Linux-Client nahm IPv6, der Server hört nur auf IPv4** (31.12.2026): Name mit A und AAAA, der Installer schreibt `Listen = 0.0.0.0`; der
-  Client löst einmal beim Start auf und weicht nie auf die andere Adresse aus → „Verbinde…“ ohne Ende, sobald eine Leitung IPv6 hat. Jetzt bei
-  Gleichstand IPv4 (`mqvpn_pick_server_addr`), wie die Handy-App; IPv6 nur, wenn mehr Leitungen es haben oder per IPv6-Literal. Log: `server: …
-  has IPv4 and IPv6 addresses, using …`. Vom Nutzer gemeldet, am Laptop noch nicht bestätigt; der Container hat kein IPv6. GUI: „verbindet“ statt
-  „im Tunnel“, solange keine Verbindung steht; „Der Server antwortet nicht“ statt „Verbindung verloren“, wenn noch nie eine stand.
+- **1.7.8: Linux-Client versucht IPv6 und IPv4, Installer hören auf beidem** (31.12.2026): 1.7.7 löste einmal auf und blieb an der einen Adresse
+  hängen → „Verbinde…“ ohne Ende, wenn IPv6 nicht antwortet (in der VM nachgestellt; ob das der Laptop des Nutzers war, ist unbestätigt, sein Server
+  hört auf `[::]`). Jetzt wie die Handy-App: Verbindungsadresse IPv4 (`mqvpn_pick_server_addr`), eigene AAAA in `server_addr6` (`mqvpn_native_v6`,
+  ohne DNS64); eine Leitung mit IPv6-Adresse und -Route bekommt einen Dual-Stack-Socket (`v6_peer`) und `mqvpn_client_set_path_peer` (`netmon_set_v6_peer`,
+  auch beim Re-add), nach 2 s ohne Antwort IPv4. Reine IPv6-Leitungen zählen mit, der Kill Switch lässt beide Adressen durch. Nur Linux, nicht macOS.
+  Installer (`install.sh`, `mqvpn-server-setup.sh`, `homelab/mqvpn-lxc-install.sh`): neue Config `Listen = [::]:PORT`, ohne IPv6 im Kernel
+  `0.0.0.0`; vorhandene Configs bleiben. `--show-link` und `mqvpn-server-info` nehmen bei `[::]` zuerst die IPv4-Adresse. GUI: „verbindet“ statt
+  „im Tunnel“, solange nichts steht; „Der Server antwortet nicht“, wenn noch nie eine Verbindung stand.
+  IPv6-Test: der Container hat keins, `lab/ipv6_vm_test.sh` startet dafür eine VM (`virtme-ng`, Ping nur mit `-I <tun>` werten, sonst antwortet
+  der Server auch ohne Tunnel).
 - **1.7.7: Linux-Desktop, WLAN/DNS/„Übernehmen“** (31.12.2026): Tabelle 28017 hat je Leitung einen Nexthop (`server_pin_route_all`,
   `server_pin_refresh` alle 3 s und bei Re-add); vorher verwarf `rp_filter=1` die Antworten auf allen Leitungen außer der Default-Route.
   `warn_unusable_paths` loggt `path X unusable: <Grund>`, die GUI liest das (`line_from_log`), Wortlaut nicht ändern. Server-Adresse: Familie,

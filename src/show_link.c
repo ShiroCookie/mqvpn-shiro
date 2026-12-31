@@ -355,8 +355,11 @@ show_link_run(const char *listen_host, int listen_port, const char *cert_path,
                 fprintf(stderr, "error: Listen is not an IP address; use --host\n");
                 return 1;
             }
-            /* 0.0.0.0 / :: = every address: ask the routing table, same family only */
-            if (is_unspecified(&ss) && show_link_probe(family, &ss) < 0) {
+            /* 0.0.0.0 / :: = every address: ask the routing table. :: takes both
+             * families; IPv4 first, a client without IPv6 could not use the link */
+            if (is_unspecified(&ss) &&
+                (family == AF_INET || show_link_probe(AF_INET, &ss) < 0) &&
+                show_link_probe(family, &ss) < 0) {
                 fprintf(stderr, "error: cannot find this server's address; use --host\n");
                 return MQVPN_EXIT_NO_PUBLIC_ADDR;
             }

@@ -310,9 +310,13 @@ if [ ! -f /etc/mqvpn/server.conf ]; then
         fi
     fi
 
+    # [::] takes IPv4 and IPv6 clients on one socket; without IPv6 in the
+    # kernel the server could not open it.
+    if [ -s /proc/net/if_inet6 ]; then LISTEN_ADDR="[::]"; else LISTEN_ADDR="0.0.0.0"; fi
+
     {
         echo "[Interface]"
-        echo "Listen = 0.0.0.0:$PORT"
+        echo "Listen = $LISTEN_ADDR:$PORT"
         echo "Subnet = $SUBNET"
         [ -n "$SUBNET6" ] && echo "Subnet6 = $SUBNET6"
         echo "TunName = mqvpn0"
@@ -353,7 +357,7 @@ else
     # Parse actual values from existing config for status display
     # AUTH_KEY must come from [Auth] section, not [TLS] (which also has Key=)
     AUTH_KEY=$(sed -n '/^\[Auth\]/,/^\[/{ s/^[[:space:]]*Key[[:space:]]*=[[:space:]]*\(.*\)/\1/p; }' /etc/mqvpn/server.conf | head -1 | tr -d '[:space:]')
-    PORT=$(sed -n 's/^[[:space:]]*Listen[[:space:]]*=[[:space:]]*[^:]*:\([0-9]*\)/\1/p' /etc/mqvpn/server.conf | head -1 | tr -d '[:space:]')
+    PORT=$(sed -n 's/^[[:space:]]*Listen[[:space:]]*=[[:space:]]*[^[:space:]#]*:\([0-9][0-9]*\).*/\1/p' /etc/mqvpn/server.conf | head -1 | tr -d '[:space:]')
     SUBNET=$(sed -n 's/^[[:space:]]*Subnet[[:space:]]*=[[:space:]]*\([^[:space:]].*\)/\1/p' /etc/mqvpn/server.conf | head -1 | tr -d '[:space:]')
     SUBNET6=$(sed -n 's/^[[:space:]]*Subnet6[[:space:]]*=[[:space:]]*\([^[:space:]].*\)/\1/p' /etc/mqvpn/server.conf | head -1 | tr -d '[:space:]')
     PORT="${PORT:-443}"

@@ -8,7 +8,7 @@
 ## Wichtige Server-Einstellungen (`/etc/mqvpn/server.conf`)
 
 ```
-Listen = 0.0.0.0:8443          # UDP; Router: UDP 8443 → CT 112
+Listen = [::]:8443             # IPv4 und IPv6, UDP; Router: UDP 8443 → CT 112
 
 [Hybrid]
 Enabled = true
@@ -74,7 +74,7 @@ Installers setzt wieder die offizielle Version ein.
 Die App kann pro Leitung IPv6 zum Server nehmen (Mobilfunk meist reines IPv6 → keine Carrier-NAT dazwischen).
 Dafür am Server:
 
-1. `Listen = [::]:8443` in `/etc/mqvpn/server.conf` (statt `0.0.0.0:8443`) → ein Socket für IPv4 und IPv6;
+1. (schreiben die Installer ab 1.7.8 bei neuer Config selbst) `Listen = [::]:8443` in `/etc/mqvpn/server.conf` (statt `0.0.0.0:8443`) → ein Socket für IPv4 und IPv6;
    IPv4-Clients laufen unverändert weiter. Neustart: `systemctl restart mqvpn-server`, im Log
    „listening dual-stack“.
 2. Firewall/Router: UDP 8443 auf die IPv6-Adresse des CT 112 erlauben (bei IPv6 gibt es kein Port-Forwarding,
@@ -82,4 +82,4 @@ Dafür am Server:
 3. DNS: AAAA-Eintrag für den Servernamen auf die **stabile** IPv6-Adresse des CT (die, von der er auch antwortet;
    keine Privacy-Adresse).
 4. App: Einstellungen → Network → „Prefer IPv6 to the server“. Kommt über IPv6 keine Antwort, nimmt die Leitung
-   nach 6 s wieder IPv4.
+   nach 2 s wieder IPv4. Der Linux-Client macht das ab 1.7.8 von selbst.

@@ -88,10 +88,16 @@ show_link() { # $1 = public address (optional); stderr goes to $tmp_err
 }
 
 # One lookup, only when the address is unknown. Prints the address to use
-# (IPv6 bracketed) or nothing.
+# (IPv6 bracketed) or nothing. [::] also takes IPv4 clients: IPv4 first there.
 lookup_host() {
-    local fam=-4 re='^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ip=""
-    if [[ "$LISTEN" == *"["* ]]; then fam=-6; re='^[0-9A-Fa-f:]+$'; fi
+    local found=""
+    if [[ "$LISTEN" != *"["* || "$LISTEN" == "[::]:"* ]]; then found=$(lookup_fam -4); fi
+    if [[ -z "$found" && "$LISTEN" == *"["* ]]; then found=$(lookup_fam -6); fi
+    echo "$found"
+}
+lookup_fam() { # $1 = -4 | -6
+    local fam=$1 re='^[0-9]{1,3}(\.[0-9]{1,3}){3}$' ip=""
+    if [ "$fam" = -6 ]; then re='^[0-9A-Fa-f:]+$'; fi
     command -v curl >/dev/null 2>&1 || return 0
     ip=$(curl -fsS "$fam" --max-time 5 https://ifconfig.me 2>/dev/null) || return 0
     [[ "$ip" =~ $re ]] || return 0

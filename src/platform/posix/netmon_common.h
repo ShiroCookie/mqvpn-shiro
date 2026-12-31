@@ -75,6 +75,16 @@ int netmon_iface_is_up_and_running(const char *ifname);
  * -1 = getifaddrs failed (callers fail safe — see netmon_common.c). */
 int netmon_iface_has_usable_ip(const char *ifname, sa_family_t af);
 
+/* The same two questions about either server address: has `ifname` a source
+ * address (1/0/-1 as above), has it a route (0 = definitely none)? */
+int netmon_iface_usable(const platform_ctx_t *p, const char *ifname);
+int netmon_iface_has_route(const platform_ctx_t *p, const char *ifname);
+/* 1 = a path on `ifname` can try the server's IPv6 address. */
+int netmon_iface_wants_v6(const platform_ctx_t *p, const char *ifname);
+/* Points the just registered path at the server's IPv6 address (s->v6_peer);
+ * without an answer within 2 s the library goes on with server_addr. */
+void netmon_set_v6_peer(platform_ctx_t *p, const platform_path_t *s);
+
 /* Reactivate DEGRADED/CLOSED slots on `ifname` that still own a socket. */
 void netmon_try_reactivate_by_ifname(platform_ctx_t *p, const char *ifname);
 

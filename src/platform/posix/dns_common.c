@@ -28,38 +28,70 @@ has_route(const struct addrinfo *ai)
     return ok;
 }
 
+static int
+addr_usable(const struct addrinfo *ai, const char *const *ifaces, int n_ifaces,
+            int (*has_ip)(const char *ifname, sa_family_t af))
+{
+    if (n_ifaces == 0) return has_route(ai);
+    for (int i = 0; i < n_ifaces; i++)
+        if (has_ip(ifaces[i], (sa_family_t)ai->ai_family) == 1) return 1;
+    return 0;
+}
+
 const struct addrinfo *
 mqvpn_pick_server_addr(const struct addrinfo *list, const char *const *ifaces,
                        int n_ifaces, int (*has_ip)(const char *ifname, sa_family_t af))
 {
-    const struct addrinfo *best = list;
-    int best_n = -1;
     if (!has_ip) return list;
+    const struct addrinfo *v4 = NULL, *other = NULL;
     for (const struct addrinfo *ai = list; ai; ai = ai->ai_next) {
-        int n = 0;
-        for (int i = 0; i < n_ifaces; i++)
-            n += has_ip(ifaces[i], (sa_family_t)ai->ai_family) == 1;
-        if (n_ifaces == 0) n = has_route(ai);
-        if (n > best_n ||
-            (n == best_n && ai->ai_family == AF_INET && best->ai_family != AF_INET)) {
-            best_n = n;
-            best = ai;
-        }
+        const struct addrinfo **slot = ai->ai_family == AF_INET ? &v4 : &other;
+        if (!*slot && addr_usable(ai, ifaces, n_ifaces, has_ip)) *slot = ai;
     }
-    return best;
+    return v4 ? v4 : other ? other : list;
+}
+
+/* 64:ff9b::/96 or an address ending in one of the name's own IPv4 addresses:
+ * made up by DNS64. It leads to the same IPv4 address, through a translator. */
+static int
+is_dns64(const struct in6_addr *a, const struct addrinfo *list)
+{
+    static const uint8_t wk[12] = {0x00, 0x64, 0xff, 0x9b};
+    if (memcmp(a->s6_addr, wk, sizeof(wk)) == 0) return 1;
+    for (; list; list = list->ai_next)
+        if (list->ai_family == AF_INET &&
+            memcmp(&((const struct sockaddr_in *)list->ai_addr)->sin_addr, a->s6_addr + 12,
+                   4) == 0)
+            return 1;
+    return 0;
+}
+
+const struct addrinfo *
+mqvpn_native_v6(const struct addrinfo *list)
+{
+    for (const struct addrinfo *ai = list; ai; ai = ai->ai_next) {
+        if (ai->ai_family != AF_INET6) continue;
+        const struct in6_addr *a = &((const struct sockaddr_in6 *)ai->ai_addr)->sin6_addr;
+        if (!IN6_IS_ADDR_LINKLOCAL(a) && !IN6_IS_ADDR_LOOPBACK(a) &&
+            !IN6_IS_ADDR_V4MAPPED(a) && !is_dns64(a, list))
+            return ai;
+    }
+    return NULL;
 }
 
 int
 mqvpn_resolve_host(const char *host, struct sockaddr_storage *out, socklen_t *out_len)
 {
-    return mqvpn_resolve_host_for(host, NULL, 0, NULL, out, out_len);
+    return mqvpn_resolve_host_for(host, NULL, 0, NULL, out, out_len, NULL, NULL);
 }
 
 int
 mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces,
                        int (*has_ip)(const char *ifname, sa_family_t af),
-                       struct sockaddr_storage *out, socklen_t *out_len)
+                       struct sockaddr_storage *out, socklen_t *out_len,
+                       struct sockaddr_storage *v6, socklen_t *v6_len)
 {
+    if (v6_len) *v6_len = 0;
     if (!host || !host[0]) {
         return -1;
     }
@@ -102,11 +134,11 @@ mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces
     const struct addrinfo *ai = mqvpn_pick_server_addr(res, ifaces, n_ifaces, has_ip);
     memcpy(out, ai->ai_addr, ai->ai_addrlen);
     *out_len = ai->ai_addrlen;
-    for (const struct addrinfo *o = res; has_ip && o; o = o->ai_next) {
-        if (o->ai_family == ai->ai_family) continue;
-        LOG_INF("server: %s has IPv4 and IPv6 addresses, using %s", host,
-                ai->ai_family == AF_INET6 ? "IPv6" : "IPv4");
-        break;
+    const struct addrinfo *six = v6 && ai->ai_family == AF_INET ? mqvpn_native_v6(res) : NULL;
+    if (six) {
+        memset(v6, 0, sizeof(*v6));
+        memcpy(v6, six->ai_addr, six->ai_addrlen);
+        *v6_len = six->ai_addrlen;
     }
     freeaddrinfo(res);
     return 0;

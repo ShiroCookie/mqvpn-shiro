@@ -2,7 +2,8 @@
 # Copy to /etc/mqvpn/server.conf and edit as needed.
 
 [Interface]
-Listen = 0.0.0.0:443
+# IPv4 and IPv6 clients; without IPv6 on the host: 0.0.0.0:443
+Listen = [::]:443
 Subnet = 10.0.0.0/24
 # Subnet6 = fd00:abcd::/112
 TunName = mqvpn0

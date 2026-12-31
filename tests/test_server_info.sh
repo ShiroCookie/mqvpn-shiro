@@ -42,7 +42,7 @@ grep -qx "CONF=$tmp/server.conf" "$tmp/script.sh" || fail "CONF patch did not ap
 
 write_conf() { # $1 = shared | users
     {
-        printf '[Interface]\nListen = 0.0.0.0:443\nSubnet = 10.0.0.0/24\n[TLS]\nKey = /x\n[Auth]\n'
+        printf '[Interface]\nListen = %s:443\nSubnet = 10.0.0.0/24\n[TLS]\nKey = /x\n[Auth]\n' "${LISTEN_IP:-0.0.0.0}"
         if [ "$1" = shared ]; then echo 'Key = TESTKEY'; else echo 'User = alice:ALICEKEY'; fi
     } >"$tmp/server.conf"
 }
@@ -86,6 +86,17 @@ c=$(calls curl)
 [ "$(wc -l <"$tmp/curl.calls")" -eq 1 ] || fail "$CASE: curl calls <$c>"
 has "$c" https://ifconfig.me; has "$c" -4; has "$c" "--max-time 5"
 has "$(calls mqvpn)" "--host 203.0.113.7"
+
+CASE=lookup_dual_stack
+LISTEN_IP='[::]' MQVPN_STUB_RC=3 CURL_STUB_OUT=203.0.113.7 run_case 0 shared
+has "$(calls curl)" -4; lacks "$(calls curl)" -6
+has "$(calls mqvpn)" "--host 203.0.113.7"; has "$OUT" "443/udp"
+LISTEN_IP='[::]' MQVPN_STUB_RC=3 CURL_STUB_OUT=2001:db8::1 run_case 0 shared
+has "$(calls curl)" -6; has "$(calls mqvpn)" "--host [2001:db8::1]"
+
+CASE=lookup_ipv6_only
+LISTEN_IP='[2001:db8::5]' MQVPN_STUB_RC=3 CURL_STUB_OUT=2001:db8::1 run_case 0 shared
+lacks "$(calls curl)" -4; has "$(calls mqvpn)" "--host [2001:db8::1]"
 
 CASE=lookup_fail
 MQVPN_STUB_RC=3 CURL_STUB_RC=6 run_case 0 shared

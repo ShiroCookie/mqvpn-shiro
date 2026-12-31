@@ -220,12 +220,16 @@ if [ ! -f "$CONF" ]; then
         fi
     fi
 
+    # [::] takes IPv4 and IPv6 clients on one socket; without IPv6 in the
+    # kernel the server could not open it.
+    if [ -s /proc/net/if_inet6 ]; then LISTEN_ADDR="[::]"; else LISTEN_ADDR="0.0.0.0"; fi
+
     # A temporary file and ln: a failure never leaves a partial server.conf, and ln never replaces one.
     tmp=$(mktemp "$CONF_DIR/.server.conf.XXXXXX")
     trap 'rm -f "$tmp"' EXIT
     {
         echo "[Interface]"
-        echo "Listen = 0.0.0.0:$MQVPN_PORT"
+        echo "Listen = $LISTEN_ADDR:$MQVPN_PORT"
         echo "Subnet = $MQVPN_SUBNET"
         [ -n "$SUBNET6" ] && echo "Subnet6 = $SUBNET6"
         echo "TunName = mqvpn0"

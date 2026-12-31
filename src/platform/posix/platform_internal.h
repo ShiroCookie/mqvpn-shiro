@@ -54,6 +54,7 @@ typedef struct platform_path {
      * library's path list is). Reset on success or reconnect. */
     int recover_failures;
     int route_gate_blocked; /* consecutive route-gate blocks, warn debounce */
+    int v6_peer; /* Linux: a dual-stack socket that tries server_addr6 first */
     int server_pin_scoped;  /* Darwin: mqvpn added iface's scoped server pin */
 } platform_path_t;
 
@@ -87,6 +88,10 @@ struct platform_ctx {
     /* Server address */
     struct sockaddr_storage server_addr;
     socklen_t server_addrlen;
+    /* Linux: the server's IPv6 address while server_addr is IPv4; len 0 = none.
+     * A path with IPv6 tries it first and falls back to server_addr. */
+    struct sockaddr_storage server_addr6;
+    socklen_t server_addr6_len;
 
     /* Split tunneling state */
     int routing_configured;

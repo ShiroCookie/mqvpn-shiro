@@ -641,11 +641,13 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     /* Resolve server address */
     if (mqvpn_resolve_host_for(cfg->server_addr, cfg->path_ifaces, cfg->n_paths,
                                netmon_iface_has_usable_ip, &ctx->server_addr,
-                               &ctx->server_addrlen) < 0) {
+                               &ctx->server_addrlen, &ctx->server_addr6,
+                               &ctx->server_addr6_len) < 0) {
         LOG_ERR("could not resolve server address: %s", cfg->server_addr);
         return SESSION_START_E_RESOLVE;
     }
     mqvpn_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
+    mqvpn_sa_set_port(&ctx->server_addr6, (uint16_t)cfg->server_port);
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();
@@ -740,6 +742,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
             return SESSION_START_E_SETUP;
         }
         s->bind_ctx = tctx; /* library-owned from here */
+        netmon_set_v6_peer(ctx, s);
         {
             /* lab hook: MQVPN_PATH_PEER_<iface>=ip:port — this path sends to
              * its own server address (mqvpn_client_set_path_peer) */

@@ -817,18 +817,48 @@ test_pick_server_addr(void)
 {
     struct addrinfo v4 = {.ai_family = AF_INET};
     struct addrinfo v6 = {.ai_family = AF_INET6, .ai_next = &v4}; /* resolver: v6 first */
-    const char *both[] = {"usb0", "wlan0"}, *six[] = {"usb0", "v6only0"};
+    const char *both[] = {"usb0", "wlan0"}, *six[] = {"usb0", "v6only0"}, *only6[] = {"v6only0"};
 
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 2, fake_has_ip) == &v4,
                 "pick: the family every path has");
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 1, fake_has_ip) == &v4,
                 "pick: IPv4 on a tie, whatever the resolver puts first");
-    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, six, 2, fake_has_ip) == &v6,
-                "pick: IPv6 where a path has only that");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, six, 2, fake_has_ip) == &v4,
+                "pick: IPv4 while one path has it, the other tries IPv6 itself");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, only6, 1, fake_has_ip) == &v6,
+                "pick: IPv6 where no path has IPv4");
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, NULL, 0, NULL) == &v6,
                 "pick: no paths given, the first one");
     ASSERT_TRUE(mqvpn_pick_server_addr(&v4, six, 2, fake_has_ip) == &v4,
                 "pick: the only address");
+}
+
+static const struct addrinfo *
+native_v6_of(const char *a6)
+{
+    static struct sockaddr_in s4;
+    static struct sockaddr_in6 s6;
+    static struct addrinfo v4, v6;
+    s4 = (struct sockaddr_in){.sin_family = AF_INET};
+    s6 = (struct sockaddr_in6){.sin6_family = AF_INET6};
+    inet_pton(AF_INET, "203.0.113.9", &s4.sin_addr);
+    inet_pton(AF_INET6, a6, &s6.sin6_addr);
+    v4 = (struct addrinfo){.ai_family = AF_INET, .ai_addr = (struct sockaddr *)&s4};
+    v6 = (struct addrinfo){
+        .ai_family = AF_INET6, .ai_addr = (struct sockaddr *)&s6, .ai_next = &v4};
+    return mqvpn_native_v6(&v6);
+}
+
+static void
+test_native_v6(void)
+{
+    ASSERT_TRUE(native_v6_of("2001:db8::9") != NULL, "native v6: global");
+    ASSERT_TRUE(native_v6_of("fd00::9") != NULL, "native v6: ULA");
+    ASSERT_TRUE(native_v6_of("64:ff9b::cb00:7109") == NULL, "native v6: not 64:ff9b::/96");
+    ASSERT_TRUE(native_v6_of("2001:db8:64::cb00:7109") == NULL,
+                "native v6: not the name's IPv4 address behind another prefix");
+    ASSERT_TRUE(native_v6_of("fe80::9") == NULL, "native v6: not link-local");
+    ASSERT_TRUE(native_v6_of("::ffff:203.0.113.9") == NULL, "native v6: not mapped");
 }
 
 /* Test helper functions */
@@ -1018,6 +1048,7 @@ main(void)
     test_resolve_ipv6_literal();
     test_resolve_ipv4_preserved();
     test_pick_server_addr();
+    test_native_v6();
 
     /* sockaddr helper tests */
     test_sa_set_port();

@@ -85,6 +85,13 @@ netmon_iface_has_usable_ip(const char *ifname, sa_family_t af)
     return !(g_no_ip && strcmp(ifname, g_no_ip) == 0);
 }
 
+int
+netmon_iface_wants_v6(const platform_ctx_t *p, const char *ifname)
+{
+    (void)ifname;
+    return p->server_addr6_len > 0;
+}
+
 static void
 setup_fixture(fake_cmd_env_t *e)
 {

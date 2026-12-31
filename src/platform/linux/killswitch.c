@@ -77,11 +77,15 @@ static int
 ks_family_install(const platform_ctx_t *p, const char *ipt)
 {
     int v6 = (ipt == KS_IPV6);
-    int with_server = (v6 == (p->server_addr.ss_family == AF_INET6));
+    const struct sockaddr_storage *sa = &p->server_addr;
+    int with_server = (v6 == (sa->ss_family == AF_INET6));
+    if (!with_server && v6 && p->server_addr6_len > 0) {
+        sa = &p->server_addr6;
+        with_server = 1;
+    }
     char server[INET6_ADDRSTRLEN + 5], addr[INET6_ADDRSTRLEN], port[8];
-    mqvpn_sa_ntop(&p->server_addr, addr, sizeof(addr));
-    snprintf(server, sizeof(server), "%s/%d", addr,
-             mqvpn_sa_host_prefix(&p->server_addr));
+    mqvpn_sa_ntop(sa, addr, sizeof(addr));
+    snprintf(server, sizeof(server), "%s/%d", addr, mqvpn_sa_host_prefix(sa));
     snprintf(port, sizeof(port), "%d", p->server_port);
 
     const char *chain[] = {ipt, "-N", p->ks_chain, NULL};
