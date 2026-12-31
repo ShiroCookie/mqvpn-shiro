@@ -189,6 +189,8 @@ class DemoSettingsTest {
         assertEquals(MqvpnConfig.CongestionControl.BBR, DemoSettings(redundantEnabled = true).toMqvpnConfig().cc)
         assertEquals(MqvpnConfig.CongestionControl.BBR2, DemoSettings(redundantEnabled = false).toMqvpnConfig().cc)
         assertEquals(MqvpnConfig.CongestionControl.BBR2_STRICT, DemoSettings(lossTolerant = false).toMqvpnConfig().cc)
+        assertEquals(MqvpnConfig.CongestionControl.BBR3, DemoSettings(bbr3 = true).toMqvpnConfig().cc)
+        assertEquals(MqvpnConfig.CongestionControl.BBR, DemoSettings(bbr3 = true, redundantEnabled = true).toMqvpnConfig().cc)
     }
 
     @Test

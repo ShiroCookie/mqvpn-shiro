@@ -112,6 +112,7 @@ class SettingsRepositoryTest {
             scheduler = "WLB",
             pmtud = true,
             lossTolerant = false,
+            bbr3 = true,
             dnsServers = "9.9.9.9, 2620:fe::fe",
         )
 
@@ -275,6 +276,7 @@ class SettingsRepositoryTest {
             scheduler = "WLB",
             pmtud = true,
             lossTolerant = false,
+            bbr3 = true,
             dnsServers = "9.9.9.9, 2620:fe::fe",
         )
 

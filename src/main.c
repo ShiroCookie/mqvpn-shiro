@@ -98,7 +98,7 @@ usage(const char *prog)
         "  --status                  Query server status via control API and exit\n"
         "                            (uses --control-port, or [Control] Listen from "
         "--config)\n"
-        "  --cc bbr2|bbr2-strict|bbr|cubic|none  Congestion control algorithm (default bbr2)\n"
+        "  --cc bbr2|bbr2-strict|bbr3|bbr|cubic|none  Congestion control algorithm (default bbr2)\n"
         "  --scheduler minrtt|wlb|wlb_udp_pin|failover|backup_fec\n"
         "                            Multipath scheduler (default wlb)\n"
         "  --allow-client-scheduler  Let clients pick the download scheduler for their "
@@ -782,7 +782,7 @@ resolve_names(const mqvpn_file_config_t *f, struct eff_settings *eff, char *err,
     /* Congestion control: the same split. */
     int cc_lookup = mqvpn_cc_from_name(eff->cc_name);
     if (cc_lookup < 0) {
-        snprintf(err, errlen, "--cc must be 'bbr2', 'bbr', 'cubic', or 'none'");
+        snprintf(err, errlen, "--cc must be 'bbr2', 'bbr2-strict', 'bbr3', 'bbr', 'cubic', or 'none'");
         return -1;
     }
     eff->cc = cc_lookup;

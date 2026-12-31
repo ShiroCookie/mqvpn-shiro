@@ -112,6 +112,53 @@ mqvpn_apply_reinjection(const mqvpn_conn_settings_input_t *in, xqc_conn_settings
     }
 }
 
+void
+mqvpn_apply_cc(xqc_conn_settings_t *cs, mqvpn_cc_t cc, bool disable_bbr2_rttvar,
+               bool disable_bbr2_fast_convergence)
+{
+    /* Out-of-range values fall back to BBR2, checked before the switch as in
+     * mqvpn_apply_scheduler. */
+    if (!mqvpn_cc_is_valid(cc)) cc = MQVPN_CC_BBR2;
+#ifndef XQC_ENABLE_UNLIMITED
+    /* Built without UNLIMITED: NONE falls back to BBR2. The CLI refuses
+     * "none" in such a build; library callers get here. */
+    if (cc == MQVPN_CC_NONE) cc = MQVPN_CC_BBR2;
+#endif
+#ifndef XQC_ENABLE_BBR3
+    if (cc == MQVPN_CC_BBR3) cc = MQVPN_CC_BBR2;
+#endif
+    switch (cc) {
+    case MQVPN_CC_BBR:
+        cs->cong_ctrl_callback = xqc_bbr_cb;
+        /* Without it, a link whose RTT swings past twice its min_rtt is held
+         * below its rate by a cwnd sized for min_rtt. */
+        cs->cc_params.cc_optimization_flags = XQC_BBR_FLAG_RTTVAR_COMPENSATION;
+        break;
+    case MQVPN_CC_CUBIC: cs->cong_ctrl_callback = xqc_cubic_cb; break;
+    /* The labels of NONE and BBR3 stay in a build without them (normalized
+     * above), so -Wswitch coverage holds in every build config. */
+    case MQVPN_CC_NONE:
+#ifdef XQC_ENABLE_UNLIMITED
+        cs->cong_ctrl_callback = xqc_unlimited_cc_cb;
+#endif
+        break;
+    case MQVPN_CC_BBR3:
+#ifdef XQC_ENABLE_BBR3
+        cs->cong_ctrl_callback = xqc_bbr3_cb;
+        cs->cc_params.cc_optimization_flags = XQC_BBR3_FLAG_LOSS_TOLERANT;
+#endif
+        break;
+    case MQVPN_CC_BBR2:
+    case MQVPN_CC_BBR2_STRICT:
+        cs->cong_ctrl_callback = xqc_bbr2_cb;
+        cs->cc_params.cc_optimization_flags =
+            (disable_bbr2_rttvar ? 0 : XQC_BBR2_FLAG_RTTVAR_COMPENSATION) |
+            (disable_bbr2_fast_convergence ? 0 : XQC_BBR2_FLAG_FAST_CONVERGENCE) |
+            (cc == MQVPN_CC_BBR2_STRICT ? 0 : XQC_BBR2_FLAG_LOSS_TOLERANT);
+        break;
+    }
+}
+
 uint64_t
 mqvpn_tcp_stream_recv_rate(uint64_t conn_recv_rate)
 {
@@ -193,41 +240,8 @@ mqvpn_build_conn_settings(const mqvpn_conn_settings_input_t *in, xqc_conn_settin
     /* Taken as given: see defer_send_flush in mqvpn_conn_settings.h. */
     out->defer_send_flush = in->defer_send_flush ? 1 : 0;
 
-    /* --- congestion control ---
-     * Out-of-range values fall back to BBR2, checked before the switch as in
-     * mqvpn_apply_scheduler. */
-    mqvpn_cc_t cc = in->cc;
-    if (!mqvpn_cc_is_valid(cc)) cc = MQVPN_CC_BBR2;
-#ifndef XQC_ENABLE_UNLIMITED
-    /* Built without UNLIMITED: NONE falls back to BBR2. The CLI refuses
-     * "none" in such a build; library callers get here. */
-    if (cc == MQVPN_CC_NONE) cc = MQVPN_CC_BBR2;
-#endif
-    switch (cc) {
-    case MQVPN_CC_BBR:
-        out->cong_ctrl_callback = xqc_bbr_cb;
-        /* Without it, a link whose RTT swings past twice its min_rtt is held
-         * below its rate by a cwnd sized for min_rtt. */
-        out->cc_params.cc_optimization_flags = XQC_BBR_FLAG_RTTVAR_COMPENSATION;
-        break;
-    case MQVPN_CC_CUBIC: out->cong_ctrl_callback = xqc_cubic_cb; break;
-    case MQVPN_CC_NONE:
-#ifdef XQC_ENABLE_UNLIMITED
-        out->cong_ctrl_callback = xqc_unlimited_cc_cb;
-#endif
-        /* unreachable when UNLIMITED is off (normalized above); the case
-         * label stays so -Wswitch coverage holds in both build configs. */
-        break;
-    case MQVPN_CC_BBR2:
-    case MQVPN_CC_BBR2_STRICT:
-        out->cong_ctrl_callback = xqc_bbr2_cb;
-        out->cc_params.cc_optimization_flags =
-            (in->disable_bbr2_rttvar_compensation ? 0
-                                                  : XQC_BBR2_FLAG_RTTVAR_COMPENSATION) |
-            (in->disable_bbr2_fast_convergence ? 0 : XQC_BBR2_FLAG_FAST_CONVERGENCE) |
-            (cc == MQVPN_CC_BBR2_STRICT ? 0 : XQC_BBR2_FLAG_LOSS_TOLERANT);
-        break;
-    }
+    mqvpn_apply_cc(out, in->cc, in->disable_bbr2_rttvar_compensation,
+                   in->disable_bbr2_fast_convergence);
 
     out->max_body_buf_per_stream = MQVPN_STREAM_BODY_BUF_BYTES;
 

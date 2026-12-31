@@ -22,8 +22,8 @@ MaxClients = 64
 [Multipath]
 # Scheduler: wlb (weighted load balancing) or minrtt (lowest RTT)
 Scheduler = wlb
-# Congestion control (bbr2|bbr2-strict|bbr|cubic|none); bbr2 tolerates radio
-# loss up to 10%, bbr2-strict is the original
+# Congestion control (bbr2|bbr2-strict|bbr3|bbr|cubic|none); bbr2 tolerates radio
+# loss up to 10%, bbr2-strict is the original, bbr3 is experimental
 # CC = bbr2
 
 # [Control]

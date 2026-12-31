@@ -285,7 +285,7 @@ fun AdvancedScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onNavigate
                     ToggleRow(
                         "Keep speed despite packet loss",
                         "Wi-Fi and mobile data lose packets without being full. Off: slows down on every loss. Downloads need server 1.7.2 or newer",
-                        s.lossTolerant, editable, last = false,
+                        s.lossTolerant || s.bbr3, editable && !s.bbr3, last = false,
                     ) { v -> settingsVm.update { it.copy(lossTolerant = v) } }
                     ToggleRow(
                         "Copy call and DNS packets",
@@ -337,6 +337,11 @@ fun AdvancedScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onNavigate
             Disclosure("Experiments", expOpen) { expOpen = !expOpen }
             if (expOpen) MqCard(padding = PaddingValuesRows) {
                 Column {
+                    ToggleRow(
+                        "BBR3 speed control",
+                        "Finds a changing Wi-Fi speed faster than BBR2 and keeps it despite packet loss; fills the line a little more. Not with Redundant. Downloads need server 1.7.3 or newer",
+                        s.bbr3, editable, last = false,
+                    ) { v -> settingsVm.update { it.copy(bbr3 = v) } }
                     ToggleRow(
                         "Native engine loop",
                         "Run the whole engine loop in C with microsecond timers — no JNI call per round",

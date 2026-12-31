@@ -81,6 +81,8 @@ data class DemoSettings(
     val pmtud: Boolean = false,
     /** Keep the speed up to 10 % packet loss, in both directions (the server from 1.7.2 on takes it over). */
     val lossTolerant: Boolean = true,
+    /** Experimental: BBR3 instead of BBR2, in both directions (the server from 1.7.3 on takes it over). */
+    val bbr3: Boolean = false,
     /** The tunnel's DNS servers as typed, comma-separated; blank = the [MqvpnConfig] default. */
     val dnsServers: String = "",
 ) {
@@ -255,6 +257,7 @@ data class DemoSettings(
             // bbr2 slows a path down after random losses, which can leave it too slow for its full copy.
             cc = when {
                 redundantEnabled -> MqvpnConfig.CongestionControl.BBR
+                bbr3 -> MqvpnConfig.CongestionControl.BBR3
                 lossTolerant -> MqvpnConfig.CongestionControl.BBR2
                 else -> MqvpnConfig.CongestionControl.BBR2_STRICT
             },
@@ -374,6 +377,7 @@ fun DemoSettings.recommended(): DemoSettings = applySplitChoice(SplitChoice.LOW_
     idleSleep = true,
     smallUdpCopies = true,
     lossTolerant = true,
+    bbr3 = false,
     pathMtu = 0,
     socksBlockQuic = if (socksEnabled) true else socksBlockQuic,
 )

@@ -1,0 +1,185 @@
+diff --git a/include/xquic/xquic.h b/include/xquic/xquic.h
+index 1cadf700..de4c380b 100644
+--- a/include/xquic/xquic.h
++++ b/include/xquic/xquic.h
+@@ -1110,6 +1110,8 @@ XQC_EXPORT_PUBLIC_API XQC_EXTERN const xqc_cong_ctrl_callback_t xqc_reno_cb;
+ #define XQC_BBR3_FLAG_DELAY_STARTUP 0x2000u
+ #define XQC_BBR3_FLAG_DELAY_UP      0x4000u
+ #define XQC_BBR3_FLAG_RAPID         0x8000u
++/* React to loss from 10% on instead of 2%, as XQC_BBR2_FLAG_LOSS_TOLERANT. */
++#define XQC_BBR3_FLAG_LOSS_TOLERANT 0x10000u
+ XQC_EXPORT_PUBLIC_API XQC_EXTERN const xqc_cong_ctrl_callback_t xqc_bbr3_cb;
+ #endif
+ #ifdef XQC_ENABLE_BBR2
+@@ -1192,6 +1194,11 @@ void xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash);
+ 
+ /** Field bits for xqc_conn_reapply_settings(). */
+ #define XQC_CONN_REAPPLY_SCHEDULER (1u << 0)
++/* Alone in fields: take over cong_ctrl_callback and cc_params. Every path
++ * restarts with a fresh controller state, so meant for the start of a
++ * connection. Both the old and the new controller must be of the BBR kind
++ * (xqc_cong_ctl_init_bbr set). */
++#define XQC_CONN_REAPPLY_CC (1u << 1)
+ 
+ /**
+  * @brief Re-apply selected settings on a live connection.
+diff --git a/src/congestion_control/xqc_bbr3.c b/src/congestion_control/xqc_bbr3.c
+index f72250c7..7da904e5 100644
+--- a/src/congestion_control/xqc_bbr3.c
++++ b/src/congestion_control/xqc_bbr3.c
+@@ -40,6 +40,14 @@ headroom(xqc_bbr3_t *b)
+     return xqc_max(b->longterm, 4 * b->mss + margin) - margin;
+ }
+ 
++/* Loss, in percent, that counts as congestion. Wi-Fi and cellular lose
++ * packets without being congested. */
++static unsigned
++loss_pct(const xqc_bbr3_t *b)
++{
++    return (b->options & XQC_BBR3_FLAG_LOSS_TOLERANT) ? 10 : 2;
++}
++
+ static void
+ reset_short(xqc_bbr3_t *b)
+ {
+@@ -154,7 +162,7 @@ xqc_bbr3_loss(xqc_send_ctl_t *ctl, xqc_packet_out_t *p, uint64_t now)
+     b->lost += size;
+     uint64_t lost = b->lost - p->po_bbr3_lost_bytes;
+     uint64_t tx = p->po_tx_in_flight;
+-    if (!b->check_loss || lost <= tx / 50 || tx < size) {
++    if (!b->check_loss || lost <= tx * loss_pct(b) / 100 || tx < size) {
+         return;
+     }
+ 
+@@ -163,7 +171,9 @@ xqc_bbr3_loss(xqc_send_ctl_t *ctl, xqc_packet_out_t *p, uint64_t now)
+     if (!p->po_is_app_limited) {
+         uint64_t prev = tx - size;
+         uint64_t prior = lost - size;
+-        uint64_t prefix = prior > prev / 50 ? 0 : (prev - 50 * prior) / 49;
++        unsigned pct = loss_pct(b);
++        uint64_t prefix = prior > prev * pct / 100
++                              ? 0 : (prev * pct - 100 * prior) / (100 - pct);
+         uint32_t target = xqc_min(bdp(b, 100), b->cwnd);
+         b->longterm = xqc_max(sat(prev + prefix), scale(target, 70));
+     }
+@@ -577,7 +587,16 @@ ack(void *cc, xqc_sample_t *s)
+         b->cycle_bw = xqc_max(b->cycle_bw, rate);
+         b->max_bw = xqc_max(b->cycle_bw, b->prev_bw);
+     }
+-    if (loss_start && b->loss_pending && b->mode != B3_STARTUP &&
++    /* Tolerant: slow down only after a round that lost too much. */
++    int lossy_round = 1;
++    if (loss_start && (b->options & XQC_BBR3_FLAG_LOSS_TOLERANT)) {
++        uint64_t lost = b->lost - b->round_prior_lost;
++        uint64_t acked = s->total_acked - b->round_prior_acked;
++        b->round_prior_lost = b->lost;
++        b->round_prior_acked = s->total_acked;
++        lossy_round = lost * 100 > (lost + acked) * loss_pct(b);
++    }
++    if (lossy_round && loss_start && b->loss_pending && b->mode != B3_STARTUP &&
+         b->mode != B3_REFILL && b->mode != B3_UP) {
+         if (b->bw_short == INF) {
+             b->bw_short = b->max_bw;
+@@ -636,7 +655,7 @@ ack(void *cc, xqc_sample_t *s)
+             b->full = 1;
+         }
+     }
+-    int high = b->lost - b->prior_lost > s->tx_in_flight / 50;
++    int high = b->lost - b->prior_lost > s->tx_in_flight * loss_pct(b) / 100;
+     if (b->mode == B3_STARTUP && !b->full && loss_start && b->recovery &&
+         high && b->loss_events >= 6) {
+         b->full = 1;
+@@ -723,10 +742,12 @@ reset(void *cc)
+ {
+     xqc_bbr3_t *b = cc;
+     uint64_t lost = b->lost, epoch = b->loss_epoch;
++    uint64_t round_prior_acked = b->round_prior_acked;
+     uint32_t mss = b->mss;
+     init(b, NULL, (xqc_cc_params_t){
+         .cc_optimization_flags = b->options});
+-    b->lost = b->loss_snapshot = lost;
++    b->lost = b->loss_snapshot = b->round_prior_lost = lost;
++    b->round_prior_acked = round_prior_acked;
+     b->loss_epoch = epoch;
+     b->mss = mss;
+     b->cwnd = 2 * mss;
+diff --git a/src/congestion_control/xqc_bbr3.h b/src/congestion_control/xqc_bbr3.h
+index 33115263..505f2870 100644
+--- a/src/congestion_control/xqc_bbr3.h
++++ b/src/congestion_control/xqc_bbr3.h
+@@ -32,6 +32,7 @@ typedef struct {
+     uint8_t rapid_stale;
+     uint64_t flight_start, last_feedback, pto_stamp, range_end, loss_snapshot;
+     uint64_t hystart_lost, hystart_sent, hystart_ref;
++    uint64_t round_prior_lost, round_prior_acked;
+     uint8_t range_space, hystart, resuming, gap;
+     uint8_t delay_exit, delay_up, cursor, excess;
+     uint8_t full, round_start, idle, stopping, check_loss, risky;
+diff --git a/src/transport/xqc_conn.c b/src/transport/xqc_conn.c
+index a37fd68b..ef7dfdbe 100644
+--- a/src/transport/xqc_conn.c
++++ b/src/transport/xqc_conn.c
+@@ -4710,10 +4710,63 @@ xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash)
+     conn->next_dgram_flow_hash = flow_hash;
+ }
+ 
++static xqc_int_t
++xqc_conn_reapply_cc(xqc_connection_t *conn, const xqc_conn_settings_t *settings)
++{
++    const xqc_cong_ctrl_callback_t *cb = &settings->cong_ctrl_callback;
++    if (cb->xqc_cong_ctl_init_bbr == NULL || cb->xqc_cong_ctl_size == NULL
++        || conn->conn_settings.cong_ctrl_callback.xqc_cong_ctl_init_bbr == NULL)
++    {
++        return -XQC_EPARAM;
++    }
++
++    /* Every path calls through conn_settings.cong_ctrl_callback, so all states
++     * must be there before it changes. */
++    void *state[XQC_PATH_HARD_CAP];
++    xqc_path_ctx_t *path;
++    size_t n = 0;
++    for (path = xqc_conn_all_paths_first(conn); path != NULL;
++         path = xqc_conn_all_paths_next(conn, path))
++    {
++        if (path->path_send_ctl == NULL) {
++            continue;
++        }
++        if (n == XQC_PATH_HARD_CAP) {
++            return -XQC_ESTATE;
++        }
++        state[n] = xqc_pcalloc(conn->conn_pool, cb->xqc_cong_ctl_size());
++        if (state[n++] == NULL) {
++            return -XQC_EMALLOC;
++        }
++    }
++
++    conn->conn_settings.cong_ctrl_callback = *cb;
++    conn->conn_settings.cc_params = settings->cc_params;
++    n = 0;
++    for (path = xqc_conn_all_paths_first(conn); path != NULL;
++         path = xqc_conn_all_paths_next(conn, path))
++    {
++        xqc_send_ctl_t *send_ctl = path->path_send_ctl;
++        if (send_ctl == NULL) {
++            continue;
++        }
++        /* the old state block stays in conn_pool until the connection is destroyed */
++        send_ctl->ctl_cong = state[n++];
++        cb->xqc_cong_ctl_init_bbr(send_ctl->ctl_cong, &send_ctl->sampler,
++                                  conn->conn_settings.cc_params);
++    }
++    xqc_log(conn->log, XQC_LOG_INFO, "|reapply congestion control|");
++    return XQC_OK;
++}
++
+ xqc_int_t
+ xqc_conn_reapply_settings(xqc_connection_t *conn, const xqc_conn_settings_t *settings,
+                           uint32_t fields)
+ {
++    if (conn != NULL && settings != NULL && fields == XQC_CONN_REAPPLY_CC) {
++        return xqc_conn_reapply_cc(conn, settings);
++    }
++
+     if (conn == NULL || settings == NULL || fields == 0
+         || (fields & ~XQC_CONN_REAPPLY_SCHEDULER)
+         || settings->scheduler_callback.xqc_scheduler_size == NULL

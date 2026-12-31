@@ -1734,7 +1734,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdr_count++;
         c->hold_extra_paths = 1;
     }
-    if (mqvpn_cc_is_bbr2(c->config.cc)) {
+    if (mqvpn_cc_is_negotiable(c->config.cc)) {
         const char *cn = mqvpn_cc_to_name(c->config.cc);
         hdrs[hdr_count].name = (struct iovec){.iov_base = MQVPN_CC_HDR_NAME,
                                               .iov_len = sizeof(MQVPN_CC_HDR_NAME) - 1};

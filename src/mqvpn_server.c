@@ -1342,7 +1342,7 @@ svr_parse_request_headers(mqvpn_server_t *s, xqc_http_headers_t *headers,
         if (h->name.iov_len == sizeof(MQVPN_CC_HDR_NAME) - 1 &&
             memcmp(h->name.iov_base, MQVPN_CC_HDR_NAME, h->name.iov_len) == 0) {
             int cc = mqvpn_cc_from_name_n(h->value.iov_base, h->value.iov_len);
-            out->cc = mqvpn_cc_is_bbr2(cc) ? cc : -1;
+            out->cc = mqvpn_cc_is_negotiable(cc) ? cc : -1;
         }
         if (mqvpn_reorder_header_match(h->name.iov_base, h->name.iov_len,
                                        h->value.iov_base, h->value.iov_len)) {
@@ -1499,23 +1499,29 @@ svr_negotiate_scheduler(mqvpn_server_t *s, svr_conn_t *conn,
           req_name, reason, mqvpn_sched_to_name(conn->tx.sched), conn->username);
 }
 
-/* How BBR2 treats loss toward this client, as the client asked (mqvpn-cc).
+/* The congestion control toward this client, as the client asked (mqvpn-cc).
  * AllowClientScheduler covers it too. */
 static void
 svr_apply_client_cc(mqvpn_server_t *s, svr_conn_t *conn, int cc)
 {
     if (cc < 0 || cc == (int)s->config.cc) return;
-    if (!s->config.allow_client_scheduler || !mqvpn_cc_is_bbr2(s->config.cc)) {
+    if (!s->config.allow_client_scheduler || !mqvpn_cc_is_negotiable(s->config.cc)) {
         LOG_I(s, "client requested %s: not applied, using %s (user=%s)",
               mqvpn_cc_to_name((mqvpn_cc_t)cc), mqvpn_cc_to_name(s->config.cc),
               conn->username);
         return;
     }
     xqc_conn_settings_t cs = {0};
-    if (cc == (int)MQVPN_CC_BBR2)
-        cs.cc_params.cc_optimization_flags = XQC_BBR2_FLAG_LOSS_TOLERANT;
-    xqc_conn_reapply_settings(xqc_h3_conn_get_xqc_conn(conn->tx.h3_conn), &cs,
-                              XQC_CONN_REAPPLY_BBR2_LOSS);
+    mqvpn_apply_cc(&cs, (mqvpn_cc_t)cc, s->config.bbr2_rttvar_compensation == 0,
+                   s->config.bbr2_fast_convergence == 0);
+    xqc_int_t rc = xqc_conn_reapply_settings(xqc_h3_conn_get_xqc_conn(conn->tx.h3_conn),
+                                             &cs, XQC_CONN_REAPPLY_CC);
+    if (rc != XQC_OK) {
+        LOG_W(s, "client requested %s: not applied (%d), using %s (user=%s)",
+              mqvpn_cc_to_name((mqvpn_cc_t)cc), rc, mqvpn_cc_to_name(s->config.cc),
+              conn->username);
+        return;
+    }
     LOG_I(s, "client requested %s: applied (user=%s)", mqvpn_cc_to_name((mqvpn_cc_t)cc),
           conn->username);
 }

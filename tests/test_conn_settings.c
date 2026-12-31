@@ -217,6 +217,14 @@ test_propagation_cc(void)
     ASSERT_EQ(cs.cc_params.cc_optimization_flags,
               XQC_BBR2_FLAG_RTTVAR_COMPENSATION | XQC_BBR2_FLAG_FAST_CONVERGENCE);
 
+#ifdef XQC_ENABLE_BBR3
+    in.cc = MQVPN_CC_BBR3;
+    mqvpn_build_conn_settings(&in, &cs);
+    ASSERT_PTR_EQ(cs.cong_ctrl_callback.xqc_cong_ctl_init_bbr,
+                  xqc_bbr3_cb.xqc_cong_ctl_init_bbr);
+    ASSERT_EQ(cs.cc_params.cc_optimization_flags, XQC_BBR3_FLAG_LOSS_TOLERANT);
+#endif
+
     /* BBR — RTT-variance compensation, as BBR2 */
     in.cc = MQVPN_CC_BBR;
     mqvpn_build_conn_settings(&in, &cs);

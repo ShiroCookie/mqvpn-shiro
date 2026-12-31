@@ -201,6 +201,7 @@ class SessionRecorder(
             if (s.hybridEnabled) add("TCP boost")
             if (s.reorderEnabled) add("Reorder")
             if (s.ackOnFastestPath) add("ACK fastest")
+            if (s.bbr3 && !s.redundantEnabled) add("BBR3")
             if (s.nativeEngineLoop) add("Native loop")
             if (s.engineHighPriority) add("High priority")
             if (!s.pathHealth) add("No path health")

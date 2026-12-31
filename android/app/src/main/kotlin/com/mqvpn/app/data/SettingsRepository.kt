@@ -78,6 +78,7 @@ class SettingsRepository @Inject constructor(
         val SOCKS_PASS = stringPreferencesKey("socks_pass")
         val PMTUD = booleanPreferencesKey("pmtud")
         val LOSS_TOLERANT = booleanPreferencesKey("loss_tolerant")
+        val BBR3 = booleanPreferencesKey("bbr3")
         val DNS_SERVERS = stringPreferencesKey("dns_servers")
         val SCHEMA = intPreferencesKey("settings_schema_version")
     }
@@ -161,6 +162,7 @@ class SettingsRepository @Inject constructor(
         socksPass = prefs[Keys.SOCKS_PASS] ?: defaults.socksPass,
         pmtud = prefs[Keys.PMTUD] ?: defaults.pmtud,
         lossTolerant = prefs[Keys.LOSS_TOLERANT] ?: defaults.lossTolerant,
+        bbr3 = prefs[Keys.BBR3] ?: defaults.bbr3,
         )
     }
 
@@ -230,6 +232,7 @@ class SettingsRepository @Inject constructor(
             prefs[Keys.BACKUP_PATHS] = newSettings.backupPaths
             prefs[Keys.PMTUD] = newSettings.pmtud
             prefs[Keys.LOSS_TOLERANT] = newSettings.lossTolerant
+            prefs[Keys.BBR3] = newSettings.bbr3
             prefs[Keys.DNS_SERVERS] = newSettings.dnsServers
         }
     }

@@ -1,19 +1,5 @@
-diff --git a/include/xquic/xquic.h b/include/xquic/xquic.h
-index 1cadf70..6dfac05 100644
---- a/include/xquic/xquic.h
-+++ b/include/xquic/xquic.h
-@@ -1192,6 +1192,9 @@ void xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash);
- 
- /** Field bits for xqc_conn_reapply_settings(). */
- #define XQC_CONN_REAPPLY_SCHEDULER (1u << 0)
-+/* Alone in fields: take over only XQC_BBR2_FLAG_LOSS_TOLERANT from
-+ * settings->cc_params, for every path, at any time. BBR2 connections only. */
-+#define XQC_CONN_REAPPLY_BBR2_LOSS (1u << 1)
- 
- /**
-  * @brief Re-apply selected settings on a live connection.
 diff --git a/include/xquic/xquic_typedef.h b/include/xquic/xquic_typedef.h
-index 879cd0b..eb4024a 100644
+index 879cd0bd..eb4024a9 100644
 --- a/include/xquic/xquic_typedef.h
 +++ b/include/xquic/xquic_typedef.h
 @@ -174,6 +174,8 @@ typedef enum {
@@ -26,7 +12,7 @@ index 879cd0b..eb4024a 100644
  
  #define XQC_EXPORT_PUBLIC_API   __attribute__((visibility("default")))
 diff --git a/src/congestion_control/xqc_bbr2.c b/src/congestion_control/xqc_bbr2.c
-index 9513d84..70f59e9 100644
+index 9513d849..36fb61d8 100644
 --- a/src/congestion_control/xqc_bbr2.c
 +++ b/src/congestion_control/xqc_bbr2.c
 @@ -12,6 +12,7 @@
@@ -48,11 +34,10 @@ index 9513d84..70f59e9 100644
  static const uint32_t xqc_bbr2_bw_probe_max_rounds = 63;
  static const uint32_t xqc_bbr2_bw_probe_rand_rounds = 2;
  static const uint32_t xqc_bbr2_bw_probe_base_us = 2 * MSEC2SEC;
-@@ -1263,9 +1268,24 @@ xqc_bbr2_is_probing_bandwidth(xqc_bbr2_t *bbr2)
+@@ -1263,9 +1268,23 @@ xqc_bbr2_is_probing_bandwidth(xqc_bbr2_t *bbr2)
  #endif
  }
  
-+/* Read live: xqc_conn_reapply_settings() may change it. */
 +static bool
 +xqc_bbr2_loss_tolerant(xqc_sample_t *sampler)
 +{
@@ -74,7 +59,7 @@ index 9513d84..70f59e9 100644
      /*
       * We only use lower-bound estimates when not probing bw.
       * When probing we need to push inflight higher to probe bw.
-@@ -1274,8 +1294,10 @@ xqc_bbr2_adapt_lower_bounds(xqc_bbr2_t *bbr2)
+@@ -1274,8 +1293,10 @@ xqc_bbr2_adapt_lower_bounds(xqc_bbr2_t *bbr2)
          return;
      }
  
@@ -87,7 +72,7 @@ index 9513d84..70f59e9 100644
          /* Reduce bw and inflight to (1 - beta). */
          if (bbr2->bw_lo == XQC_BBR2_UNSIGNED_INF) {
              bbr2->bw_lo = xqc_bbr2_max_bw(bbr2);
-@@ -1319,7 +1341,7 @@ xqc_bbr2_update_congestion_signals(xqc_bbr2_t *bbr2, xqc_sample_t *sampler,
+@@ -1319,7 +1340,7 @@ xqc_bbr2_update_congestion_signals(xqc_bbr2_t *bbr2, xqc_sample_t *sampler,
      bbr2->loss_round_delivered = sampler->total_acked; /* mark round trip */
      bbr2->loss_round_start = 1;
  
@@ -96,7 +81,7 @@ index 9513d84..70f59e9 100644
  
      /* Update windowed "latest" (single-round-trip) filters. */
      bbr2->loss_in_round = 0;
-@@ -1334,7 +1356,8 @@ xqc_bbr2_is_inflight_too_high(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
+@@ -1334,7 +1355,8 @@ xqc_bbr2_is_inflight_too_high(xqc_bbr2_t *bbr2, xqc_sample_t *sampler)
      /* if loss rate is too large */
      if (sampler->lost_pkts > 0 && sampler->tx_in_flight) {
          inflight_pkts = sampler->tx_in_flight / XQC_BBR2_MAX_DATAGRAM_SIZE;
@@ -107,7 +92,7 @@ index 9513d84..70f59e9 100644
              return TRUE;
          }
 diff --git a/src/congestion_control/xqc_bbr2.h b/src/congestion_control/xqc_bbr2.h
-index ab77ccf..f1038df 100644
+index ab77ccfb..f1038dfe 100644
 --- a/src/congestion_control/xqc_bbr2.h
 +++ b/src/congestion_control/xqc_bbr2.h
 @@ -170,6 +170,9 @@ typedef struct xqc_bbr2_s {
@@ -120,22 +105,3 @@ index ab77ccf..f1038df 100644
      /* bbr_ack_phase: meaning of ACKs */
      xqc_bbr2_ack_phase  ack_phase;
      /* losses in STARTUP round */
-diff --git a/src/transport/xqc_conn.c b/src/transport/xqc_conn.c
-index a37fd68..75997b3 100644
---- a/src/transport/xqc_conn.c
-+++ b/src/transport/xqc_conn.c
-@@ -4714,6 +4714,14 @@ xqc_int_t
- xqc_conn_reapply_settings(xqc_connection_t *conn, const xqc_conn_settings_t *settings,
-                           uint32_t fields)
- {
-+    if (conn != NULL && settings != NULL && fields == XQC_CONN_REAPPLY_BBR2_LOSS) {
-+        uint32_t bit = XQC_BBR2_FLAG_LOSS_TOLERANT;
-+        conn->conn_settings.cc_params.cc_optimization_flags =
-+            (conn->conn_settings.cc_params.cc_optimization_flags & ~bit)
-+            | (settings->cc_params.cc_optimization_flags & bit);
-+        return XQC_OK;
-+    }
-+
-     if (conn == NULL || settings == NULL || fields == 0
-         || (fields & ~XQC_CONN_REAPPLY_SCHEDULER)
-         || settings->scheduler_callback.xqc_scheduler_size == NULL

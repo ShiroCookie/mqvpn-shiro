@@ -134,7 +134,7 @@ class MeasurementLog {
             "Settings: ${SessionRecorder.modeLabel(s)}",
             "Packet size: ${if (s.pathMtu == 0) "automatic" else s.pathMtu.toString()}, adjusts itself: ${yes(s.pmtud)}",
             "IPv6 to the server: ${yes(s.ipv6Transport)}, hotspot proxy: ${yes(s.socksEnabled)}, WireGuard gateway: ${yes(s.wgEnabled)}",
-            "Keeps speed despite packet loss: ${yes(s.lossTolerant)}",
+            "Keeps speed despite packet loss: ${yes(s.lossTolerant || s.bbr3)}, BBR3: ${yes(s.bbr3 && !s.redundantEnabled)}",
         )
 
         fun yes(b: Boolean) = if (b) "yes" else "no"

@@ -54,7 +54,7 @@ object NativeBridge {
     /** mqvpn_config_set_request_server_scheduler(cfg, enable) */
     external fun configSetRequestServerScheduler(cfg: Long, enable: Boolean): Int
 
-    /** mqvpn_config_set_cc(cfg, cc: 0=BBR2, 1=BBR, 2=CUBIC, 4=BBR2_STRICT) */
+    /** mqvpn_config_set_cc(cfg, cc: 0=BBR2, 1=BBR, 2=CUBIC, 4=BBR2_STRICT, 5=BBR3) */
     external fun configSetCc(cfg: Long, cc: Int): Int
 
     /**

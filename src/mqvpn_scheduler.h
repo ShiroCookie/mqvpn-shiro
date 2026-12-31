@@ -9,6 +9,7 @@
 #ifndef MQVPN_SCHEDULER_H
 #define MQVPN_SCHEDULER_H
 
+#include <stdbool.h>
 #include "mqvpn_internal.h"
 #include <xquic/xquic.h> /* brings in xqc_configure.h with XQC_ENABLE_* defines */
 #include <stdlib.h>      /* getenv */
@@ -36,6 +37,13 @@
 /* Apply scheduler-specific xquic conn settings (callback + FEC params). */
 MQVPN_INTERNAL void mqvpn_apply_scheduler(xqc_conn_settings_t *cs,
                                           mqvpn_scheduler_t sched);
+
+/* Write the congestion controller for cc into cs (cong_ctrl_callback and
+ * cc_params, nothing else). The two opt-outs concern BBR2 only. A controller
+ * this build lacks falls back to BBR2. */
+MQVPN_INTERNAL void mqvpn_apply_cc(xqc_conn_settings_t *cs, mqvpn_cc_t cc,
+                                   bool disable_bbr2_rttvar,
+                                   bool disable_bbr2_fast_convergence);
 
 /* Schedulers whose secondary paths are created STANDBY (backup paths). */
 static inline bool

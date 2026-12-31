@@ -150,6 +150,7 @@ for ABI in $ABIS; do
             -DSSL_PATH="$BSSL_BUILD" \
             -DSSL_INC_PATH="${BORINGSSL_DIR}/include" \
             -DXQC_ENABLE_BBR2=ON \
+            -DXQC_ENABLE_BBR3=ON \
             -DXQC_ENABLE_FEC=ON \
             -DXQC_ENABLE_XOR=ON \
             -DXQC_ENABLE_TH3=ON \

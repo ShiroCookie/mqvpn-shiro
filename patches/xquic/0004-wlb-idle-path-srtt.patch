@@ -1,0 +1,17 @@
+diff --git a/src/transport/scheduler/xqc_scheduler_wlb.c b/src/transport/scheduler/xqc_scheduler_wlb.c
+index 33d84bb3..a2db26e3 100644
+--- a/src/transport/scheduler/xqc_scheduler_wlb.c
++++ b/src/transport/scheduler/xqc_scheduler_wlb.c
+@@ -1181,6 +1181,12 @@ wlb_minrtt_fallback(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
+         }
+ 
+         uint64_t srtt = xqc_send_ctl_get_srtt(path->path_send_ctl);
++        /* The SRTT of a path with nothing on the way still holds the queue it
++         * last had, and stays there: no data, no new sample. The path would
++         * lose to a slower one until that one fills up. */
++        if (path->path_send_ctl->ctl_bytes_in_flight == 0 && path->path_schedule_bytes == 0) {
++            srtt = xqc_min(srtt, path->path_send_ctl->ctl_minrtt);
++        }
+         if (srtt < best_srtt) {
+             best_srtt = srtt;
+             best_path = path;

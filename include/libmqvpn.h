@@ -226,8 +226,9 @@ typedef enum {
     MQVPN_CC_BBR2 = 0, /* default; tolerates loss up to 10% (radio links) */
     MQVPN_CC_BBR = 1,
     MQVPN_CC_CUBIC = 2,
-    MQVPN_CC_NONE = 3, /* unlimited / no congestion control */
+    MQVPN_CC_NONE = 3,        /* unlimited / no congestion control */
     MQVPN_CC_BBR2_STRICT = 4, /* original BBRv2: slows down on any loss */
+    MQVPN_CC_BBR3 = 5,        /* experimental; tolerates loss like BBR2 */
 } mqvpn_cc_t;
 
 typedef enum {
