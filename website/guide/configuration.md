@@ -661,6 +661,17 @@ If you installed the debs or used install.sh, the systemd units are already in p
 sudo cmake --install build --prefix /usr/local
 ```
 
+The units run mqvpn as root, but keep only the privileges it uses: managing network interfaces and the firewall, plus binding a port below 1024 for the server, and for the clients setting the group of the management socket and writing `/etc/resolv.conf` when `resolvectl` is not available. To run a unit in a network namespace, set `NetworkNamespacePath=/run/netns/<name>` in a drop-in; wrapping `ExecStart=` in `ip netns exec` does not work, because it needs a privilege the units do not keep.
+
+The server unit cannot read files that root may read only by bypassing their permissions. `server.conf`, the certificate and the key must be readable by root, and the directories above them searchable (`x`), under the ordinary permission checks: through the owner bits when root owns them, or through the group or other bits. The files that the deb and install.sh create meet this, and so do the ones certbot creates. If you upgrade and your key belongs to another user with mode `0600`, the server does not start: make the key root's (`sudo chown root /etc/mqvpn/server.key`), or let the unit read such files with a drop-in:
+
+```bash
+sudo systemctl edit mqvpn-server
+# add:
+#   [Service]
+#   CapabilityBoundingSet=CAP_DAC_READ_SEARCH
+```
+
 ### Server
 
 If the `mqvpn-server` deb reported that setup failed, it created no `server.conf` and did not start the server. Fix the error that the install showed, then run `sudo dpkg-reconfigure mqvpn-server`. It uses the answers from the install, such as the port, but it does not keep settings that you gave as environment variables: give them again, for example `sudo env MQVPN_SUBNET=10.8.0.0/24 dpkg-reconfigure mqvpn-server`. If it reports no error, run `sudo systemctl enable --now mqvpn-server`, or `sudo systemctl start mqvpn-server` if the server must not start at boot.
