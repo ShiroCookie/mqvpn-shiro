@@ -201,6 +201,23 @@ impl Settings {
             .collect()
     }
 
+    /// Why the DNS field does not do what it says, if so.
+    pub fn dns_problem(&self) -> Option<String> {
+        let all: Vec<&str> = self.dns.split([',', ' ', ';']).map(str::trim).filter(|d| !d.is_empty()).collect();
+        // resolvectl also takes 1.1.1.1#name and 1.1.1.1:53
+        let ok = |d: &&str| {
+            let a = d.split('#').next().unwrap_or("");
+            a.parse::<std::net::IpAddr>().is_ok() || a.parse::<std::net::SocketAddr>().is_ok()
+        };
+        if let Some(bad) = all.iter().find(|d| !ok(d)) {
+            return Some(format!("{bad} ist keine IP-Adresse – hier gehören IPs hin, keine Namen"));
+        }
+        if !all.is_empty() && !self.split_nets().is_empty() && self.effective_dns().is_empty() {
+            return Some("Wird nicht gesetzt: mit Split-Tunnel zählen nur DNS-Server, die in den Tunnel-Netzen liegen".into());
+        }
+        None
+    }
+
     /// Client INI. `paths` become `Path =` lines; empty = mqvpn picks the default route.
     pub fn to_ini(&self, paths: &[String]) -> String {
         let clean = |s: &str| s.replace(['\n', '\r'], "").trim().to_string();
@@ -368,6 +385,20 @@ mod tests {
             key: "abc=".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn dns_problem_names_what_is_ignored() {
+        let mut x = Settings { dns: "1.1.1.1, 2606:4700:4700::1111 9.9.9.9#dns.quad9.net;1.0.0.1:53".into(), ..s() };
+        assert_eq!(x.dns_problem(), None);
+        x.split_routes = "192.168.178.0/24".into();
+        assert!(x.dns_problem().unwrap().contains("Split-Tunnel"));
+        x.dns = "192.168.178.1".into();
+        assert_eq!(x.dns_problem(), None);
+        x.dns = "fritz.box".into();
+        assert!(x.dns_problem().unwrap().contains("fritz.box"));
+        x.dns.clear();
+        assert_eq!(x.dns_problem(), None);
     }
 
     #[test]

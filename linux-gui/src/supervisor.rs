@@ -152,9 +152,41 @@ pub fn state_from_log(line: &str) -> Option<State> {
     None
 }
 
+/// What the client says about one line: "path 2 (wlan0) -> active" or
+/// "path wlan0 unusable: <reason>".
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineNews {
+    Active,
+    /// Not carrying traffic: being tried, retried or given up.
+    Out,
+    Unusable(String),
+}
+
+pub fn line_from_log(line: &str) -> Option<(String, LineNews)> {
+    let rest = line.split_once("] path ")?.1;
+    if let Some((name, why)) = rest.split_once(" unusable: ") {
+        let why = if why.starts_with("it has no ") {
+            let fam = if why.contains("no IPv6") { "IPv6" } else { "IPv4" };
+            format!("keine {fam}-Adresse – der Server wird über {fam} erreicht")
+        } else if why.starts_with("no route") {
+            "keine Default-Route über dieses Interface (NetworkManager: „nur für Ressourcen in diesem Netz“?)".into()
+        } else if why.starts_with("rp_filter=1") {
+            "der Kernel verwirft die Antworten des Servers (sysctl rp_filter = 1, nötig ist 2)".into()
+        } else {
+            why.to_string()
+        };
+        return Some((name.to_string(), LineNews::Unusable(why)));
+    }
+    let (_, r) = rest.split_once(" (")?;
+    let (name, st) = r.split_once(") -> ")?;
+    Some((name.to_string(), if st.trim() == "active" || st.trim() == "standby" { LineNews::Active } else { LineNews::Out }))
+}
+
 enum Msg {
     Cmd(Cmd),
     UpdateDone(String, Result<String, String>),
+    /// Addresses of this server setting (empty: not found).
+    ServerIps(String, Vec<std::net::IpAddr>),
     Log(u64, String),
     InputClosed,
 }
@@ -184,6 +216,8 @@ struct Sup {
     guard: Guard,
     /// Resolved mqvpn server addresses: never turned into exceptions.
     server_ips: Vec<std::net::IpAddr>,
+    /// The server setting `server_ips` belongs to; "" while it is looked up.
+    server_ips_of: String,
 }
 
 const BYPASS_CHECK: Duration = Duration::from_secs(5);
@@ -354,7 +388,10 @@ impl Sup {
 
     fn sync_bypass(&mut self, force: bool) {
         let Some(s) = self.settings.clone() else { return };
-        if !force && self.bypass_checked.is_some_and(|t| t.elapsed() < BYPASS_CHECK) {
+        if self.server_ips_of != s.server {
+            return; // looked up in the background, Msg::ServerIps comes back here
+        }
+        if !force && !self.bypass.waiting() && self.bypass_checked.is_some_and(|t| t.elapsed() < BYPASS_CHECK) {
             return;
         }
         self.bypass_checked = Some(Instant::now());
@@ -431,12 +468,13 @@ impl Sup {
         match m {
             Msg::Cmd(Cmd::Apply { settings }) => {
                 let full_restart = self.settings.as_ref().is_none_or(|old| !same_connection(old, &settings));
-                self.server_ips = settings
-                    .server
-                    .trim()
-                    .to_socket_addrs()
-                    .map(|a| a.map(|a| a.ip()).collect())
-                    .unwrap_or_default();
+                // On its own thread: without a working DNS this takes 20 s and
+                // more, and Apply (and a Stop after it) seemed to do nothing.
+                let (server, tx) = (settings.server.clone(), self.tx.clone());
+                std::thread::spawn(move || {
+                    let ips = server.trim().to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default();
+                    let _ = tx.send(Msg::ServerIps(server, ips));
+                });
                 self.settings = Some(settings);
                 self.sync_guard(); // before the old mqvpn (and its own block) goes
                 self.sync_bypass(true);
@@ -453,6 +491,14 @@ impl Sup {
                     let msg = self.msg.clone();
                     self.status(self.state, msg);
                 }
+            }
+            Msg::ServerIps(server, ips) => {
+                // a failed lookup does not take away what is known
+                if !ips.is_empty() || self.server_ips_of != server {
+                    self.server_ips = ips;
+                }
+                self.server_ips_of = server;
+                self.sync_bypass(true);
             }
             Msg::Cmd(Cmd::Stop) => {
                 self.settings = None;
@@ -556,6 +602,7 @@ pub fn run() -> i32 {
         bypass_checked: None,
         guard: Guard::default(),
         server_ips: Vec::new(),
+        server_ips_of: String::new(),
     };
     sup.guard.open(); // left by one that was killed
     sup.status(State::Stopped, "Bereit");
@@ -673,6 +720,23 @@ mod tests {
         assert_eq!(state_from_log("[INF] state: ESTABLISHED → RECONNECTING"), Some(State::Reconnecting));
         assert_eq!(state_from_log("[INF] state: IDLE -> CONNECTING"), Some(State::Connecting));
         assert_eq!(state_from_log("[INF] path[0] wlan0 active"), None);
+    }
+
+    #[test]
+    fn line_news_from_the_client_log() {
+        let l = |s: &str| line_from_log(s);
+        assert_eq!(l("12:00:00.1 [INF] path 2 (wlan0) -> active"), Some(("wlan0".into(), LineNews::Active)));
+        assert_eq!(l("12:00:00.1 [INF] path 2 (wlan0) -> pending"), Some(("wlan0".into(), LineNews::Out)));
+        for (reason, word) in [
+            ("it has no IPv4 address, and the server is contacted over IPv4", "IPv4-Adresse"),
+            ("no route to the server through it (no default route on this interface)", "Default-Route"),
+            ("rp_filter=1 drops the server's replies on it, as the route back is usb0; set …", "rp_filter"),
+        ] {
+            let Some((n, LineNews::Unusable(w))) = l(&format!("12:00:00.1 [WRN] path wlan0 unusable: {reason}")) else { panic!() };
+            assert!(n == "wlan0" && w.contains(word), "{w}");
+        }
+        assert_eq!(l("[INF] [lib] [conn:1] path[1] activate: result=OK id=1"), None);
+        assert_eq!(l("[INF] path_mgr: path[0] created on wlan0 (fd=7)"), None);
     }
 
     #[test]
