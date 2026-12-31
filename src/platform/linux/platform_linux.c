@@ -141,6 +141,7 @@ cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
     } else {
         LOG_INF("manage_routes=off: host routing table left untouched");
     }
+    warn_unusable_paths(p);
     if (killswitch_allow_tun(p) < 0) {
         LOG_ERR("killswitch setup failed, aborting tunnel");
         goto fail;
