@@ -86,6 +86,12 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **1.7.3 (31.12.2026): BBR3 wählbar** (`patches/xquic/0003`, Entwurf-07-Fassung aus xquic, eigene Verlusttoleranz ab 10 %; ohne sie im Labor schlechter als 1.7.2: 2 % Verlust 105–160 statt 322).
+  App: Advanced → Experiments → „BBR3 speed control“ (`DemoSettings.bbr3`, Standard aus), Server/CLI `CC = bbr3`, Kopfzeile `mqvpn-cc: bbr3`; der Server tauscht beim Tunnelaufbau das Verfahren aller Leitungen
+  (`mqvpn_apply_cc`, `XQC_CONN_REAPPLY_CC`, ersetzt `XQC_CONN_REAPPLY_BBR2_LOSS`), Server 1.7.2 ignoriert `bbr3`. Labor (340/5 ms + 300/20 ms) BBR2 | BBR3: WLAN-Tempo schwankt, eine Leitung 240–252 | 263–267,
+  beide ~513 | 499–528; ruhig beide 571–585 | 558–596; 5 % Verlust eine Leitung 68–86 | 278–302; Upload 1 %, beide 555–561 | 590–597; Ping anderer 2 | 11 ms. WLAN-Ausfall: BBR3 in 2 von 4 Läufen ~1 s nur 122.
+  Weniger Reserve/häufigeres Hochtasten in BBR2 brachte nichts. **Verteilungsfehler behoben** (`0004`, `wlb_minrtt_fallback`): Stream-Daten nehmen die Leitung mit kleinster SRTT; eine leere behielt die SRTT ihres
+  letzten Staus und bekam nichts mehr (BBR3 beide: 3 von 10 Läufen 409–484, danach 0 von 10). Im Feld noch nicht gemessen.
 - **1.7.2 (30.12.2026): BBR2 verträgt Funkverlust** (`patches/xquic/0002`, Server = Download, App = Upload). Stock-BBR2 drosselt je Runde um 30 % bei *jedem* Verlust und bricht
   das Hochtasten ab 2 % ab; jetzt beides erst ab 10 %. Feld S23U, nur WLAN (Anschluss 340): BBR2 232, BBR 321 Mbit/s; beide Leitungen: BBR2 407–415 (einmal 218), BBR 355/190 mit RTT bis 1 s
   → **`CC = bbr` nicht empfehlen**. MTU, Reorder, TCP boost, Native loop waren nicht die Ursache. Labor (340/5 ms + 300/20 ms), eine | beide Leitungen: 0,5 % Verlust stock 67–216 | 541–557,
@@ -95,7 +101,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   Messung dafür: `homelab/mqvpn-server-measure.sh` (Verlust, Fenster, unterwegs je Leitung aus `get_status`). Labor-Falle: Relay mit Schüben ab 4 ms verliert selbst Pakete (alle Verfahren ~25), passt nicht zum Feld.
   Schalter in der Server-Konfig: `[Multipath] CC = bbr2-strict` = Original-BBR2 (Client-Konfig/`--cc` ebenso), `bbr2` = neu.
   App-Schalter „Keep speed despite packet loss“ (`lossTolerant`, Standard an) gilt für beide Richtungen: Client schickt Kopfzeile `mqvpn-cc: bbr2|bbr2-strict`, der Server übernimmt sie bei
-  `AllowClientScheduler = true` und eigenem BBR2 (`svr_apply_client_cc`, live über `XQC_CONN_REAPPLY_BBR2_LOSS`), überstimmt also dessen `CC`.
+  `AllowClientScheduler = true` und eigenem BBR2 (`svr_apply_client_cc`, live, seit 1.7.3 über `XQC_CONN_REAPPLY_CC`), überstimmt also dessen `CC`.
   Server-Update aus dem Release: `homelab/mqvpn-server-update.sh --latest`, Timer mit `--auto-on` (Standard aus). `build_android.sh` baut xquic neu, wenn sich die Patches ändern (`patches.stamp`).
 - **1.7.1 (30.12.2026):** Statistik → „Record a measurement“ (`history/Measurement.kt`, `MeasurementCard.kt`): 60 s je Sekunde und Leitung Tempo/RTT/Fenster/Verlust/Pakete + CPU
   (App gesamt, stärkster Thread), Teilen als Text oder Datei, ohne Server/IPs/Netznamen/Schlüssel. Anlass: Feld S23U (WLAN 340, Mobilfunk 200–400, Server 1 Gbit/s): MTU Automatic 400+,
