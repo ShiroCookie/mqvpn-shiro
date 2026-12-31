@@ -14,6 +14,7 @@ import com.mqvpn.sdk.core.model.Negotiated
 import com.mqvpn.sdk.core.model.Negotiation
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ReorderStats
+import com.mqvpn.sdk.core.model.ServerStats
 import com.mqvpn.sdk.core.model.VpnStats
 import com.mqvpn.sdk.native_.NativeBridge
 
@@ -138,6 +139,14 @@ class MqvpnTunnel internal constructor(
         return (0..a.size - 8 step 8).map { i ->
             PathDetail(a[i], a[i + 1], a[i + 2], a[i + 3], a[i + 4], a[i + 5], a[i + 6], a[i + 7])
         }
+    }
+
+    fun requestServerStats() {
+        live(Unit) { NativeBridge.requestServerStats(it) }
+    }
+
+    fun getServerStats(): ServerStats? = live(null) { h ->
+        NativeBridge.getServerStats(h)?.let { ServerStats.of(NativeBridge.getServerVersion(h), it) }
     }
 
     fun getPaths(): List<PathInfo> {

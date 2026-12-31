@@ -58,6 +58,7 @@ class MqvpnViewModelTest {
         every { it.paths } returns pathsFlow
         every { it.reorderStats } returns reorderStatsFlow
         every { it.pathDetails } returns MutableStateFlow(emptyList())
+        every { it.serverStats } returns MutableStateFlow(null)
     }
 
     private val testSettings = DemoSettings(serverAddress = "repo.example.com", serverPort = 1234)

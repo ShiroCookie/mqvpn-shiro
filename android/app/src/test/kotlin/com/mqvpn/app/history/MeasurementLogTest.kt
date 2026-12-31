@@ -5,6 +5,7 @@ import com.mqvpn.app.data.DemoSettings
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.PathDetail
 import com.mqvpn.sdk.core.model.PathInfo
+import com.mqvpn.sdk.core.model.ServerStats
 import com.mqvpn.sdk.core.model.TunnelInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -33,6 +34,38 @@ class MeasurementLogTest {
         assertTrue(lines.contains("1.0,Wi-Fi,Active,200,10.0,20,15,200,10,100,2,20000"))
         assertTrue(lines.contains("1.0,Cellular,Active,100,0.0,20,,,,0,0,0"))
         assertTrue(lines.contains("1.0,phone,Connected,cpu 70%,busiest thread mqvpn-engine 60%"))
+    }
+
+    private fun server(sec: Long, tx: Long, sent: Long, lost: Long, cpuMs: Long) = ServerStats(
+        "1.7.4+shiro", sec * 1_000_000, cpuMs * 1000, 5, null,
+        listOf(ServerStats.Line(1, 23_000, 9_000, 1_048_576, 524_288, tx, 0, sent, lost, 4096)),
+    )
+
+    @Test
+    fun writesWhatTheServerSays() {
+        val log = MeasurementLog()
+        val p = listOf(path(1, "wifi-100", 0))
+        log.add(0, up, p, emptyList(), cpu(0, 0), server(100, 5_000, 100, 0, 1_000))
+        log.add(1_000, up, p, emptyList(), cpu(0, 0), server(101, 25_005_000, 20_100, 200, 1_400))
+        // the same answer again: nothing new to write
+        log.add(2_000, up, p, emptyList(), cpu(0, 0), server(101, 25_005_000, 20_100, 200, 1_400))
+        // a reconnect: counters start again
+        log.add(3_000, up, p, emptyList(), cpu(0, 0), server(103, 10, 1, 0, 1_500))
+        val lines = log.report(emptyList()).lines()
+        assertTrue(lines.contains("1.0,server to Wi-Fi,,200,,23,9,1024,512,20000,200,,0"))
+        assertTrue(lines.contains("1.0,server,cpu 40% of one core"))
+        assertFalse(lines.any { it.startsWith("2.0,server") })
+        assertTrue(lines.contains("3.0,server to Wi-Fi,,0.0,,23,9,1024,512,0,0,,0"))
+        assertTrue(lines.any { it.startsWith("Server: 1.7.4+shiro, speed control BBR3") })
+        assertTrue(lines.any { it.startsWith("Server to Wi-Fi: 66.7 average (Mbps), 1.00% lost") })
+    }
+
+    @Test
+    fun saysSoWhenTheServerIsTooOld() {
+        val log = MeasurementLog()
+        log.add(0, up, emptyList(), emptyList(), cpu(0, 0))
+        log.add(1_000, up, emptyList(), emptyList(), cpu(0, 0))
+        assertTrue(log.report(emptyList()).contains("Server: gave no figures"))
     }
 
     @Test

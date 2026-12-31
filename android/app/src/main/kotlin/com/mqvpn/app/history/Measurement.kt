@@ -16,6 +16,7 @@ import com.mqvpn.sdk.core.MqvpnManager
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.PathDetail
 import com.mqvpn.sdk.core.model.PathInfo
+import com.mqvpn.sdk.core.model.ServerStats
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.Locale
@@ -52,8 +53,17 @@ class MeasurementLog {
     private val sums = linkedMapOf<String, Sum>()
     private var peakAll = 0L
 
+    private class ServerSum(var bits: Long = 0, var ms: Long = 0, var sent: Long = 0, var lost: Long = 0, var resent: Long = 0)
+
+    private var server: ServerStats? = null
+    private val serverSums = linkedMapOf<String, ServerSum>()
+    private var serverCpuPeak = 0L
+
     /** [nowMs]: a monotonic clock. The first call only sets the starting point. */
-    fun add(nowMs: Long, state: MqvpnState, paths: List<PathInfo>, details: List<PathDetail>, cpu: CpuSample) {
+    fun add(
+        nowMs: Long, state: MqvpnState, paths: List<PathInfo>, details: List<PathDetail>, cpu: CpuSample,
+        fromServer: ServerStats? = null,
+    ) {
         val now = paths.associate { p -> p.handle to Seen(p, details.firstOrNull { it.handle == p.handle }) }
         val prevCpu = lastCpu
         val dt = nowMs - lastMs
@@ -94,10 +104,30 @@ class MeasurementLog {
                 .append((cpu.cpuMs - prevCpu.cpuMs) * 100 / dt).append("%")
             busiest?.let { rows.append(",busiest thread ").append(it.first.replace(',', ' ')).append(' ').append(it.second * 100 / dt).append('%') }
             rows.append('\n')
+            ServerRates.between(server, fromServer)?.let { addServer(t, it, paths) }
         }
+        if (fromServer != null) server = fromServer
         last = now
         lastCpu = cpu
         lastMs = nowMs
+    }
+
+    private fun addServer(t: String, r: ServerRates, paths: List<PathInfo>) {
+        for (l in r.lines) {
+            val name = paths.firstOrNull { it.handle == l.line.handle }?.let { lineName(it.iface) } ?: "Other"
+            val sum = serverSums.getOrPut(name) { ServerSum() }
+            sum.bits += l.bps * r.ms / 1000
+            sum.ms += r.ms
+            sum.sent += l.sent
+            sum.lost += l.lost
+            sum.resent += l.resentBytes
+            row(
+                t, "server to $name", "", fmtMbps(l.bps), "", l.line.srttUs / 1000, l.line.minRttUs / 1000,
+                l.line.cwnd / 1024, l.line.inFlight / 1024, l.sent, l.lost, "", l.resentBytes / 1024,
+            )
+        }
+        serverCpuPeak = maxOf(serverCpuPeak, r.cpuPercent)
+        rows.append(t).append(",server,cpu ").append(r.cpuPercent).append("% of one core\n")
     }
 
     private fun row(vararg v: Any) {
@@ -116,7 +146,21 @@ class MeasurementLog {
         }
         appendLine("Together: down ${fmtMbps(sums.values.sumOf { it.rx } * 8000 / ms)} average, ${fmtMbps(peakAll)} peak (Mbps)")
         appendLine()
-        appendLine("second,line,status,down_mbps,up_mbps,rtt_ms,lowest_rtt_ms,send_window_kib,on_the_way_kib,packets_sent,packets_lost,packets_received")
+        val s = server
+        if (s == null) {
+            appendLine("Server: gave no figures (it needs version 1.7.4 or later)")
+        } else {
+            appendLine("Server: ${s.version}, speed control ${s.ccName}, scheduler ${s.scheduler ?: "?"}, cpu up to $serverCpuPeak% of one core")
+            for ((name, x) in serverSums) {
+                val loss = if (x.sent > 0) String.format(Locale.US, "%.2f", x.lost * 100.0 / x.sent) else "0"
+                appendLine(
+                    "Server to $name: ${fmtMbps(x.bits * 1000 / x.ms.coerceAtLeast(1))} average (Mbps), $loss% lost, ${x.resent / 1024} KiB sent again on another line",
+                )
+            }
+        }
+        appendLine()
+        appendLine("The server's rows are up to a second older than the phone's.")
+        appendLine("second,line,status,down_mbps,up_mbps,rtt_ms,lowest_rtt_ms,send_window_kib,on_the_way_kib,packets_sent,packets_lost,packets_received,sent_again_kib")
         append(rows)
     }
 
@@ -173,12 +217,15 @@ class MeasurementRecorder @Inject constructor(
             val log = MeasurementLog()
             // at the start: they can be changed while this runs
             val head = head()
+            // the server is asked only while someone listens
+            val listener = launch { manager.serverStats.collect {} }
             for (left in SECONDS downTo 0) {
-                log.add(SystemClock.elapsedRealtime(), manager.vpnState.value, manager.paths.value, manager.pathDetails.value, cpu())
+                log.add(SystemClock.elapsedRealtime(), manager.vpnState.value, manager.paths.value, manager.pathDetails.value, cpu(), manager.serverStats.value)
                 if (left == 0 || stop) break
                 _ui.value = Ui.Running(left)
                 delay(1_000)
             }
+            listener.cancel()
             _ui.value = Ui.Done(log.report(head))
         }
     }

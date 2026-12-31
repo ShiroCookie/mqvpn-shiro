@@ -9,6 +9,7 @@ import com.mqvpn.sdk.core.model.Negotiated
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ReorderStats
 import com.mqvpn.sdk.core.model.ServerLookup
+import com.mqvpn.sdk.core.model.ServerStats
 import com.mqvpn.sdk.core.model.VpnStats
 import kotlinx.coroutines.flow.MutableStateFlow
 
@@ -26,6 +27,8 @@ internal object SessionStore {
     val stats = MutableStateFlow(VpnStats())
     val paths = MutableStateFlow<List<PathInfo>>(emptyList())
     val pathDetails = MutableStateFlow<List<PathDetail>>(emptyList())
+    /** Asked for only while someone collects it. */
+    val serverStats = MutableStateFlow<ServerStats?>(null)
     val reorderStats = MutableStateFlow(ReorderStats())
     val negotiated = MutableStateFlow(Negotiated())
     val serverLookup = MutableStateFlow(ServerLookup())
@@ -63,6 +66,7 @@ internal object SessionStore {
         stats.value = VpnStats()
         paths.value = emptyList()
         pathDetails.value = emptyList()
+        serverStats.value = null
         reorderStats.value = ReorderStats()
         negotiated.value = Negotiated()
         serverLookup.value = ServerLookup()

@@ -60,6 +60,7 @@ internal class Session(
     private var reactorHandle = 0L
 
     private val statsSampler = StatsSampler(STATS_INTERVAL_MS)
+    private var serverWatched = false
     private var lastReorderStatsMs = 0L
     private val quiet = QuietDetector()
 
@@ -139,9 +140,15 @@ internal class Session(
             val reorder = t.getReorderStats()
             val negotiated = t.getNegotiated()
             val details = t.getPathDetails()
+            val watched = SessionStore.serverStats.subscriptionCount.value > 0
+            // the answer to the request of a second ago; for a new collector what is there is older
+            val server = if (watched && serverWatched) t.getServerStats() else null
+            serverWatched = watched
+            if (watched) t.requestServerStats()
             SessionStore.publish(service) {
                 reorderStats.value = reorder
                 pathDetails.value = details
+                serverStats.value = server
                 this.negotiated.value = negotiated
             }
         }

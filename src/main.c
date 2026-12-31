@@ -17,6 +17,7 @@
 #include "mqvpn_pin.h"
 #include "json_util.h"
 #include "log_file.h"
+#include "server_stats.h"
 #if !defined(__APPLE__)
 #  include "show_link.h"
 #endif
@@ -42,25 +43,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <getopt.h>
-
-/* mqvpn-shiro fork: release and commit come from CMakeLists.txt. */
-#ifndef SHIRO_VERSION
-#  define SHIRO_VERSION ""
-#endif
-#ifndef SHIRO_COMMIT
-#  define SHIRO_COMMIT ""
-#endif
-
-/* "mqvpn 1.7.3+shiro (upstream 0.25.0, build 98418991)" */
-static const char *
-shiro_version_line(void)
-{
-    static char line[128];
-    snprintf(line, sizeof(line), "mqvpn %s+shiro (upstream %s, build %s)",
-             SHIRO_VERSION[0] ? SHIRO_VERSION : mqvpn_version_string(),
-             mqvpn_version_string(), SHIRO_COMMIT[0] ? SHIRO_COMMIT : "unknown");
-    return line;
-}
 
 static void
 usage(const char *prog)
@@ -475,7 +457,7 @@ parse_args(int argc, char *argv[], struct cli_args *cli)
         case 'L': cli->log_level_str = optarg; break;
         case 0x115: cli->log_file = optarg; break;
         case 0x116: cli->service = 1; break;
-        case 'V': printf("%s\n", shiro_version_line()); return 0;
+        case 'V': printf("%s\n", mqvpn_shiro_version_line()); return 0;
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 1;
         }
@@ -1346,7 +1328,7 @@ run(int argc, char *argv[])
         return 1;
     }
     mqvpn_log_set_level(eff.log_level);
-    LOG_INF("%s", shiro_version_line());
+    LOG_INF("%s", mqvpn_shiro_version_line());
 
     if (strcmp(eff.mode, "client") == 0) return run_client(&cli, &file_cfg, &eff);
     if (strcmp(eff.mode, "server") == 0) return run_server(&file_cfg, &eff);

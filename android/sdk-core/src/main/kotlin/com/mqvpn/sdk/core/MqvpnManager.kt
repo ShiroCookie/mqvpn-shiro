@@ -13,6 +13,7 @@ import com.mqvpn.sdk.core.model.Negotiated
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ReorderStats
 import com.mqvpn.sdk.core.model.ServerLookup
+import com.mqvpn.sdk.core.model.ServerStats
 import com.mqvpn.sdk.core.model.VpnStats
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +31,11 @@ class MqvpnManager(private val context: Context) {
     val stats: StateFlow<VpnStats> = SessionStore.stats.asStateFlow()
     val paths: StateFlow<List<PathInfo>> = SessionStore.paths.asStateFlow()
     val pathDetails: StateFlow<List<com.mqvpn.sdk.core.model.PathDetail>> = SessionStore.pathDetails.asStateFlow()
+    /**
+     * The server's side of the connection, about once a second and only while this is collected:
+     * without a collector nothing is asked. Null until the server answers; one before 1.7.4 never does.
+     */
+    val serverStats: StateFlow<ServerStats?> = SessionStore.serverStats.asStateFlow()
     val reorderStats: StateFlow<ReorderStats> = SessionStore.reorderStats.asStateFlow()
     val negotiated: StateFlow<Negotiated> = SessionStore.negotiated.asStateFlow()
     val serverLookup: StateFlow<ServerLookup> = SessionStore.serverLookup.asStateFlow()

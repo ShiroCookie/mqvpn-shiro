@@ -86,6 +86,12 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **1.7.4 (31.12.2026): Serverwerte in der App** (`src/server_stats.[ch]`, `tests/test_server_stats.c`): privater Capsule-Typ
+  `0x2d717631` auf dem CONNECT-IP-Stream, leer = Frage, sonst Antwort (Zahlen + Versionstext, nur die eigene Verbindung). Ältere
+  Gegenstellen überlesen ihn. Neue Werte nur hinten anhängen (Kopf oder je Pfad), der Leser füllt Fehlendes mit 0. Halb gesendete Antworten
+  gehen in `cb_request_write` weiter, dazwischen darf nichts anderes auf den Stream. App: `MqvpnManager.serverStats` fragt nur, solange
+  jemand den Flow sammelt (Messung läuft oder „Technical details“ offen), `ServerRates` rechnet daraus Tempo/Verlust/CPU.
+  Labor (340/5 + 300/20 ms, BBR3): jede Sekunde eine Antwort bei 570 Mbit/s; Server 1.7.2 antwortet nie, Tempo gleich.
 - **1.7.3 (31.12.2026): BBR3 wählbar** (`patches/xquic/0003`, Entwurf-07-Fassung aus xquic, eigene Verlusttoleranz ab 10 %; ohne sie im Labor schlechter als 1.7.2: 2 % Verlust 105–160 statt 322).
   App: Advanced → Experiments → „BBR3 speed control“ (`DemoSettings.bbr3`, Standard aus), Server/CLI `CC = bbr3`, Kopfzeile `mqvpn-cc: bbr3`; der Server tauscht beim Tunnelaufbau das Verfahren aller Leitungen
   (`mqvpn_apply_cc`, `XQC_CONN_REAPPLY_CC`, ersetzt `XQC_CONN_REAPPLY_BBR2_LOSS`), Server 1.7.2 ignoriert `bbr3`. Labor (340/5 ms + 300/20 ms) BBR2 | BBR3: WLAN-Tempo schwankt, eine Leitung 240–252 | 263–267,

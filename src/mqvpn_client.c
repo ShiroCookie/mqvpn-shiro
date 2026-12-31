@@ -10,6 +10,7 @@
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_path_stats.h"
+#include "server_stats.h"
 #include "mqvpn_scheduler.h"
 #include "mqvpn_sched_names.h" /* mqvpn_reinj_to_name for the startup log */
 #include "mqvpn_config_rules.h"
@@ -161,6 +162,11 @@ struct cli_conn_s {
     int has_peer_sched;
     int peer_sched;
 
+    /* server_stats.h: the part of a request xquic has not taken yet, and the
+     * latest answer (struct_size 0 = none) */
+    uint8_t stats_req[MQVPN_SERVER_STATS_HDR];
+    size_t stats_req_left;
+    mqvpn_server_stats_t server_stats;
 
     /* Path IDs (draft-21 §3.2.1), for tick_path_id_watchdog (path_id_*):
      * - blocked_since_us: first -XQC_EMP_NO_AVAIL_PATH_ID from
@@ -1940,6 +1946,18 @@ mqvpn_address_assign_validate(const uint8_t *payload, size_t len)
     return 0;
 }
 
+/* Send what is left of a server stats request; the write notify goes on. */
+static void
+cli_stats_req_flush(cli_conn_t *conn)
+{
+    if (conn->stats_req_left == 0 || !conn->tunnel_ok || !conn->masque_request) return;
+    ssize_t n = xqc_h3_request_send_body(conn->masque_request,
+                                         conn->stats_req + sizeof(conn->stats_req) -
+                                             conn->stats_req_left,
+                                         conn->stats_req_left, 0);
+    if (n > 0) conn->stats_req_left -= (size_t)n;
+}
+
 /* Returns -1 on a malformed capsule (RFC 9484 §4.7.1 and §4.7.3); the caller
  * fails the connection. */
 static int
@@ -2003,6 +2021,10 @@ process_capsules(cli_stream_t *stream)
                 return -1;
             }
             /* routes are validated, not used */
+        } else if (cap_type == MQVPN_CAPSULE_SERVER_STATS && cap_len > 0) {
+            mqvpn_server_stats_t st;
+            if (mqvpn_server_stats_parse(payload, cap_len, &st) == 0)
+                conn->server_stats = st;
         }
 
         if (consumed < stream->capsule_len)
@@ -2996,7 +3018,7 @@ cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
     cli_stream_t *stream = (cli_stream_t *)user_data;
     switch (stream->role) {
     case CLI_STREAM_ROLE_CONNECT_IP:
-        /* nothing withholds writes on the CONNECT-IP stream */
+        if (stream->conn) cli_stats_req_flush(stream->conn);
         return 0;
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     case CLI_STREAM_ROLE_CONNECT_TCP:
@@ -5817,6 +5839,38 @@ mqvpn_client_get_path_stats(const mqvpn_client_t *c, mqvpn_client_path_stats_t *
     }
     *n_paths = count;
     free(xstats.paths_info);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_request_server_stats(mqvpn_client_t *c)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    cli_conn_t *conn = c->conn;
+    if (!conn || !conn->tunnel_ok || !conn->masque_request || conn->closing)
+        return MQVPN_ERR_INVALID_STATE;
+    /* one at a time: half a capsule must not be followed by another */
+    if (conn->stats_req_left == 0)
+        conn->stats_req_left = mqvpn_server_stats_request(conn->stats_req);
+    cli_stats_req_flush(conn);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_get_server_stats(const mqvpn_client_t *c, mqvpn_server_stats_t *out)
+{
+    if (!c || !out) return MQVPN_ERR_INVALID_ARG;
+    if (!c->conn || c->conn->server_stats.struct_size == 0) return MQVPN_ERR_AGAIN;
+    *out = c->conn->server_stats;
+    for (int i = 0; i < out->n_paths; i++) {
+        out->paths[i].handle = -1;
+        for (int k = 0; k < c->n_paths; k++) {
+            const path_entry_t *p = &c->paths[k];
+            if (p->xquic_path_live && p->xqc_path_id == out->paths[i].path_id)
+                out->paths[i].handle = p->handle;
+        }
+    }
     return MQVPN_OK;
 }
 

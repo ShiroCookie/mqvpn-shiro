@@ -310,6 +310,19 @@ object NativeBridge {
      */
     external fun getPathDetails(client: Long): LongArray?
 
+    /** Asks the server for its figures of this connection; [getServerStats] has them a round trip later. */
+    external fun requestServerStats(client: Long)
+
+    /**
+     * mqvpn_client_get_server_stats(client) → LongArray, null while the server has not answered:
+     * [nowUs, cpuUs, cc, scheduler], then 10 values per path: [handle, srttUs, minRttUs,
+     *  cwnd, bytesInFlight, bytesTx, bytesRx, pktSent, pktLost, resentBytes]
+     */
+    external fun getServerStats(client: Long): LongArray?
+
+    /** Version of the server that answered, "" while it has not. */
+    external fun getServerVersion(client: Long): String
+
     /**
      * mqvpn_client_get_paths(client) → Array of Object arrays.
      * Each inner array: [handle(Long), status(Int), iface(String),

@@ -51,7 +51,7 @@ internal fun MeasurementCard(ui: Ui, onStart: () -> Unit, onStop: () -> Unit, c:
             Text("Record a measurement", color = c.text, fontSize = 16.sp)
             Text(
                 when (ui) {
-                    Ui.Idle -> "Writes down speed, delay and loss of each connection for a minute. Start it, then run a speed test."
+                    Ui.Idle -> "Writes down speed, delay and loss of each connection for a minute, as the phone and the server see them. Start it, then run a speed test."
                     is Ui.Running -> "Recording, ${ui.secondsLeft} s left. You can leave the app."
                     is Ui.Done -> "Ready. It names your phone model and some settings, but no server, addresses, networks or keys."
                 },

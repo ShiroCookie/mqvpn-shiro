@@ -60,6 +60,7 @@ das automatische Update abschalten, sonst kommt die neue Version in der nächste
 
 Download zu langsam? `mqvpn-server-measure.sh` schreibt eine Minute lang Tempo, Laufzeit, Sendefenster
 und Verlust je Leitung mit (Aufruf steht im Kopf des Scripts), am besten gleichzeitig mit „Record a measurement“ in der App.
+Ab 1.7.4 (Server und App) stehen diese Werte schon in der Messung der App, das Script braucht es dafür nicht mehr.
 
 `mqvpn-server-update.sh` findet das Programm über die systemd-Unit, sichert es als
 `<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `1.7.4+shiro`, bis 1.7.3 stand dort die Upstream-Nummer), ergänzt

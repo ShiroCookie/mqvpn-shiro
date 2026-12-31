@@ -53,6 +53,7 @@ import com.mqvpn.app.ui.Direction
 import com.mqvpn.app.ui.MqvpnViewModel
 import com.mqvpn.app.ui.RateChartCard
 import com.mqvpn.app.ui.ReorderRateCard
+import com.mqvpn.app.history.ServerRates
 import com.mqvpn.app.history.liveLinkSplit
 import com.mqvpn.app.ui.SessionHistoryViewModel
 import com.mqvpn.app.ui.SettingsViewModel
@@ -133,6 +134,7 @@ fun StatsScreen(
             Disclosure("Technical details", details) { details = !details }
             if (details) {
                 livePaths.filter { it.status != PATH_CLOSED }.forEach { p -> LineDetailCard(p, lines.firstOrNull { it.detail.handle == p.handle }, c) }
+                ServerCard(vm, livePaths, c)
                 MqCard(padding = PaddingValuesRows) {
                     Column {
                         // What the server actually took, not just what is set (upstream #595)
@@ -266,6 +268,42 @@ private fun LineDetailCard(p: PathInfo, d: MqvpnViewModel.LineDetail?, c: MqColo
                 KvRow("On the way", "${t.inFlight / 1024} KiB", c, false)
             }
             KvRow("Data", "↓ ${fmtBytes(p.bytesRx)} · ↑ ${fmtBytes(p.bytesTx)}", c, true)
+        }
+    }
+}
+
+/** The server's side, asked for only while this is on screen. */
+@Composable
+private fun ServerCard(vm: MqvpnViewModel, paths: List<PathInfo>, c: MqColors) {
+    val r by vm.serverRates.collectAsStateWithLifecycle(null)
+    ServerCard(r, paths, c)
+}
+
+@Composable
+internal fun ServerCard(r: ServerRates?, paths: List<PathInfo>, c: MqColors) {
+    MqCard(padding = PaddingValuesRows) {
+        Column {
+            Text("Server", color = c.text, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(vertical = 10.dp))
+            if (r == null) {
+                Text(
+                    "No figures from the server yet. It needs version 1.7.4 or later.",
+                    color = c.t2, fontSize = 13.sp, modifier = Modifier.padding(bottom = 10.dp),
+                )
+                return@Column
+            }
+            KvRow("Version", r.stats.version, c, false)
+            KvRow("Speed control", r.stats.ccName, c, false)
+            KvRow("Load", "${r.cpuPercent}% of one core", c, r.lines.isEmpty())
+            r.lines.forEachIndexed { i, l ->
+                val name = paths.firstOrNull { it.handle == l.line.handle }?.let { ifaceDisplayName(it.iface) } ?: "Other line"
+                KvRow("Sends to $name", "${fmtMbps(l.bps)} Mbps", c, false)
+                KvRow("Latency (lowest)", "${fmtMs(l.line.srttUs)} (${fmtMs(l.line.minRttUs)})", c, false)
+                KvRow("Loss now", l.loss?.let(::fmtLoss) ?: "—", c, false)
+                val cap = if (l.line.srttUs > 0) " (up to ${fmtMbps(l.line.cwnd * 8_000_000 / l.line.srttUs)} Mbps)" else ""
+                KvRow("Send window", "${l.line.cwnd / 1024} KiB$cap", c, false)
+                KvRow("On the way", "${l.line.inFlight / 1024} KiB", c, false)
+                KvRow("Sent again on another line", fmtBytes(l.line.resentBytes), c, i == r.lines.lastIndex)
+            }
         }
     }
 }

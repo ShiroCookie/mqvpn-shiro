@@ -10,6 +10,7 @@
 #include "libmqvpn.h"
 #include "mqvpn_internal.h"
 #include "mqvpn_path_stats.h"
+#include "server_stats.h"
 #include "mqvpn_scheduler.h"
 #include "mqvpn_sched_names.h"
 #include "mqvpn_server_internal.h"
@@ -114,6 +115,8 @@ struct svr_conn_s {
      * runs, tx.sched (at most one swap per connection). Per connection: NOT
      * reset by svr_session_release, so a re-established tunnel keeps both. */
     int sched_swapped;
+    /* What the connection sends with: config.cc, or what the client asked for. */
+    int cc_active;
 
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
     int tcp_flow_count; /* connect-tcp flows open, capped by tcp_max_flows */
@@ -147,6 +150,11 @@ struct svr_stream_s {
     size_t capsule_len;
     size_t capsule_cap;
     uint64_t capsule_skip; /* bytes left of a capsule the server does not handle */
+    /* CONNECT-IP: answer to a stats request (server_stats.h) that xquic has
+     * not taken whole yet, and when the last one was made */
+    uint8_t *stats_buf;
+    size_t stats_len, stats_off;
+    uint64_t stats_last_us;
 
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
     /* Egress flow state (svr_tcp_egress_flow_t *, opaque here). It lives
@@ -592,6 +600,7 @@ cb_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t *cid,
         return -1; /* refuse: SERVER_ACCEPT is not set, nothing to free */
     }
     conn_ctx->server = s;
+    conn_ctx->cc_active = (int)s->config.cc;
     mqvpn_dgram_tx_init(&conn_ctx->tx, &svr_tx_ops, conn_ctx, &s->dgram_sent,
                         mqvpn_sched_effective(s->config.scheduler),
                         s->config.reorder.mode, /*dec_ttl=*/1);
@@ -1285,6 +1294,7 @@ cb_request_close(xqc_h3_request_t *h3_request, void *strm_user_data)
         }
 #endif
         free(stream->capsule_buf);
+        free(stream->stats_buf);
         free(stream);
     }
     return 0;
@@ -1522,6 +1532,7 @@ svr_apply_client_cc(mqvpn_server_t *s, svr_conn_t *conn, int cc)
               conn->username);
         return;
     }
+    conn->cc_active = cc;
     LOG_I(s, "client requested %s: applied (user=%s)", mqvpn_cc_to_name((mqvpn_cc_t)cc),
           conn->username);
 }
@@ -1799,6 +1810,70 @@ svr_unhandled_capsule_size(const uint8_t *p, size_t len)
     return type_size + len_size + payload_len;
 }
 
+static int svr_status_paths(const xqc_conn_stats_t *st, uint32_t idx[MQVPN_MAX_PATHS]);
+
+/* Send what is left of a stats answer; the write notify goes on with it. */
+static void
+svr_stats_flush(svr_stream_t *stream)
+{
+    if (stream->stats_off == stream->stats_len) return;
+    ssize_t n = xqc_h3_request_send_body(stream->h3_request,
+                                         stream->stats_buf + stream->stats_off,
+                                         stream->stats_len - stream->stats_off, 0);
+    if (n > 0) stream->stats_off += (size_t)n;
+}
+
+/* At most 5 answers a second; the client asks once. */
+#define SVR_STATS_MIN_GAP_US 200000
+
+/* Answer a stats request with this client's own figures (server_stats.h). */
+static void
+svr_stats_answer(mqvpn_server_t *s, svr_stream_t *stream)
+{
+    svr_conn_t *conn = stream->conn;
+    uint64_t now = now_us();
+    if (stream->stats_off < stream->stats_len ||
+        (stream->stats_last_us && now - stream->stats_last_us < SVR_STATS_MIN_GAP_US))
+        return;
+    if (!stream->stats_buf) stream->stats_buf = malloc(MQVPN_SERVER_STATS_MAX);
+    if (!stream->stats_buf) return;
+    stream->stats_last_us = now;
+
+    mqvpn_server_stats_t out = {
+        .now_us = now, .cc = conn->cc_active, .scheduler = (int)conn->tx.sched};
+    snprintf(out.version, sizeof(out.version), "%s", mqvpn_shiro_version());
+#ifndef _WIN32
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) == 0)
+        out.cpu_us = (uint64_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000 +
+                     (uint64_t)(ru.ru_utime.tv_usec + ru.ru_stime.tv_usec);
+#endif
+    xqc_conn_stats_t st = xqc_conn_get_stats(s->engine, &conn->cid);
+    uint32_t idx[MQVPN_MAX_PATHS];
+    int n = svr_status_paths(&st, idx);
+    for (int i = 0; i < n; i++) {
+        const xqc_path_metrics_t *pm = &st.paths_info[idx[i]];
+        if (pm->path_state >= MQVPN_XQC_PATH_STATE_CLOSED) continue;
+        out.paths[out.n_paths++] = (mqvpn_server_path_stats_t){
+            .path_id = pm->path_id,
+            .srtt_us = pm->path_srtt,
+            .min_rtt_us = pm->path_min_rtt,
+            .cwnd = pm->path_cwnd,
+            .bytes_in_flight = pm->path_bytes_in_flight,
+            .bytes_tx = pm->path_send_bytes,
+            .bytes_rx = pm->path_recv_bytes,
+            .pkt_sent = pm->path_pkt_send_count,
+            .pkt_lost = pm->path_lost_count,
+            .resent_bytes = pm->path_send_reinject_bytes,
+        };
+    }
+    free(st.paths_info);
+    stream->stats_len =
+        mqvpn_server_stats_encode(&out, stream->stats_buf, MQVPN_SERVER_STATS_MAX);
+    stream->stats_off = 0;
+    svr_stats_flush(stream);
+}
+
 /* CONNECT-IP stream body: capsule reassembly + ADDRESS_REQUEST handling. */
 static int
 svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
@@ -1872,7 +1947,9 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
                 xr = xqc_h3_ext_connectip_parse_address_assign(
                     cap_payload, cap_len, &req_id, &ip_ver, ip_addr, &ip_len, &prefix,
                     &aa_consumed);
-                if (xr == XQC_OK && req_id != 0) {
+                /* not into the middle of a stats answer */
+                if (xr == XQC_OK && req_id != 0 &&
+                    stream->stats_off == stream->stats_len) {
                     LOG_I(s, "ADDRESS_REQUEST: req_id=%" PRIu64 " ipv%d", req_id, ip_ver);
                     uint8_t resp_payload[64];
                     size_t resp_written = 0;
@@ -1889,6 +1966,10 @@ svr_connect_ip_on_body(mqvpn_server_t *s, svr_stream_t *stream,
                     xqc_h3_request_send_body(h3_request, cap_buf, cap_w, 0);
                 }
             }
+
+            if (cap_type == MQVPN_CAPSULE_SERVER_STATS && cap_len == 0 && stream->conn &&
+                stream->conn->tunnel_established)
+                svr_stats_answer(s, stream);
 
             if (consumed < stream->capsule_len)
                 memmove(stream->capsule_buf, stream->capsule_buf + consumed,
@@ -2000,12 +2081,11 @@ cb_request_write(xqc_h3_request_t *h3_request, void *strm_user_data)
 {
     (void)h3_request;
     svr_stream_t *stream = (svr_stream_t *)strm_user_data;
+    if (stream && stream->role == SVR_STREAM_ROLE_CONNECT_IP) svr_stats_flush(stream);
 #ifdef MQVPN_HYBRID_TCP_EGRESS_ENABLED
     if (stream && stream->role == SVR_STREAM_ROLE_CONNECT_TCP && stream->conn) {
         svr_tcp_egress_on_h3_writable(stream->conn->server, stream);
     }
-#else
-    (void)stream;
 #endif
     return 0;
 }

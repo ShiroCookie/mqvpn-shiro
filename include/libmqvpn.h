@@ -1143,6 +1143,40 @@ MQVPN_API int mqvpn_client_get_path_stats(const mqvpn_client_t *client,
                                           mqvpn_client_path_stats_t *out, size_t stride,
                                           int max_paths, int *n_paths);
 
+/* mqvpn-shiro fork: the server's own figures of this connection, for the
+ * downloads it sends. Counters run since the path came up. */
+typedef struct {
+    uint64_t path_id;
+    mqvpn_path_handle_t handle; /* the client's path, -1 if it has none for path_id */
+    uint64_t srtt_us;
+    uint64_t min_rtt_us;
+    uint64_t cwnd;
+    uint64_t bytes_in_flight;
+    uint64_t bytes_tx; /* sent by the server */
+    uint64_t bytes_rx;
+    uint64_t pkt_sent;
+    uint64_t pkt_lost;
+    uint64_t resent_bytes; /* copies sent on another path */
+} mqvpn_server_path_stats_t;
+
+typedef struct {
+    uint32_t struct_size;
+    int cc;        /* mqvpn_cc_t the server sends with */
+    int scheduler; /* mqvpn_scheduler_t */
+    int n_paths;
+    uint64_t now_us; /* the server's monotonic clock when it answered */
+    uint64_t cpu_us; /* CPU time of the server process so far */
+    char version[48];
+    mqvpn_server_path_stats_t paths[MQVPN_MAX_PATHS];
+} mqvpn_server_stats_t;
+
+/* Ask for them; the answer arrives a round trip later. A server older than
+ * 1.7.4 never answers. MQVPN_ERR_INVALID_STATE without a tunnel. */
+MQVPN_API int mqvpn_client_request_server_stats(mqvpn_client_t *client);
+/* The latest answer on this connection, MQVPN_ERR_AGAIN if there is none. */
+MQVPN_API int mqvpn_client_get_server_stats(const mqvpn_client_t *client,
+                                            mqvpn_server_stats_t *out);
+
 MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
                                         mqvpn_interest_t *out);
 

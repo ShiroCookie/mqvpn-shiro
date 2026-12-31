@@ -1517,6 +1517,64 @@ JNI_FN(getPathDetails)(JNIEnv *env, jobject thiz, jlong client)
     return arr;
 }
 
+/* requestServerStats(client): the answer is there for getServerStats a round trip later.
+ */
+JNIEXPORT void JNICALL
+JNI_FN(requestServerStats)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)env;
+    (void)thiz;
+    mqvpn_client_request_server_stats((mqvpn_client_t *)(intptr_t)client);
+}
+
+/*
+ * getServerStats(client) → LongArray, null while the server has not answered:
+ * [nowUs, cpuUs, cc, scheduler], then 10 per path: [handle, srttUs, minRttUs,
+ *  cwnd, bytesInFlight, bytesTx, bytesRx, pktSent, pktLost, resentBytes]
+ */
+JNIEXPORT jlongArray JNICALL
+JNI_FN(getServerStats)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)thiz;
+    mqvpn_server_stats_t s;
+    if (mqvpn_client_get_server_stats((const mqvpn_client_t *)(intptr_t)client, &s) !=
+        MQVPN_OK)
+        return NULL;
+    jlong v[4 + 10 * MQVPN_MAX_PATHS];
+    jsize k = 0;
+    v[k++] = (jlong)s.now_us;
+    v[k++] = (jlong)s.cpu_us;
+    v[k++] = (jlong)s.cc;
+    v[k++] = (jlong)s.scheduler;
+    for (int i = 0; i < s.n_paths; i++) {
+        const mqvpn_server_path_stats_t *p = &s.paths[i];
+        v[k++] = (jlong)p->handle;
+        v[k++] = (jlong)p->srtt_us;
+        v[k++] = (jlong)p->min_rtt_us;
+        v[k++] = (jlong)p->cwnd;
+        v[k++] = (jlong)p->bytes_in_flight;
+        v[k++] = (jlong)p->bytes_tx;
+        v[k++] = (jlong)p->bytes_rx;
+        v[k++] = (jlong)p->pkt_sent;
+        v[k++] = (jlong)p->pkt_lost;
+        v[k++] = (jlong)p->resent_bytes;
+    }
+    jlongArray arr = (*env)->NewLongArray(env, k);
+    if (arr) (*env)->SetLongArrayRegion(env, arr, 0, k, v);
+    return arr;
+}
+
+/* getServerVersion(client) → String, "" while the server has not answered.
+ * The library lets only printable ASCII through. */
+JNIEXPORT jstring JNICALL
+JNI_FN(getServerVersion)(JNIEnv *env, jobject thiz, jlong client)
+{
+    (void)thiz;
+    mqvpn_server_stats_t s;
+    int rc = mqvpn_client_get_server_stats((const mqvpn_client_t *)(intptr_t)client, &s);
+    return (*env)->NewStringUTF(env, rc == MQVPN_OK ? s.version : "");
+}
+
 /* Stores v (a boxing call or NewStringUTF result) in arr[idx] and drops the
  * local ref. If v is NULL or an exception is pending (v is then undefined),
  * touches nothing and returns -1 so the caller stops before its next JNI call. */

@@ -15,7 +15,7 @@ execute_process(COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short=8 HEAD
 if(EXISTS ${CMAKE_SOURCE_DIR}/.git/logs/HEAD) # moves with every commit
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/.git/logs/HEAD)
 endif()
-set_source_files_properties(src/main.c PROPERTIES COMPILE_DEFINITIONS
+set_source_files_properties(src/server_stats.c PROPERTIES COMPILE_DEFINITIONS
     "SHIRO_VERSION=\"${SHIRO_VERSION}\";SHIRO_COMMIT=\"${SHIRO_COMMIT}\"")
 
 set(CMAKE_C_STANDARD 11)
@@ -266,6 +266,7 @@ set(MQVPN_LIB_SOURCES
     src/mqvpn_pin.c
     src/mqvpn_link.c
     src/mqvpn_util.c
+    src/server_stats.c
     src/path_state_machine.c
     src/flow_sched.c
     src/redundant_tx.c
@@ -1302,6 +1303,11 @@ if(BUILD_TESTING)
     add_executable(test_reorder_gate tests/test_reorder_gate.c src/reorder_tx.c src/icmp.c src/log.c)
     # Re-add decision shared by the desktop path monitors (header only).
     add_executable(test_path_readd tests/test_path_readd.c)
+    # mqvpn-shiro fork: server figures on the wire.
+    add_executable(test_server_stats tests/test_server_stats.c src/server_stats.c src/mqvpn_util.c)
+    target_include_directories(test_server_stats PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
+    add_test(NAME test_server_stats COMMAND test_server_stats)
     # Path status log line (header only + the status-name helper).
     add_executable(test_path_line tests/test_path_line.c src/mqvpn_util.c)
     # Library clock on its own (test_clock covers it with xquic's tokens).

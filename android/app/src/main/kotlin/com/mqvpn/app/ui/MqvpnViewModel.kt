@@ -10,6 +10,7 @@ import com.mqvpn.app.data.ApplyKind
 import com.mqvpn.app.data.ConnectGate
 import com.mqvpn.app.data.applyKind
 import com.mqvpn.app.data.DemoSettings
+import com.mqvpn.app.history.ServerRates
 import com.mqvpn.app.service.MyVpnService
 import com.mqvpn.sdk.core.MqvpnManager
 import com.mqvpn.sdk.core.model.MqvpnConfig
@@ -115,6 +116,16 @@ class MqvpnViewModel(
 
     /** Whether the server actually took Reorder / TCP boost on this connection (upstream #595). */
     val negotiated: StateFlow<com.mqvpn.sdk.core.model.Negotiated> = manager.negotiated
+
+    /** The server's side, second by second. Collect it only while it is on screen: that is what makes the app ask. */
+    val serverRates: kotlinx.coroutines.flow.Flow<ServerRates?> = kotlinx.coroutines.flow.flow {
+        var last: com.mqvpn.sdk.core.model.ServerStats? = null
+        manager.serverStats.collect { now ->
+            ServerRates.between(last, now)?.let { emit(it) }
+            if (now == null) emit(null)
+            last = now
+        }
+    }
 
     /** The address the server name resolved to in this session. */
     val serverLookup: StateFlow<com.mqvpn.sdk.core.model.ServerLookup> = manager.serverLookup
