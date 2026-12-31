@@ -1405,9 +1405,10 @@ if(BUILD_TESTING)
     # MOBILE_REACTOR_SEAM: Apple's linker has no --wrap.
     add_library(test_mobile_reactor_objs OBJECT
                 src/platform/mobile/reactor.c
-                src/platform/mobile/reactor_linux.c)
+                src/platform/mobile/reactor_linux.c
+                src/platform/linux/tun_offload.c)
     target_compile_definitions(test_mobile_reactor_objs PRIVATE ${MOBILE_REACTOR_SEAM})
-    target_include_directories(test_mobile_reactor_objs PRIVATE src include src/platform/mobile)
+    target_include_directories(test_mobile_reactor_objs PRIVATE src include src/platform/mobile src/platform/posix)
     add_executable(test_mobile_reactor tests/test_mobile_reactor.c
                    $<TARGET_OBJECTS:test_mobile_reactor_objs>)
     target_include_directories(test_mobile_reactor PRIVATE src include src/platform/mobile)

@@ -46,6 +46,10 @@ struct mqvpn_mobile_reactor {
     uint64_t tun_written; /* packets the TUN accepted since the last client_destroy */
     uint64_t tun_dropped; /* packets it refused (a full queue or an error) */
     uint8_t tun_buf[REACTOR_TUN_BUF];
+#ifdef __linux__
+    struct mqvpn_gro *join; /* TCP segments held back to be written as one; NULL = off */
+    int join_refused;       /* the kernel did not take a joined packet: no more of them */
+#endif
 };
 
 typedef enum {

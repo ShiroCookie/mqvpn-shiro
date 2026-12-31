@@ -94,6 +94,8 @@ void mqvpn_gro_stats(const mqvpn_gro_t *g, uint64_t *pushed, uint64_t *supers,
  * TUN_F_USO6, which kernels that parse VIRTIO_NET_HDR_GSO_UDP_L4 (6.2 and
  * later) accept. Off by default. */
 void mqvpn_gro_set_udp(mqvpn_gro_t *g, int v4, int v6);
+/* Longest merged packet, 65535 unless set. */
+void mqvpn_gro_set_max_len(mqvpn_gro_t *g, size_t max_len);
 /* The UDP share of the super-packet counters of mqvpn_gro_stats(). */
 void mqvpn_gro_udp_stats(const mqvpn_gro_t *g, uint64_t *supers, uint64_t *merged);
 

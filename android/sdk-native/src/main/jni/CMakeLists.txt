@@ -44,7 +44,9 @@ include_directories(
 add_library(mqvpn_jni SHARED
     mqvpn_jni.c
     ${MQVPN_ROOT}/src/platform/mobile/reactor.c
-    ${MQVPN_ROOT}/src/platform/mobile/reactor_linux.c)
+    ${MQVPN_ROOT}/src/platform/mobile/reactor_linux.c
+    ${MQVPN_ROOT}/src/platform/linux/tun_offload.c)
+target_include_directories(mqvpn_jni PRIVATE ${MQVPN_ROOT}/src/platform/posix)
 set_target_properties(mqvpn_jni PROPERTIES LINKER_LANGUAGE CXX)
 
 # WireGuard gateway (wg/, Rust): present when build_android.sh could build it

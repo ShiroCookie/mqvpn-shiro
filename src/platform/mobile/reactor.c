@@ -10,6 +10,9 @@
 
 #include "log.h"
 #include "mqvpn_bind_posix.h"
+#ifdef __linux__
+#  include "platform/linux/tun_offload.h"
+#endif
 
 #include <assert.h>
 #include <errno.h>
@@ -45,6 +48,77 @@ read_rx(const reactor_entry_t *e, uint64_t *receives, uint64_t *datagrams)
     *datagrams = st.rx_datagrams;
 }
 
+static int
+write_tun(mqvpn_mobile_reactor_t *r, const uint8_t *pkt, size_t len)
+{
+    int rc = reactor_os_tun_write(r->tun_fd, pkt, len);
+    if (rc > 0) {
+        r->tun_written++;
+        return rc;
+    }
+    r->tun_dropped++; /* a full queue (0) is expected under load: not logged */
+    if (rc < 0 && !r->tun_write_err_logged) {
+        r->tun_write_err_logged = 1;
+        LOG_WRN("reactor: tun: write to fd %d failed: %s", r->tun_fd, strerror(errno));
+    }
+    return rc;
+}
+
+#ifdef __linux__
+/*
+ * A VpnService TUN has no vnet header, so the kernel cannot be told that a
+ * packet stands for several. It does not have to be: it accepts a packet
+ * larger than the MTU from the TUN, and TCP takes a segment larger than its
+ * MSS. So the segments of a flow that follow each other are written as one
+ * large one, with its checksum complete. One write and one pass through the
+ * stack instead of ten is most of what a download costs here.
+ *
+ * The kernel copies the packet into one block of memory; this length, with
+ * the room it adds, stays within 16 KiB.
+ */
+#  define REACTOR_JOIN_MAX (15 * 1024)
+
+static int
+join_emit(void *ctx, const struct virtio_net_hdr *vh, const uint8_t *pkt, size_t len)
+{
+    mqvpn_mobile_reactor_t *r = ctx;
+    if (vh->gso_type == VIRTIO_NET_HDR_GSO_NONE) return write_tun(r, pkt, len) > 0 ? 0 : -1;
+
+    if (!r->join_refused) {
+        /* The merger's own buffer: it is done with it after this call. */
+        if (mqvpn_vnet_finish_csum((uint8_t *)pkt, len, vh) < 0) return -1;
+        int rc = reactor_os_tun_write(r->tun_fd, pkt, len);
+        if (rc > 0) {
+            r->tun_written++;
+            return 0;
+        }
+        if (rc == 0) {
+            r->tun_dropped++;
+            return -1;
+        }
+        LOG_WRN("reactor: tun: %zu bytes at once refused (%s), writing single packets", len,
+                strerror(errno));
+        r->join_refused = 1;
+    }
+    /* cut it back into the segments it was made of */
+    mqvpn_gso_iter_t it;
+    uint8_t seg[REACTOR_JOIN_MAX];
+    int n;
+    if (mqvpn_gso_begin(&it, pkt, len, vh) < 0) return -1;
+    while ((n = mqvpn_gso_next(&it, seg, sizeof(seg))) > 0)
+        write_tun(r, seg, (size_t)n);
+    return 0;
+}
+
+static void
+flush_tun(mqvpn_mobile_reactor_t *r)
+{
+    if (r->join && r->tun_fd >= 0) mqvpn_gro_flush(r->join);
+}
+#else
+#  define flush_tun(r) ((void)(r))
+#endif
+
 mqvpn_mobile_reactor_t *
 mqvpn_mobile_reactor_new(void)
 {
@@ -55,6 +129,10 @@ mqvpn_mobile_reactor_new(void)
         return NULL;
     }
     r->tun_fd = -1;
+#ifdef __linux__
+    r->join = mqvpn_gro_new(join_emit, r); /* without it: one write per packet */
+    if (r->join) mqvpn_gro_set_max_len(r->join, REACTOR_JOIN_MAX);
+#endif
     return r;
 }
 
@@ -69,6 +147,9 @@ mqvpn_mobile_reactor_free(mqvpn_mobile_reactor_t *r)
     if (live)
         LOG_WRN("reactor: freed with %d live entries (leaked, never freed here)", live);
     reactor_os_close(r);
+#ifdef __linux__
+    mqvpn_gro_free(r->join);
+#endif
     free(r);
 }
 
@@ -133,6 +214,7 @@ reactor_wait_us(mqvpn_mobile_reactor_t *r, mqvpn_client_t *client, int64_t timeo
             if (r->e[i].state == MQVPN_REACTOR_ENTRY_ATTACHED)
                 return -1; /* contract: NULL client only with nothing attached */
     }
+    flush_tun(r); /* nothing is held back while waiting */
     int tun_wanted = client && r->tun_fd >= 0 && tun_readable(client);
     reactor_ready_t ready;
     memset(&ready, 0, sizeof(ready));
@@ -433,6 +515,7 @@ mqvpn_mobile_reactor_set_tun(mqvpn_mobile_reactor_t *r, mqvpn_client_t *client, 
                 strerror(errno));
         return MQVPN_ERR_INVALID_ARG;
     }
+    if (fd != r->tun_fd) flush_tun(r); /* belongs to the previous TUN */
     r->tun_fd = fd;
     r->tun_write_err_logged = 0;
     LOG_INF("reactor: tun: fd %d attached", fd);
@@ -443,16 +526,13 @@ void
 mqvpn_mobile_reactor_tun_write(mqvpn_mobile_reactor_t *r, const uint8_t *pkt, size_t len)
 {
     if (r->tun_fd < 0) return;
-    int rc = reactor_os_tun_write(r->tun_fd, pkt, len);
-    if (rc > 0) {
-        r->tun_written++;
+#ifdef __linux__
+    if (r->join && !r->join_refused) {
+        mqvpn_gro_push(r->join, pkt, len);
         return;
     }
-    r->tun_dropped++; /* a full queue (0) is expected under load: not logged */
-    if (rc < 0 && !r->tun_write_err_logged) {
-        r->tun_write_err_logged = 1;
-        LOG_WRN("reactor: tun: write to fd %d failed: %s", r->tun_fd, strerror(errno));
-    }
+#endif
+    write_tun(r, pkt, len);
 }
 
 /* Empties the table, forgets the TUN and zeroes the counters. */
@@ -498,6 +578,7 @@ mqvpn_mobile_reactor_client_destroy(mqvpn_mobile_reactor_t *r, mqvpn_client_t *c
     }
     LOG_INF(RX_LINE_FMT, receives, datagrams);
     mqvpn_client_destroy(client); /* finalises every still-attached ctx */
+    flush_tun(r);
     /* After the destroy: it can still write to the TUN (the hybrid lane resets
      * each live flow), and those packets count too. */
     LOG_INF("reactor: tun: written=%" PRIu64 " dropped=%" PRIu64, r->tun_written,

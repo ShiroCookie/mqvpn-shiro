@@ -1399,6 +1399,100 @@ test_utun_fd_absent(void)
 }
 #endif
 
+#ifdef __linux__
+static uint32_t
+sum16(const uint8_t *p, size_t n, uint32_t acc)
+{
+    for (size_t i = 0; i < n; i++)
+        acc += (i & 1) ? p[i] : (uint32_t)p[i] << 8;
+    while (acc >> 16)
+        acc = (acc & 0xffff) + (acc >> 16);
+    return acc;
+}
+
+/* IPv4 + TCP data segment, ACK set, checksums left 0 (joined ones are made
+ * anew, the others are not looked at here). */
+static size_t
+tcp_seg(uint8_t *p, uint16_t port, uint32_t seq, uint8_t fill, size_t payload)
+{
+    size_t len = 40 + payload;
+    memset(p, 0, 40);
+    p[0] = 0x45;
+    p[2] = (uint8_t)(len >> 8);
+    p[3] = (uint8_t)len;
+    p[6] = 0x40;
+    p[8] = 64;
+    p[9] = 6;
+    p[12] = 10, p[15] = 1, p[16] = 10, p[19] = 2;
+    p[21] = 80;
+    p[22] = (uint8_t)(port >> 8);
+    p[23] = (uint8_t)port;
+    uint32_t s = htonl(seq);
+    memcpy(p + 24, &s, 4);
+    p[32] = 0x50;
+    p[33] = 0x10;
+    memset(p + 40, fill, payload);
+    return len;
+}
+
+/* TCP segments that follow each other reach the TUN as one packet with
+ * correct checksums, before the next wait and in blocks of at most 15 KiB;
+ * other packets are not held. */
+static void
+test_tun_join(void)
+{
+    sink_reset();
+    seam_reset();
+    mqvpn_mobile_reactor_t *r = mqvpn_mobile_reactor_new();
+    CHECK(r);
+    mqvpn_client_t *c = make_client();
+    int tun[2];
+    tun_pair(tun);
+    CHECK(mqvpn_mobile_reactor_set_tun(r, c, tun[0]) == MQVPN_OK);
+
+    uint8_t p[2048];
+    static uint8_t in[65536]; /* tun_recv() takes small packets only */
+    for (int i = 0; i < 3; i++) {
+        size_t n = tcp_seg(p, 5000, 1000 + 1200 * (uint32_t)i, (uint8_t)(1 + i), 1200);
+        mqvpn_mobile_reactor_tun_write(r, p, n);
+    }
+    CHECK(recv(tun[1], in, sizeof(in), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    check_wait_times_out(r, c);
+    CHECK(recv(tun[1], in, sizeof(in), MSG_DONTWAIT) == 40 + 3600);
+    CHECK(in[2] == (3640 >> 8) && in[3] == (3640 & 0xff));
+    CHECK(in[40] == 1 && in[40 + 1200] == 2 && in[40 + 3599] == 3);
+    CHECK(sum16(in, 20, 0) == 0xffff);
+    CHECK(sum16(in + 20, 3620, sum16(in + 12, 8, 6 + 3620)) == 0xffff);
+    CHECK(recv(tun[1], in, sizeof(in), MSG_DONTWAIT) == -1 && errno == EAGAIN);
+
+    /* 30 segments: three packets, none above the limit, nothing missing */
+    for (int i = 0; i < 30; i++) {
+        size_t n = tcp_seg(p, 5001, 1200 * (uint32_t)i, 9, 1200);
+        mqvpn_mobile_reactor_tun_write(r, p, n);
+    }
+    check_wait_times_out(r, c);
+    ssize_t n;
+    size_t data = 0;
+    int packets = 0;
+    while ((n = recv(tun[1], in, sizeof(in), MSG_DONTWAIT)) > 0) {
+        CHECK(n <= 15 * 1024);
+        data += (size_t)n - 40;
+        packets++;
+    }
+    CHECK(data == 30 * 1200 && packets == 3);
+
+    /* held data goes out with the client, too */
+    mqvpn_mobile_reactor_tun_write(r, p, tcp_seg(p, 5002, 1, 5, 100));
+    mqvpn_mobile_reactor_client_destroy(r, c);
+    CHECK(recv(tun[1], in, sizeof(in), MSG_DONTWAIT) == 140);
+
+    CHECK(close(tun[0]) == 0);
+    CHECK(close(tun[1]) == 0);
+    mqvpn_mobile_reactor_free(r);
+    printf("  test_tun_join: OK\n");
+}
+#endif
+
 int
 main(void)
 {
@@ -1415,6 +1509,9 @@ main(void)
     test_poisoned();
     test_error_branches();
     test_tun_read_write_and_budget();
+#ifdef __linux__
+    test_tun_join();
+#endif
     test_tun_backpressure();
     test_tun_replace_and_lost();
     test_tun_counters();

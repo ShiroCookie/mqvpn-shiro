@@ -302,6 +302,7 @@ struct mqvpn_gro {
     void *ctx;
     unsigned victim; /* round robin slot to evict when the table is full */
     int udp4, udp6;  /* UDP runs may be held (the TUN took USO) */
+    size_t max_len;  /* of a merged packet */
     int udp_refused; /* a UDP GSO packet was refused: merge no more UDP */
     uint64_t pushed, supers, merged, acks;
     uint64_t udp_supers, udp_merged; /* the UDP part of supers / merged */
@@ -315,6 +316,7 @@ mqvpn_gro_new(mqvpn_gro_emit_fn emit, void *ctx)
     if (g) {
         g->emit = emit;
         g->ctx = ctx;
+    g->max_len = GRO_MAX_LEN;
     }
     return g;
 }
@@ -323,6 +325,12 @@ void
 mqvpn_gro_free(mqvpn_gro_t *g)
 {
     free(g);
+}
+
+void
+mqvpn_gro_set_max_len(mqvpn_gro_t *g, size_t max_len)
+{
+    g->max_len = max_len < GRO_MAX_LEN ? max_len : GRO_MAX_LEN;
 }
 
 void
@@ -522,11 +530,11 @@ gro_same_flow(const gro_entry_t *e, const uint8_t *p, const gro_pkt_t *k)
  * flags, window and options must match), data in sequence and not larger than
  * the first segment. */
 static int
-gro_can_append(const gro_entry_t *e, const uint8_t *p, const gro_pkt_t *k)
+gro_can_append(const gro_entry_t *e, const uint8_t *p, const gro_pkt_t *k, size_t max_len)
 {
     if (e->closed || e->ack_only || k->l4_hlen != e->l4_hlen) return 0;
     if (k->payload > e->gso_size || k->seq != e->next_seq) return 0;
-    if (e->len + k->payload > GRO_MAX_LEN) return 0;
+    if (e->len + k->payload > max_len) return 0;
     if (k->v6) {
         if (memcmp(e->buf, p, 4) != 0 || e->buf[7] != p[7]) return 0;
     } else {
@@ -659,7 +667,7 @@ mqvpn_gro_push(mqvpn_gro_t *g, const uint8_t *p, size_t len)
                 g->acks++;
                 return;
             }
-        } else if (gro_can_append(e, p, &k)) {
+        } else if (gro_can_append(e, p, &k, g->max_len)) {
             memcpy(e->buf + e->len, p + k.ip_hlen + k.l4_hlen, k.payload);
             e->len += k.payload;
             e->next_seq += (uint32_t)k.payload;
