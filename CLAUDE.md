@@ -97,8 +97,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   ~215 Mbit/s, Takt gleich, nicht heiß, Tunnel-Thread 70 % Rechenzeit + 30 % Warten auf einen Kern, also am Anschlag, fast dreifache Zeit je
   Paket. Ein Teil davon: Nimmt die App Daten langsam ab, stauen sich in lwIP Hunderte Segmente, und `tcp_write`/`tcp_output` liefen für
   jedes Paket die ganze Liste ab. `patches/lwip/0001` merkt sich das Ende (`unsent_tail`/`unacked_tail`, NULL = unbekannt; wer die Listen anders
-  ändert, setzt NULL). Labor (16 Verbindungen, gebremste App): `tcp_write` 14 → 1 %, Client 80 → 73 % bei gleichem Tempo. Ob das den Einbruch
-  auf dem Handy behebt, ist offen.
+  ändert, setzt NULL). Labor (16 Verbindungen, gebremste App): `tcp_write` 14 → 1 %, Client 80 → 73 % bei gleichem Tempo. Feld 1.7.7
+  (S23 Ultra, Ookla-App, Server 1.7.5, beide Leitungen BBR3): 14 s lang im Mittel ~697 Mbit/s (620–743), kein Einbruch, Tunnel-Thread
+  63–75 % + bis 20 % Warten auf einen Kern; 1.7.6 brauchte in der schnellen Phase für ~640 Mbit/s 75–78 %. Je eine Messung.
 - **Labor-Falle:** `git checkout` von `third_party/xquic/include` setzt das erzeugte `xqc_configure.h` zurück; mqvpn baut dann ohne BBR3 und nimmt
   still BBR2. Danach immer `cmake third_party/xquic/build`; Vergleiche nur mit gleich gebauten Programmen.
 - **1.7.7: Android schrieb jedes TCP-Paket einzeln in den Tunnel** (31.12.2026, `mobile/reactor.c`): Der VpnService-TUN hat
