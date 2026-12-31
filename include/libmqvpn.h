@@ -1194,6 +1194,16 @@ MQVPN_API int mqvpn_client_next_timer_us(const mqvpn_client_t *client);
  * the tick thread. */
 MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 
+/* Take a path out of the tunnel for hold_ms, in both directions and with any
+ * server, e.g. to measure the other one alone; the socket stays, and the path
+ * comes back by itself when the time is over. hold_ms 0 = bring it back now
+ * (harmless when it is not held). MQVPN_ERR_INVALID_STATE unless the path and
+ * at least one other are active. Each hold uses up a path ID of the
+ * connection, so MQVPN_ERR_AGAIN once most are gone. Call on the tick
+ * thread. */
+MQVPN_API int mqvpn_client_hold_path(mqvpn_client_t *client, mqvpn_path_handle_t path,
+                                     unsigned hold_ms);
+
 /* Per-path server address: path sends to addr instead of the connection's
  * server address (mqvpn_client_set_server_addr), e.g. the server's IPv6
  * address on a network with native IPv6 while the connection uses IPv4

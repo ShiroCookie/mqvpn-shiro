@@ -65,6 +65,15 @@ abstract class MqvpnVpnService : VpnService() {
         if (c != 0L) NativeBridge.clientSetScreenOn(c, screenOn.value)
     }
 
+    /** See [MqvpnManager.holdPath]. */
+    internal fun holdPath(handle: Long, holdMs: Int) {
+        executor.enqueue {
+            val c = session?.clientHandle ?: 0L
+            val rc = if (c == 0L) -1 else NativeBridge.clientHoldPath(c, handle, holdMs)
+            if (rc != 0) Log.w(TAG, "hold path $handle for $holdMs ms: $rc")
+        }
+    }
+
     // --- Lifecycle ---
 
     override fun onCreate() {

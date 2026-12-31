@@ -329,6 +329,11 @@ typedef struct svr_tcp_egress_flow_s {
                           * reusing its address */
     int uplink_fin_sent; /* FIN sent to H3; see svr_tcp_egress_try_uplink_fin */
 
+    /* Speed test (tcp_egress.h): the port, 0 = a normal flow. fd is -1 then. */
+    uint16_t speedtest;
+    uint64_t speedtest_end_us;
+    uint64_t speedtest_got, speedtest_told;
+
     struct svr_tcp_egress_flow_s *prev, *next;
 } svr_tcp_egress_flow_t;
 
@@ -366,8 +371,10 @@ svr_tcp_egress_flow_destroy(mqvpn_server_t *server, void *flow)
 
     /* Unregister before close(): the reactor keys on the fd number.
      * Unregistering an unknown fd is a no-op. */
-    svr_egress_fd_unregister(server, ef->fd);
-    close(ef->fd);
+    if (ef->fd >= 0) {
+        svr_egress_fd_unregister(server, ef->fd);
+        close(ef->fd);
+    }
 
     svr_tcp_egress_srv_ctx_t ctx;
     svr_get_tcp_egress_ctx(server, &ctx);
@@ -494,7 +501,7 @@ svr_tcp_egress_on_idle_evict(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef,
 static void
 svr_tcp_egress_update_fd_interest(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef)
 {
-    if (ef->state != EGRESS_FLOW_ACTIVE) return;
+    if (ef->state != EGRESS_FLOW_ACTIVE || ef->fd < 0) return;
     int want_write = ef->downlink_paused ? 1 : 0;
     int want_read = (!ef->uplink_withheld && !ef->egress_eof_seen) ? 1 : 0;
     (void)svr_egress_fd_register(server, ef->fd, want_read, want_write, ef);
@@ -666,6 +673,102 @@ svr_tcp_egress_stash_uplink(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef,
     return 1;
 }
 
+/* ── Speed test (tcp_egress.h) ── */
+
+/* Fill the stream until xquic takes no more; the writable notify goes on. */
+static void
+svr_speedtest_send(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef)
+{
+    static uint8_t zeros[TCP_EGRESS_RELAY_CHUNK];
+    for (;;) {
+        ssize_t n = xqc_h3_request_send_body(ef->h3_request, zeros, sizeof(zeros), 0);
+        if (n == -XQC_EAGAIN || n == 0) return;
+        if (n < 0) {
+            svr_tcp_egress_abort(server, ef);
+            return;
+        }
+        ef->last_activity_us = svr_now_us();
+    }
+}
+
+static void
+svr_speedtest_recv(mqvpn_server_t *server, svr_tcp_egress_flow_t *ef)
+{
+    uint8_t buf[TCP_EGRESS_RELAY_CHUNK], fin = 0;
+    while (!fin) {
+        ssize_t n = xqc_h3_request_recv_body(ef->h3_request, buf, sizeof(buf), &fin);
+        if (n == -XQC_EAGAIN || (n == 0 && !fin)) break;
+        if (n < 0) {
+            svr_tcp_egress_abort(server, ef);
+            return;
+        }
+        ef->speedtest_got += (uint64_t)n;
+        ef->last_activity_us = svr_now_us();
+    }
+    if (fin) ef->egress_eof_seen = 1; /* nothing more to count */
+
+    if (ef->speedtest == TCP_SPEEDTEST_PORT_UP && !ef->uplink_withheld &&
+        ef->speedtest_got > ef->speedtest_told &&
+        (fin || ef->speedtest_got - ef->speedtest_told >= TCP_SPEEDTEST_REPORT)) {
+        uint8_t v[8];
+        for (int i = 0; i < 8; i++)
+            v[i] = (uint8_t)(ef->speedtest_got >> (56 - 8 * i));
+        ssize_t n = xqc_h3_request_send_body(ef->h3_request, v, sizeof(v), 0);
+        if (n == -XQC_EAGAIN) n = 0;
+        if (n < 0) {
+            svr_tcp_egress_abort(server, ef);
+            return;
+        }
+        ef->speedtest_told = ef->speedtest_got;
+        /* the rest goes out with the writable notify, whole numbers only */
+        if ((size_t)n < sizeof(v) &&
+            !svr_tcp_egress_stash_uplink(server, ef, v + n, sizeof(v) - (size_t)n))
+            return;
+    }
+    if (fin && !ef->uplink_withheld) svr_tcp_egress_try_uplink_fin(server, ef);
+}
+
+static int
+svr_speedtest_start(mqvpn_server_t *server, void *stream, xqc_h3_request_t *h3_request,
+                    uint16_t port, const char *username, int named_user)
+{
+    svr_tcp_egress_srv_ctx_t ctx;
+    svr_get_tcp_egress_ctx(server, &ctx);
+    int *conn_count = svr_conn_tcp_flow_count_ptr(stream);
+    if (*ctx.global_fd_count >= ctx.global_fd_budget ||
+        (conn_count && (uint32_t)*conn_count >= ctx.tcp_max_flows)) {
+        (*ctx.flows_rejected_cap)++;
+        return svr_tcp_egress_respond(h3_request, 503, 1);
+    }
+    svr_tcp_egress_flow_t *ef = calloc(1, sizeof(*ef));
+    if (!ef) return svr_tcp_egress_respond(h3_request, 500, 1);
+    ef->fd = -1;
+    ef->h3_request = h3_request;
+    ef->stream = stream;
+    ef->state = EGRESS_FLOW_ACTIVE;
+    ef->last_activity_us = svr_now_us();
+    ef->speedtest = port;
+    ef->speedtest_end_us = ef->last_activity_us + TCP_SPEEDTEST_MAX_US;
+    snprintf(ef->username, sizeof(ef->username), "%s", username);
+    ef->named_user = named_user;
+
+    /* counted like svr_tcp_egress_start_connect does */
+    void **stream_slot = svr_stream_tcp_egress_flow_ptr(stream);
+    if (stream_slot) *stream_slot = ef;
+    svr_tcp_egress_list_insert(ctx.flow_list_head, ef);
+    if (conn_count) (*conn_count)++;
+    (*ctx.global_fd_count)++;
+    (*ctx.flows_total_opened)++;
+    ef->serial = *ctx.flows_total_opened;
+
+    svr_tcp_egress_respond(h3_request, 200, 0);
+    if (port == TCP_SPEEDTEST_PORT_DOWN)
+        svr_speedtest_send(server, ef);
+    else
+        svr_speedtest_recv(server, ef); /* body that came with the request */
+    return 0;
+}
+
 /* See tcp_egress.h. */
 void
 svr_tcp_egress_on_h3_writable(mqvpn_server_t *server, void *stream)
@@ -696,6 +799,11 @@ svr_tcp_egress_on_h3_writable(mqvpn_server_t *server, void *stream)
         ef->uplink_stash_len = 0;
         ef->uplink_withheld = 0;
         svr_tcp_egress_update_fd_interest(server, ef);
+    }
+
+    if (ef->speedtest == TCP_SPEEDTEST_PORT_DOWN && !ef->egress_eof_seen) {
+        svr_speedtest_send(server, ef);
+        return;
     }
 
     if (ef->egress_eof_seen && !ef->uplink_fin_sent) {
@@ -862,6 +970,11 @@ svr_tcp_egress_on_request(mqvpn_server_t *server, void *stream,
         return svr_tcp_egress_respond(h3_request, 400, 1);
     }
 
+    if (strcmp(target_host, TCP_SPEEDTEST_IP) == 0 &&
+        (target_port == TCP_SPEEDTEST_PORT_DOWN || target_port == TCP_SPEEDTEST_PORT_UP))
+        return svr_speedtest_start(server, stream, h3_request, target_port, username,
+                                   named);
+
     if (!svr_tcp_egress_acl_allowed(server, target_host, target_port, username)) {
         return svr_tcp_egress_respond(h3_request, 403, 1);
     }
@@ -882,6 +995,11 @@ svr_tcp_egress_on_body(mqvpn_server_t *server, void *stream, xqc_h3_request_t *h
     if (!ef)
         return 0; /* role==CONNECT_TCP but no flow: rejected at request
                    * time, or already torn down — nothing to feed. */
+
+    if (ef->speedtest) {
+        svr_speedtest_recv(server, ef);
+        return 0;
+    }
 
     if (ef->state != EGRESS_FLOW_ACTIVE) {
         /* CONNECTING: leave the body in xquic; svr_tcp_egress_on_connected
@@ -995,10 +1113,17 @@ svr_tcp_egress_tick(mqvpn_server_t *server, uint64_t now_us)
             /* CONNECTING flows use the connect deadline, not idleness. */
             if (now_us >= ef->connect_deadline_us) {
                 svr_tcp_egress_fail_connect(server, ef, ETIMEDOUT);
+                /* Closing a stream can run the engine, which can destroy other
+                 * flows, `next` too: start over, one expired flow fewer. */
+                next = *ctx.flow_list_head;
             }
+        } else if (ef->speedtest && now_us >= ef->speedtest_end_us) {
+            svr_tcp_egress_abort(server, ef);
+            next = *ctx.flow_list_head;
         } else if (idle_evict_enabled && now_us > ef->last_activity_us &&
                    now_us - ef->last_activity_us > idle_us) {
             svr_tcp_egress_on_idle_evict(server, ef, ctx.tcp_idle_timeout_sec);
+            next = *ctx.flow_list_head;
         }
         ef = next;
     }

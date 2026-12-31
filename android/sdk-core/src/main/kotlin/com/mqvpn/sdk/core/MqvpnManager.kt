@@ -102,6 +102,16 @@ class MqvpnManager(private val context: Context) {
         SessionStore.service?.stopTunnel()
     }
 
+    /**
+     * Take one line out of the tunnel for [holdMs], e.g. to measure the others alone; it comes
+     * back by itself, or at once with 0. Refused (only logged) unless another line works:
+     * [paths] tells whether it happened.
+     */
+    @MainThread
+    fun holdPath(handle: Long, holdMs: Int) {
+        SessionStore.service?.holdPath(handle, holdMs)
+    }
+
     /** Get libmqvpn version string. */
     fun getVersion(): String = MqvpnSdk.getVersion()
 

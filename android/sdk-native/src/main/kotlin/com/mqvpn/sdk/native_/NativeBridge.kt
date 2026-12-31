@@ -177,6 +177,9 @@ object NativeBridge {
     /** mqvpn_client_set_path_peer with a 4- or 16-byte address; engine thread only. */
     external fun clientSetPathPeer(client: Long, handle: Long, addr: ByteArray, port: Int): Int
 
+    /** mqvpn_client_hold_path; engine thread only. */
+    external fun clientHoldPath(client: Long, handle: Long, holdMs: Int): Int
+
     /** mqvpn_client_set_screen_on; engine thread only. */
     external fun clientSetScreenOn(client: Long, on: Boolean): Int
 

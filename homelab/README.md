@@ -52,6 +52,7 @@ Ab 1.7.2 geht es auch direkt aus dem GitHub-Release, im Container als root:
 ```
 curl -fsSLO https://raw.githubusercontent.com/ShiroCookie/mqvpn-shiro/main/homelab/mqvpn-server-update.sh
 bash mqvpn-server-update.sh --latest     # neuestes Release holen, prüfen, einspielen
+bash mqvpn-server-update.sh --harden     # optional: Server mit deutlich weniger Rechten; --unharden macht es rückgängig
 bash mqvpn-server-update.sh --auto-on    # optional: jede Nacht gegen 04:40; --auto-off schaltet es ab
 ```
 

@@ -132,6 +132,27 @@ main(int argc, char **argv)
         mqvpn_client_connect(c);
         run_for(r, c, 5000);
         show(c, "both, after 5 s");
+        if (getenv("HOLD")) { /* mqvpn_client_hold_path, as the app's speed test uses it */
+            printf("hold %s for 60 s: %d\n", argv[5], mqvpn_client_hold_path(c, h, 60000));
+            printf("again: %d\n", mqvpn_client_hold_path(c, h, 60000));
+            run_for(r, c, 1500);
+            show(c, "+1.5 s");
+            run_for(r, c, 6000);
+            show(c, "+7.5 s");
+            printf("back: %d\n", mqvpn_client_hold_path(c, h, 0));
+            run_for(r, c, 1000);
+            show(c, "+1 s");
+            printf("hold for 4 s: %d\n", mqvpn_client_hold_path(c, h, 4000));
+            printf("back at once: %d\n", mqvpn_client_hold_path(c, h, 0));
+            run_for(r, c, 1500);
+            show(c, "+1.5 s");
+            printf("hold for 4 s, no call to end it: %d\n", mqvpn_client_hold_path(c, h, 4000));
+            run_for(r, c, 2500);
+            show(c, "+2.5 s");
+            run_for(r, c, 3500);
+            show(c, "+6 s");
+            return 0;
+        }
         mqvpn_mobile_reactor_remove_path(r, c, h);
         run_for(r, c, 2000);
         mqvpn_mobile_reactor_path_released(r, c, h);

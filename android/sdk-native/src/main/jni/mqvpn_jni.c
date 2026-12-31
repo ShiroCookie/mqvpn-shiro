@@ -1222,6 +1222,16 @@ JNI_FN(clientSetPathPeer)(JNIEnv *env, jobject thiz, jlong client, jlong handle,
                                       (mqvpn_path_handle_t)handle, (struct sockaddr *)&ss, len);
 }
 
+/* clientHoldPath(client, path, holdMs) → int; tick (engine) thread only. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientHoldPath)(JNIEnv *env, jobject thiz, jlong client, jlong path, jint hold_ms)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_hold_path((mqvpn_client_t *)(intptr_t)client, (mqvpn_path_handle_t)path,
+                                  hold_ms > 0 ? (unsigned)hold_ms : 0);
+}
+
 /* clientSetScreenOn(client, on) → int; tick (engine) thread only. */
 JNIEXPORT jint JNICALL
 JNI_FN(clientSetScreenOn)(JNIEnv *env, jobject thiz, jlong client, jboolean on)

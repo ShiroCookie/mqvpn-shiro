@@ -6,7 +6,11 @@
 #   bash mqvpn-server-update.sh mqvpn-server-x86_64.tar.gz   # oder Pfad zu einem mqvpn-Binary
 #   bash mqvpn-server-update.sh --latest                     # neuestes Release von GitHub holen
 #   bash mqvpn-server-update.sh --rollback                   # zurück zum vorherigen Programm
+#   bash mqvpn-server-update.sh --harden | --unharden        # strengere Rechte an / aus (auch mit --latest)
 #   bash mqvpn-server-update.sh --auto-on | --auto-off       # jede Nacht --latest (Timer), aus = Standard
+#
+# --harden nimmt dem Server alle Root-Rechte, die er nicht braucht (als Drop-in hardening.conf).
+# Startet er damit nicht oder fehlen danach Firewall-Regeln, wird es sofort zurückgenommen.
 #
 # --latest startet den Server nur neu, wenn es wirklich eine neue Version gibt. SHA256SUMS
 # kommt aus demselben Release: Das erkennt kaputte Downloads, kein gekapertes GitHub-Konto.
@@ -27,15 +31,17 @@ REL=https://github.com/ShiroCookie/mqvpn-shiro/releases/latest/download
 ASSET=mqvpn-linux-x86_64
 SELF=/usr/local/sbin/mqvpn-server-update.sh
 TIMER=mqvpn-server-update
-SRC=""; ROLLBACK=0; TOUCH_CONF=1; LATEST=0; AUTO=""
+SRC=""; ROLLBACK=0; TOUCH_CONF=1; LATEST=0; AUTO=""; HARDEN=""
 for a in "$@"; do
     case $a in
         --rollback) ROLLBACK=1 ;;
         --latest) LATEST=1 ;;
+        --harden) HARDEN=on ;;
+        --unharden) HARDEN=off ;;
         --auto-on) AUTO=on ;;
         --auto-off) AUTO=off ;;
         --no-config) TOUCH_CONF=0 ;;
-        -h|--help) sed -n 2,18p "$0"; exit 0 ;;
+        -h|--help) sed -n 2,22p "$0"; exit 0 ;;
         *) SRC=$a ;;
     esac
 done
@@ -85,6 +91,7 @@ restart_or_restore() {
     # Drop-ins (z. B. wait-route.conf) oder ein neuer Installer können die Unit
     # geändert haben – sonst warnt systemd und startet mit der alten Definition.
     systemctl daemon-reload || true
+    systemctl reset-failed "$UNIT" 2>/dev/null || true # siehe plain_restart
     systemctl restart "$UNIT" || true
     sleep 2
     if systemctl is-active --quiet "$UNIT"; then
@@ -95,10 +102,88 @@ restart_or_restore() {
     if [ -f "$BACKUP" ] && [ "${1:-}" = restore ]; then
         echo "Start fehlgeschlagen – stelle das vorherige Programm wieder her" >&2
         cp "$BACKUP" "$BIN.new" && mv -f "$BIN.new" "$BIN"
+        systemctl reset-failed "$UNIT" 2>/dev/null || true
         systemctl restart "$UNIT" || true
     fi
     die "$UNIT läuft nicht"
 }
+
+# --- Strengere Rechte (--harden) ---
+# Dieselben Zeilen wie in systemd/mqvpn-server.service.in; dort steht, wofür sie sind.
+HARDENING=/etc/systemd/system/$UNIT.service.d/hardening.conf
+
+# Regeln ohne Zähler: mit den neuen Rechten müssen es dieselben sein
+fw_rules() {
+    local t
+    for t in iptables-save ip6tables-save; do
+        command -v $t >/dev/null || continue
+        $t 2>/dev/null | grep '^-A' | sort || true
+    done
+}
+
+plain_restart() {
+    systemctl daemon-reload || true
+    # sonst verweigert systemd nach drei Starts in einer Minute den nächsten
+    systemctl reset-failed "$UNIT" 2>/dev/null || true
+    systemctl restart "$UNIT" || true
+    sleep 3
+    systemctl is-active --quiet "$UNIT"
+}
+
+set_hardening() { # on|off
+    local before after
+    if [ "$1" = off ]; then
+        [ -f "$HARDENING" ] || { info "strengere Rechte sind nicht gesetzt"; return 0; }
+        rm -f "$HARDENING"
+        plain_restart || die "$UNIT läuft nicht (journalctl -u $UNIT)"
+        info "strengere Rechte sind wieder aus"
+        return 0
+    fi
+    systemctl is-active --quiet "$UNIT" || die "$UNIT läuft nicht, erst das beheben"
+    before=$(fw_rules)
+    mkdir -p "$(dirname "$HARDENING")"
+    cat > "$HARDENING" <<'EOF'
+# Von mqvpn-server-update.sh --harden; weg mit --unharden
+[Service]
+CapabilityBoundingSet=
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+RestrictSUIDSGID=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+EOF
+    if plain_restart; then
+        after=$(fw_rules)
+        if [ "$before" = "$after" ]; then
+            info "strengere Rechte sind aktiv ($HARDENING)"
+            return 0
+        fi
+        echo "Mit den strengeren Rechten sind die Firewall-Regeln anders:" >&2
+        diff <(echo "$before") <(echo "$after") >&2 || true
+    else
+        journalctl -u "$UNIT" -n 15 --no-pager >&2 || true
+    fi
+    rm -f "$HARDENING"
+    plain_restart || die "$UNIT läuft auch ohne die strengeren Rechte nicht (journalctl -u $UNIT)"
+    die "strengere Rechte passen hier nicht und sind wieder aus; der Server läuft wie vorher"
+}
+
+if [ -n "$HARDEN" ] && [ $LATEST = 0 ] && [ $ROLLBACK = 0 ] && [ -z "$SRC" ]; then
+    set_hardening "$HARDEN"
+    exit 0
+fi
 
 if [ $ROLLBACK = 1 ]; then
     [ -f "$BACKUP" ] || die "keine Sicherung $BACKUP vorhanden"
@@ -119,6 +204,7 @@ if [ $LATEST = 1 ]; then
         || die "Prüfsumme von $ASSET stimmt nicht"
     if cmp -s "$TMP/$ASSET" "$BIN"; then
         info "schon aktuell: $("$BIN" --version 2>&1 | head -1)"
+        [ -z "$HARDEN" ] || set_hardening "$HARDEN"
         exit 0
     fi
     SRC="$TMP/$ASSET"
@@ -158,3 +244,4 @@ if [ $TOUCH_CONF = 1 ] && [ -f "$CONF" ] && ! grep -qi '^\s*AllowClientScheduler
     info "$CONF: AllowClientScheduler = true ergänzt"
 fi
 restart_or_restore "$RESTORE" # nur zurück, wenn sich das Programm geändert hat
+[ -z "$HARDEN" ] || set_hardening "$HARDEN"

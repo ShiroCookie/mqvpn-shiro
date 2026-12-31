@@ -2090,6 +2090,112 @@ TEST(mqvpn_tcp_echo_roundtrip)
     free(h.probe.raw_recv_buf);
 }
 
+/* Speed test (tcp_egress.h): ends in the server, needs no socket and no
+ * EgressAllow. */
+static void
+speedtest_open(harness_t *h, char *path, size_t cap, int port)
+{
+    snprintf(path, cap, "/.well-known/mqvpn/tcp/" TCP_SPEEDTEST_IP "/%d/", port);
+    ASSERT_EQ(harness_start(h, "mqvpn-tcp", 9, /*auto_open=*/0, NULL), 0);
+    h->probe.path = path;
+    h->probe.raw_capture = 1;
+    harness_pump(h, &h->probe.handshake_done, 10000);
+    ASSERT_EQ(h->probe.handshake_done, 1);
+    ASSERT_EQ(probe_open_request_with_body(&h->probe), 0);
+    harness_pump(h, &h->probe.response_done, 10000);
+    ASSERT_EQ(h->probe.response_done, 1);
+    ASSERT_STREQ(h->probe.status, "200");
+    for (int i = 0; i < HARNESS_MAX_EGRESS_FDS; i++)
+        ASSERT_EQ(h->egress_fds[i].active, 0);
+}
+
+TEST(speedtest_down_sends_until_closed)
+{
+    char path[64];
+    harness_t h;
+    speedtest_open(&h, path, sizeof(path), TCP_SPEEDTEST_PORT_DOWN);
+    /* more than one send window: the writable notify carries it on */
+    for (int i = 0; i < 1000 && h.probe.raw_recv_len < (32u << 20); i++) {
+        int never = 0;
+        harness_pump(&h, &never, 20);
+    }
+    ASSERT_EQ(h.probe.raw_recv_len >= (32u << 20), 1);
+    ASSERT_EQ(h.probe.raw_recv_fin, 0);
+
+    /* the client ends it: the flow is gone and with it its share of the caps */
+    svr_tcp_egress_srv_ctx_t ctx;
+    svr_get_tcp_egress_ctx(h.svr, &ctx);
+    ASSERT_EQ(*ctx.global_fd_count, 1);
+    xqc_h3_request_close(h.probe.req);
+    for (int i = 0; i < 200 && *ctx.global_fd_count; i++) {
+        int never = 0;
+        harness_pump(&h, &never, 20);
+    }
+    ASSERT_EQ(*ctx.global_fd_count, 0);
+    ASSERT_EQ(*ctx.flow_list_head == NULL, 1);
+    harness_stop(&h);
+    free(h.probe.raw_recv_buf);
+}
+
+TEST(speedtest_up_counts_what_arrived)
+{
+    char path[64];
+    harness_t h;
+    speedtest_open(&h, path, sizeof(path), TCP_SPEEDTEST_PORT_UP);
+    static uint8_t block[65536];
+    const uint64_t total = 40 * sizeof(block) + 5;
+    for (int i = 0; i < 40; i++)
+        ASSERT_EQ(probe_send_body_retry(&h, &h.probe, block, sizeof(block), 500), 0);
+    ASSERT_EQ(probe_send_body_retry(&h, &h.probe, block, 5, 500), 0);
+    ASSERT_EQ(xqc_h3_request_send_body(h.probe.req, NULL, 0, 1) >= 0, 1);
+    for (int i = 0; i < 500 && !h.probe.raw_recv_fin; i++) {
+        int never = 0;
+        harness_pump(&h, &never, 20);
+    }
+    ASSERT_EQ(h.probe.raw_recv_fin, 1);
+    /* whole numbers, rising, the last one is everything */
+    ASSERT_EQ(h.probe.raw_recv_len % 8, 0);
+    ASSERT_EQ(h.probe.raw_recv_len >= 16, 1);
+    uint64_t last = 0;
+    for (size_t o = 0; o < h.probe.raw_recv_len; o += 8) {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; i++)
+            v = v << 8 | h.probe.raw_recv_buf[o + i];
+        ASSERT_EQ(v > last, 1);
+        last = v;
+    }
+    ASSERT_EQ(last, total);
+    harness_stop(&h);
+    free(h.probe.raw_recv_buf);
+}
+
+TEST(speedtest_forgotten_one_is_ended)
+{
+    char path[64];
+    harness_t h;
+    speedtest_open(&h, path, sizeof(path), TCP_SPEEDTEST_PORT_UP);
+    svr_tcp_egress_srv_ctx_t ctx;
+    svr_get_tcp_egress_ctx(h.svr, &ctx);
+    ASSERT_EQ(*ctx.global_fd_count, 1);
+    svr_tcp_egress_tick(h.svr, test_now_us() + TCP_SPEEDTEST_MAX_US - 5000000);
+    ASSERT_EQ(*ctx.global_fd_count, 1);
+    svr_tcp_egress_tick(h.svr, test_now_us() + TCP_SPEEDTEST_MAX_US + 1000000);
+    ASSERT_EQ(*ctx.global_fd_count, 0);
+    harness_stop(&h);
+    free(h.probe.raw_recv_buf);
+}
+
+/* The address on any other port is a reserved one like the rest. */
+TEST(speedtest_other_port_gets_403)
+{
+    char status[16] = {0};
+    int rc = run_dispatch_probe_with_path("mqvpn-tcp", 9,
+                                          "/.well-known/mqvpn/tcp/" TCP_SPEEDTEST_IP "/80/",
+                                          NULL, status, sizeof(status));
+    ASSERT_EQ(rc, 0);
+    ASSERT_STREQ(status, "403");
+}
+
 /* One readable event relays at most TCP_EGRESS_RELAY_BUDGET bytes, so one
  * fast flow cannot take a whole send-queue release from the others
  * (rationale at TCP_EGRESS_RELAY_BUDGET in tcp_egress.h). Fairness itself
@@ -4265,6 +4371,10 @@ main(void)
     run_mqvpn_tcp_global_cap_gets_503();
     run_mqvpn_tcp_invalid_hybrid_field_sanitized_acl_survives();
     run_mqvpn_tcp_echo_roundtrip();
+    run_speedtest_down_sends_until_closed();
+    run_speedtest_up_counts_what_arrived();
+    run_speedtest_forgotten_one_is_ended();
+    run_speedtest_other_port_gets_403();
     run_mqvpn_tcp_remove_user_closes_its_flows();
     run_mqvpn_tcp_remove_user_with_its_tunnel_ends_both();
     run_mqvpn_tcp_remove_user_named_global_keeps_global_psk_logins();

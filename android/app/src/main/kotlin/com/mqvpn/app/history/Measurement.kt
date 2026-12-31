@@ -18,6 +18,7 @@ import com.mqvpn.app.ui.ifaceType
 import com.mqvpn.app.ui.pathStatusName
 import com.mqvpn.sdk.core.MqvpnManager
 import com.mqvpn.sdk.core.model.MqvpnState
+import com.mqvpn.sdk.core.model.Negotiation
 import com.mqvpn.sdk.core.model.PathDetail
 import com.mqvpn.sdk.core.model.PathInfo
 import com.mqvpn.sdk.core.model.ServerStats
@@ -29,13 +30,17 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** [cpuMs]: CPU time so far; [waitMs]: time it was ready to run and got no core; [core]: where it ran last. */
 data class ThreadSample(val name: String, val cpuMs: Long, val waitMs: Long? = null, val core: Int? = null)
@@ -188,15 +193,15 @@ class MeasurementLog {
         append(rows)
     }
 
-    private fun lineName(iface: String) = when (ifaceType(iface).name) {
-        "WIFI" -> "Wi-Fi"
-        "CELLULAR" -> "Cellular"
-        "ETHERNET" -> "Ethernet"
-        "BLUETOOTH" -> "Bluetooth"
-        else -> "Other"
-    }
-
     companion object {
+        internal fun lineName(iface: String) = when (ifaceType(iface).name) {
+            "WIFI" -> "Wi-Fi"
+            "CELLULAR" -> "Cellular"
+            "ETHERNET" -> "Ethernet"
+            "BLUETOOTH" -> "Bluetooth"
+            else -> "Other"
+        }
+
         /** The settings that matter for speed, nothing that identifies the server or the user. */
         fun settingsLines(s: DemoSettings): List<String> = listOf(
             "Settings: ${SessionRecorder.modeLabel(s)}",
@@ -221,9 +226,14 @@ class MeasurementRecorder @Inject constructor(
 ) {
     sealed interface Ui {
         data object Idle : Ui
-        data class Running(val secondsLeft: Int) : Ui
-        data class Done(val text: String) : Ui
+        /** [doing]: what the speed test measures right now, null while only recording. */
+        data class Running(val secondsLeft: Int, val doing: String? = null) : Ui
+        /** [speed]: a line per round of the speed test, or why there is none. */
+        data class Done(val text: String, val speed: List<String> = emptyList()) : Ui
     }
+
+    /** [secs] per direction, the first two not counted; [eachLine]: also every line alone. */
+    enum class Test(val secs: Int, val eachLine: Boolean) { SHORT(5, false), FULL(10, true) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _ui = MutableStateFlow<Ui>(Ui.Idle)
@@ -232,26 +242,82 @@ class MeasurementRecorder @Inject constructor(
 
     @Volatile private var stop = false
 
-    /** Main thread. */
-    fun start() {
+    /** Main thread. With [test] the recording lasts as long as the speed test, else a minute. */
+    fun start(test: Test? = null) {
         if (job?.isActive == true) return
         stop = false
-        _ui.value = Ui.Running(SECONDS)
+        doing = null
+        val lines = if (test?.eachLine == true) working().size else 1
+        val rounds = if (lines > 1) lines + 1 else 1
+        // changing the lines takes a few seconds more
+        val seconds = test?.let { rounds * it.secs * 2 + (rounds - 1) * 3 } ?: SECONDS
+        _ui.value = Ui.Running(seconds)
         job = scope.launch {
             val log = MeasurementLog()
             // at the start: they can be changed while this runs
             val head = head()
             // the server is asked only while someone listens
             val listener = launch { manager.serverStats.collect {} }
-            for (left in SECONDS downTo 0) {
+            val speed = test?.let { async { runCatching { speedTest(it) }.getOrElse { listOf("The speed test failed.") } } }
+            var left = seconds
+            while (true) {
                 log.add(SystemClock.elapsedRealtime(), manager.vpnState.value, manager.paths.value, manager.pathDetails.value, cpu(), manager.serverStats.value)
-                if (left == 0 || stop) break
-                _ui.value = Ui.Running(left)
+                if (if (speed == null) left == 0 || stop else speed.isCompleted) break
+                _ui.value = Ui.Running(left, doing)
                 delay(1_000)
+                if (left > 0) left--
             }
             listener.cancel()
-            _ui.value = Ui.Done(log.report(head))
+            val results = speed?.await().orEmpty()
+            _ui.value = Ui.Done(log.report(head + results.map { "Speed test: $it" }), results)
         }
+    }
+
+    @Volatile private var doing: String? = null
+
+    private fun working() = manager.paths.value.filter { it.status == PATH_ACTIVE }
+
+    private suspend fun speedTest(test: Test): List<String> {
+        if (manager.negotiated.value.hybrid != Negotiation.ON) return listOf("It needs TCP boost, which is off.")
+        val all = working()
+        val names = all.map { MeasurementLog.lineName(it.iface) }
+        val out = mutableListOf<String>()
+        val together = round(names.joinToString(" + ").ifEmpty { "Tunnel" }, test)
+        if (stop) return listOf("Stopped.")
+        if (together.downBps == null) return listOf("The server gave no answer. It needs version 1.7.9 or later.")
+        out += together.text()
+        if (test.eachLine && all.size > 1) for ((line, name) in all.zip(names)) {
+            if (stop) break
+            val others = all.filter { it.handle != line.handle }
+            doing = "$name alone"
+            try {
+                // they come back by themselves should this app die in between
+                hold(others, test.secs * 2_000 + 10_000)
+                val alone = waitFor { p -> others.none { o -> p.any { it.handle == o.handle && it.status == PATH_ACTIVE } } }
+                out += if (alone) round("$name alone", test).text() else "$name alone: not possible right now"
+            } finally {
+                withContext(NonCancellable) {
+                    hold(others, 0)
+                    waitFor { p -> others.all { o -> p.any { it.handle == o.handle && it.status == PATH_ACTIVE } } }
+                }
+            }
+        }
+        return out
+    }
+
+    private suspend fun hold(lines: List<PathInfo>, ms: Int) =
+        withContext(Dispatchers.Main) { lines.forEach { manager.holdPath(it.handle, ms) } }
+
+    private suspend fun waitFor(ready: (List<PathInfo>) -> Boolean): Boolean =
+        withTimeoutOrNull(5_000) { manager.paths.first(ready) } != null
+
+    private fun round(name: String, test: Test): SpeedResult {
+        fun one(up: Boolean): Long? {
+            if (stop) return null
+            doing = name + if (up) ", upload" else ", download"
+            return SpeedTest().measure(up, WARMUP_MS, test.secs * 1_000 - WARMUP_MS) { stop }
+        }
+        return SpeedResult(name, one(false), one(true))
     }
 
     /** Ends early; what was written down so far stays. */
@@ -312,6 +378,8 @@ class MeasurementRecorder @Inject constructor(
 
     private companion object {
         const val SECONDS = 60
+        const val WARMUP_MS = 2_000L
+        const val PATH_ACTIVE = 1 // MQVPN_PATH_ACTIVE
         val TICKS_PER_S = Os.sysconf(OsConstants._SC_CLK_TCK).coerceAtLeast(1)
     }
 }

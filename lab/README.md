@@ -46,11 +46,11 @@ eine Leitung beim Verbinden, nach dem Aufbau eine **neue** Leitung anmelden,
 Pfadzustände ausgeben. Bauen (nach `./build.sh`):
 
 ```
-I="-I third_party/yyjson -I src -I include -I src/platform/mobile -I third_party/lwip/src/include -I src/hybrid/lwip_port"
-gcc -O2 -std=gnu11 -Dyyjson_api="" $I lab/late_path_probe.c src/platform/mobile/reactor.c src/platform/mobile/reactor_linux.c -o /tmp/late_path_probe \
+I="-I third_party/yyjson -I src -I include -I src/platform/mobile -I src/platform/linux -I src/platform/posix -I third_party/lwip/src/include -I src/hybrid/lwip_port"
+gcc -O2 -std=gnu11 -Dyyjson_api="" $I lab/late_path_probe.c src/platform/mobile/reactor.c src/platform/mobile/reactor_linux.c src/platform/linux/tun_offload.c -o /tmp/late_path_probe \
   build/libmqvpn.a third_party/xquic/build/libxquic-static.a \
   third_party/xquic/third_party/boringssl/build/libssl.a third_party/xquic/third_party/boringssl/build/libcrypto.a \
-  build/liblwip_core.a -lpthread -ldl -lm -lstdc++
+  build/liblwip_core.a wg/target/release/libmqvpn_wg.a -lpthread -ldl -lm -lstdc++
 ip netns exec lc /tmp/late_path_probe 10.9.9.9 4433 "$PSK" cb ca 1     # BOTH_AT_START=1 / LOCALIP=1 / DBG=1
 ```
 
@@ -179,3 +179,9 @@ und UDP ASSOCIATE (in C über `mqvpn_client_udp_assoc_attach`). UDP-Test mit Ech
 `ip netns exec li python3 lab/socks_udp_client.py echo 9000 &` und
 `ip netns exec lc python3 lab/socks_udp_client.py 127.0.0.1 1080 45.10.0.10 9000 20000 1200 6000`
 → 57,6 Mbit/s hin und zurück, 0 % Verlust (80+50 Mbit/s).
+
+## speedtest.py – der eingebaute Speedtest von jedem Rechner im Tunnel
+
+`python3 lab/speedtest.py [Sekunden] [Verbindungen]`: misst Download und Upload bis zum
+mqvpn-Server (ab 1.7.9, TCP boost an), ohne iperf3 oder offenen Port. `late_path_probe`
+mit `HOLD=1 BOTH_AT_START=1` prüft das Pausieren einer Leitung, das die App dafür nutzt.

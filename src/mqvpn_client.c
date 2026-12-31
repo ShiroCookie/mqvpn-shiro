@@ -50,6 +50,7 @@
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
 #  include "hybrid/lwip_glue.h"
 #  include "hybrid/tcp_lane.h"
+#  include "hybrid/tcp_egress.h" /* TCP_SPEEDTEST_* */
 #endif
 #include "icmp.h"
 #include "auth.h"
@@ -4512,10 +4513,16 @@ active_paths_count(const mqvpn_client_t *c)
 }
 
 /* Lane verdict for a new flow, taken once at its SYN and kept for the flow:
- * 1 = TCP lane, 0 = sticky RAW. */
+ * 1 = TCP lane, 0 = sticky RAW. A speed test ends in the server's lane, so it
+ * takes the lane with one path too. */
 static int
-hybrid_tcp_syn_policy(const mqvpn_client_t *c)
+hybrid_tcp_syn_policy(const mqvpn_client_t *c, const mqvpn_flow_key_t *key)
 {
+    char dst[INET_ADDRSTRLEN];
+    if (key->ip_version == 4 &&
+        (key->dst_port == TCP_SPEEDTEST_PORT_DOWN || key->dst_port == TCP_SPEEDTEST_PORT_UP) &&
+        inet_ntop(AF_INET, key->dst_ip, dst, sizeof(dst)) && strcmp(dst, TCP_SPEEDTEST_IP) == 0)
+        return 1;
     switch (c->config.hybrid.tcp_mode) {
     case MQVPN_HYBRID_TCP_STREAM: return 1;
     case MQVPN_HYBRID_TCP_RAW:
@@ -4680,7 +4687,7 @@ tun_decide_lane(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t 
                          * Only a SYN commits a flow. */
                         break;
                     }
-                    int want_tcp = hybrid_tcp_syn_policy(c);
+                    int want_tcp = hybrid_tcp_syn_policy(c, &flow_key);
                     if (mqvpn_tcp_lane_on_syn(conn->tcp_lane, &flow_key, want_tcp,
                                               pkt_isn) < 0) {
                         /* Cap hit before lwIP saw the SYN, so RAW is safe
@@ -5206,6 +5213,41 @@ idle_sleep_wake(mqvpn_client_t *c, const char *why, uint64_t now)
     }
     c->sleeping = 0;
     c->sleep_busy_us = now;
+}
+
+int
+mqvpn_client_hold_path(mqvpn_client_t *c, mqvpn_path_handle_t handle, unsigned hold_ms)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    path_entry_t *p = find_path_by_handle(c, handle);
+    if (!p) return MQVPN_ERR_INVALID_ARG;
+    int i = (int)(p - c->paths);
+    if (!hold_ms) {
+        /* as in idle_sleep_wake: the close may still be draining */
+        if (c->health[i].park_hold_us)
+            c->health[i].park_hold_us = 1;
+        else
+            path_fsm_end_hold(c, p, client_now_us(c));
+        return MQVPN_OK;
+    }
+    int others = 0;
+    for (int j = 0; j < c->n_paths; j++)
+        if (j != i && c->paths[j].state == PATH_LC_ACTIVE && c->paths[j].xquic_path_live &&
+            !c->health[j].park_hold_us)
+            others++;
+    if (!c->conn || p->state != PATH_LC_ACTIVE || !p->xquic_path_live || !others ||
+        c->health[i].park_hold_us)
+        return MQVPN_ERR_INVALID_STATE;
+    if (c->conn->path_ids_used >= MQVPN_SLEEP_PATH_ID_BUDGET) return MQVPN_ERR_AGAIN;
+    c->health[i].park_hold_us = hold_ms * 1000ULL;
+    if (xqc_conn_close_path(c->engine, &c->conn->cid, p->xqc_path_id) != XQC_OK) {
+        c->health[i].park_hold_us = 0;
+        return MQVPN_ERR_ENGINE;
+    }
+    c->health[i].have_base = 0;
+    LOG_I(c, "holding %s for %u s", p->name, hold_ms / 1000);
+    return MQVPN_OK;
 }
 
 static void

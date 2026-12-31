@@ -86,6 +86,14 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **Eingebauter Speedtest** (31.12.2026, noch nicht veröffentlicht): Ziel `240.0.0.1:48101` (Download) / `:48102` (Upload, Server meldet alle 256 KiB
+  die angekommenen Bytes als 8-Byte-Zahl) durch die TCP-Lane, endet ohne Socket im Server (`tcp_egress.c`). Nicht die Tunnel-Adresse nehmen: Die
+  hält der Client aus der Lane heraus. 240/4 lehnt ein alter Server sofort ab. Mit nur einer Leitung schickt „Tcp = auto“ normales TCP an der Lane
+  vorbei, der Speedtest nimmt sie trotzdem (`hybrid_tcp_syn_policy`). Einzelleitung messen: `mqvpn_client_hold_path` (Pause mit Zeitlimit, kostet
+  je Pause eine Path-ID). Labor 340/300 Mbit/s: Test 314/276/596, iperf3 307/268/603 (a/b/beide). Auf dem Handy noch ungetestet.
+- **Strengere Rechte per `mqvpn-server-update.sh --harden`** (31.12.2026): Drop-in mit den Zeilen aus `mqvpn-server.service.in`, vergleicht Firewall-Regeln
+  vorher/nachher und nimmt sich sonst zurück. Dabei gefunden: `StartLimitBurst=3` verweigert den vierten Start in 60 s, vor jedem Neustart also `reset-failed`.
+- **Labor-Falle:** Ein zweites systemd im Namespace räumt beim Start `/tmp` leer → nur mit eigener Wurzel (Overlay + `pivot_root`) starten.
 - **1.7.8: Linux-Client versucht IPv6 und IPv4, Installer hören auf beidem** (31.12.2026): 1.7.7 löste einmal auf und blieb an der einen Adresse
   hängen → „Verbinde…“ ohne Ende, wenn IPv6 nicht antwortet (in der VM nachgestellt; ob das der Laptop des Nutzers war, ist unbestätigt, sein Server
   hört auf `[::]`). Jetzt wie die Handy-App: Verbindungsadresse IPv4 (`mqvpn_pick_server_addr`), eigene AAAA in `server_addr6` (`mqvpn_native_v6`,

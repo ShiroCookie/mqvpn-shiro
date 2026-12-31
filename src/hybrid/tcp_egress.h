@@ -27,6 +27,22 @@
  * it; smaller just makes a lone flow yield more often for nothing. */
 #define TCP_EGRESS_RELAY_BUDGET 65536
 
+/* Speed test (fork): a TCP connection through the TCP lane to
+ * TCP_SPEEDTEST_IP on one of these ports ends in the server itself; no socket
+ * is opened. The address is from the reserved 240.0.0.0/4: no host can have
+ * it, and a server without the speed test refuses it at once (DEFAULT_DENY_V4).
+ * Not a tunnel address: the client keeps those out of the TCP lane. DOWN sends zeros
+ * until the client closes. UP throws away what arrives and answers with the
+ * number of bytes so far (8 bytes, big endian) after every
+ * TCP_SPEEDTEST_REPORT bytes, so the client knows what really arrived. A
+ * login is needed as for any other flow, the flow caps apply, and
+ * TCP_SPEEDTEST_MAX_US ends a test whose client forgot it. */
+#define TCP_SPEEDTEST_IP        "240.0.0.1"
+#define TCP_SPEEDTEST_PORT_DOWN 48101
+#define TCP_SPEEDTEST_PORT_UP   48102
+#define TCP_SPEEDTEST_REPORT    262144
+#define TCP_SPEEDTEST_MAX_US    30000000ULL
+
 /* A CONNECT request with :protocol mqvpn-tcp: auth -> ACL -> connect ->
  * relay. `stream` is the caller's opaque svr_stream_t*; the flow hangs off
  * its tcp_egress_flow slot. */
