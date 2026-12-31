@@ -116,6 +116,9 @@ struct platform_ctx {
     char server_ip_str[INET6_ADDRSTRLEN];
     int server_port;
     int server_pin_rule; /* Linux: the server pin is a policy rule */
+    /* Linux: path slots (bit i = paths[i]) that had a route to the server when
+     * the pin was last written */
+    uint64_t server_pin_paths;
     int has_v6;
 
     /* DNS */
@@ -230,6 +233,15 @@ void mgmt_provider_posix_init(struct mgmt_provider *out, platform_ctx_t *p);
 /* routing.c */
 int setup_routes(platform_ctx_t *p);
 void cleanup_routes(platform_ctx_t *p);
+
+/* linux/routing.c — rewrite the server pin for the paths' current gateways;
+ * without force only when a path gained or lost its route to the server. */
+void server_pin_refresh(platform_ctx_t *p, int force);
+
+/* linux/routing.c — one WARN line "path <iface> unusable: <reason>" for each
+ * path that cannot work as this host is configured. mqvpn-gui parses it. */
+void warn_unusable_paths(const platform_ctx_t *p);
+extern const char *rp_filter_dir; /* prefix of <iface>/rp_filter; tests set it */
 
 /* darwin/routing.c — `route -n get` output parser, non-static for unit tests.
  * Fills gateway (empty string if on-link, incl. "link#N" gateways) and iface.

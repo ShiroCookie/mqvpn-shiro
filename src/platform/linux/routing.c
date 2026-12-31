@@ -13,6 +13,7 @@
 #include "platform_internal.h"
 #include "log.h"
 #include "helper_proc.h"
+#include "netmon_common.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,15 +27,16 @@ run_ip_cmd(const char *const argv[])
     return helper_run(argv, HELPER_OPTS_DEFAULT);
 }
 
+/* oif: the route a socket bound to that interface takes; NULL = any. */
 static int
-discover_route(const char *server_ip, sa_family_t af, char *gateway, size_t gw_len,
-               char *iface, size_t if_len)
+discover_route(const char *server_ip, sa_family_t af, const char *oif, char *gateway,
+               size_t gw_len, char *iface, size_t if_len)
 {
     int fds[2];
     if (pipe(fds) < 0) return -1;
 
-    const char *const argv[] = {
-        "ip", af == AF_INET6 ? "-6" : "-4", "route", "get", server_ip, NULL};
+    const char *const argv[] = {"ip",      af == AF_INET6 ? "-6" : "-4", "route", "get",
+                                server_ip, oif ? "oif" : NULL,           oif,     NULL};
     pid_t pid = helper_spawn(argv, (helper_opts_t){.stdout_fd = fds[1]});
     close(fds[1]);
     if (pid < 0) {
@@ -104,15 +106,97 @@ discover_route(const char *server_ip, sa_family_t af, char *gateway, size_t gw_l
  * (SSH, HTTPS) outside the tunnel, where the kill switch drops it.
  *
  * Bound path sockets would work with no pin at all. An unbound one needs it,
- * and so does strict rp_filter, which drops the server's replies when the
- * route back to it is the TUN. */
+ * and so does strict rp_filter, which drops the server's replies on an
+ * interface that is not on the route back to it. So the table's route has one
+ * nexthop per path: with the default route's alone, the replies on every other
+ * path (Wi-Fi beside tethering) were dropped and it never came up. A bound
+ * socket still sends through its own interface. */
 #define SERVER_PIN_TABLE "28017"
 /* Just before the main table (32766), so the user's own rules still win. */
 #define SERVER_PIN_PRIO "32765"
 
-/* op: "replace" or "del"; table NULL = main. */
+/* The policy table's route: orig_gateway plus every other path interface with a
+ * gateway to the server. Also replaces it, for a path that came later. */
 static int
-server_pin_route(const platform_ctx_t *p, const char *op, const char *table)
+server_pin_route_all(platform_ctx_t *p)
+{
+    sa_family_t af = p->server_addr.ss_family;
+    char host[INET6_ADDRSTRLEN + 5];
+    snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
+             mqvpn_sa_host_prefix(&p->server_addr));
+
+    char gw[MQVPN_MAX_PATHS + 1][INET6_ADDRSTRLEN], dev[MQVPN_MAX_PATHS + 1][IFNAMSIZ];
+    int n = 0;
+    uint64_t seen = 0;
+    for (int i = -1; i < p->n_paths; i++) { /* -1: the default route's */
+        const char *want = i < 0 ? p->orig_iface : p->paths[i].iface;
+        /* The route check first: bound to an interface without a route,
+         * `ip route get` answers "on link". */
+        if (!want[0] || iface_has_route_to_server(want, &p->server_addr) == 0) continue;
+        if (i >= 0) seen |= UINT64_C(1) << i;
+        int dup = 0;
+        for (int j = 0; j < n; j++)
+            dup |= strcmp(dev[j], want) == 0;
+        if (!dup &&
+            discover_route(p->server_ip_str, af, want, gw[n], sizeof(gw[n]), dev[n],
+                           sizeof(dev[n])) == 0 &&
+            gw[n][0] != '\0' && strcmp(dev[n], want) == 0)
+            n++;
+    }
+    if (n == 0) { /* what setup_routes() found */
+        snprintf(gw[0], sizeof(gw[0]), "%s", p->orig_gateway);
+        snprintf(dev[0], sizeof(dev[0]), "%s", p->orig_iface);
+        n = 1;
+    }
+    p->server_pin_paths = seen;
+
+    for (;; n = 1) {
+        const char *argv[8 + 5 * (MQVPN_MAX_PATHS + 1)];
+        int a = 0;
+        argv[a++] = "ip";
+        argv[a++] = af == AF_INET6 ? "-6" : "-4";
+        argv[a++] = "route";
+        argv[a++] = "replace";
+        argv[a++] = host;
+        argv[a++] = "table";
+        argv[a++] = SERVER_PIN_TABLE;
+        for (int i = 0; i < n; i++) {
+            if (n > 1) argv[a++] = "nexthop";
+            argv[a++] = "via";
+            argv[a++] = gw[i];
+            argv[a++] = "dev";
+            argv[a++] = dev[i];
+        }
+        argv[a] = NULL;
+        /* A kernel without multipath routes gets the first one alone. */
+        if (run_ip_cmd(argv) == 0) return 0;
+        if (n == 1) return -1;
+    }
+}
+
+/* The route is ours alone, so "del" needs no nexthop to match. */
+static int
+server_pin_route_all_del(const platform_ctx_t *p)
+{
+    char host[INET6_ADDRSTRLEN + 5];
+    snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
+             mqvpn_sa_host_prefix(&p->server_addr));
+    const char *const argv[] = {"ip",
+                                p->server_addr.ss_family == AF_INET6 ? "-6" : "-4",
+                                "route",
+                                "del",
+                                host,
+                                "table",
+                                SERVER_PIN_TABLE,
+                                NULL};
+    return run_ip_cmd(argv);
+}
+
+/* Host route in the main table, where the kernel has no such rules. It takes
+ * everyone's traffic to the server, so it keeps to one gateway.
+ * op: "replace" or "del". */
+static int
+server_pin_route_main(const platform_ctx_t *p, const char *op)
 {
     char host[INET6_ADDRSTRLEN + 5];
     snprintf(host, sizeof(host), "%s/%d", p->server_ip_str,
@@ -126,8 +210,6 @@ server_pin_route(const platform_ctx_t *p, const char *op, const char *table)
                                 p->orig_gateway,
                                 "dev",
                                 p->orig_iface,
-                                table ? "table" : NULL,
-                                table,
                                 NULL};
     return run_ip_cmd(argv);
 }
@@ -162,7 +244,7 @@ server_pin_rule(const platform_ctx_t *p, const char *op, int any_port, helper_op
 static int
 server_pin_add(platform_ctx_t *p)
 {
-    if (server_pin_route(p, "replace", SERVER_PIN_TABLE) == 0) {
+    if (server_pin_route_all(p) == 0) {
         /* A killed run leaves its rule, perhaps for another port, and `add`
          * refuses a duplicate. */
         (void)server_pin_rule(p, "del", 1,
@@ -171,11 +253,27 @@ server_pin_add(platform_ctx_t *p)
             p->server_pin_rule = 1;
             return 0;
         }
-        (void)server_pin_route(p, "del", SERVER_PIN_TABLE);
+        (void)server_pin_route_all_del(p);
     }
     LOG_WRN("split tunnel: cannot add a policy rule for the server (needs iproute2 "
             "and kernel 4.17 or later); other traffic to it stays outside the tunnel");
-    return server_pin_route(p, "replace", NULL);
+    return server_pin_route_main(p, "replace");
+}
+
+void
+server_pin_refresh(platform_ctx_t *p, int force)
+{
+    if (!p->server_pin_rule) return;
+    if (!force) {
+        uint64_t now = 0;
+        for (int i = 0; i < p->n_paths; i++)
+            if (p->paths[i].iface[0] &&
+                iface_has_route_to_server(p->paths[i].iface, &p->server_addr) != 0)
+                now |= UINT64_C(1) << i;
+        if (now == p->server_pin_paths) return;
+    }
+    if (server_pin_route_all(p) < 0)
+        LOG_WRN("split tunnel: cannot update the route to the server");
 }
 
 static void
@@ -185,9 +283,9 @@ server_pin_delete(platform_ctx_t *p)
     if (p->server_pin_rule) {
         (void)server_pin_rule(p, "del", 0, HELPER_OPTS_DEFAULT);
         p->server_pin_rule = 0;
-        (void)server_pin_route(p, "del", SERVER_PIN_TABLE);
+        (void)server_pin_route_all_del(p);
     } else {
-        (void)server_pin_route(p, "del", NULL);
+        (void)server_pin_route_main(p, "del");
     }
 }
 
@@ -197,8 +295,9 @@ setup_routes(platform_ctx_t *p)
     sa_family_t af = p->server_addr.ss_family;
     mqvpn_sa_ntop(&p->server_addr, p->server_ip_str, sizeof(p->server_ip_str));
 
-    if (discover_route(p->server_ip_str, af, p->orig_gateway, sizeof(p->orig_gateway),
-                       p->orig_iface, sizeof(p->orig_iface)) < 0) {
+    if (discover_route(p->server_ip_str, af, NULL, p->orig_gateway,
+                       sizeof(p->orig_gateway), p->orig_iface,
+                       sizeof(p->orig_iface)) < 0) {
         LOG_WRN("could not determine original iface for %s", p->server_ip_str);
         return -1;
     }
@@ -260,7 +359,8 @@ setup_routes(platform_ctx_t *p)
      * by a killed run of an older version. Warn, and keep it. */
     if (p->server_pin_rule && (af == AF_INET || p->routing6_configured)) {
         char gw[INET6_ADDRSTRLEN], dev[IFNAMSIZ];
-        if (discover_route(p->server_ip_str, af, gw, sizeof(gw), dev, sizeof(dev)) == 0 &&
+        if (discover_route(p->server_ip_str, af, NULL, gw, sizeof(gw), dev,
+                           sizeof(dev)) == 0 &&
             strcmp(dev, p->tun.name) != 0)
             LOG_WRN("other traffic to server %s stays outside the tunnel: it already "
                     "has a route via %s",
@@ -291,4 +391,56 @@ cleanup_routes(platform_ctx_t *p)
     server_pin_delete(p);
     p->routing_configured = 0;
     LOG_INF("split tunnel routes cleaned up");
+}
+
+/* ── Why a path stays out ── */
+
+const char *rp_filter_dir = "/proc/sys/net/ipv4/conf/"; /* prefix; tests set it */
+
+/* 1 = strict: the kernel uses the higher of "all" and the interface's value. */
+static int
+rp_filter_is_strict(const char *iface)
+{
+    const char *const names[] = {"all", iface};
+    int max = 0;
+    for (int i = 0; i < 2; i++) {
+        char path[128];
+        snprintf(path, sizeof(path), "%s%s/rp_filter", rp_filter_dir, names[i]);
+        FILE *fp = fopen(path, "r");
+        int v = 0;
+        if (!fp) continue;
+        if (fscanf(fp, "%d", &v) == 1 && v > max) max = v;
+        fclose(fp);
+    }
+    return max == 1;
+}
+
+void
+warn_unusable_paths(const platform_ctx_t *p)
+{
+    sa_family_t af = p->server_addr.ss_family;
+    const char *fam = af == AF_INET6 ? "IPv6" : "IPv4";
+    char ip[INET6_ADDRSTRLEN], gw[INET6_ADDRSTRLEN], dev[IFNAMSIZ];
+    mqvpn_sa_ntop(&p->server_addr, ip, sizeof(ip));
+
+    for (int i = 0; i < p->n_paths; i++) {
+        const char *ifn = p->paths[i].iface;
+        if (!ifn[0]) continue;
+        if (netmon_iface_has_usable_ip(ifn, af) == 0) {
+            LOG_WRN("path %s unusable: it has no %s address, and the server is "
+                    "contacted over %s",
+                    ifn, fam, fam);
+        } else if (iface_has_route_to_server(ifn, &p->server_addr) == 0) {
+            LOG_WRN("path %s unusable: no route to the server through it (no default "
+                    "route on this interface)",
+                    ifn);
+        } else if (af == AF_INET && !p->server_pin_rule && rp_filter_is_strict(ifn) &&
+                   discover_route(ip, af, NULL, gw, sizeof(gw), dev, sizeof(dev)) == 0 &&
+                   strcmp(dev, ifn) != 0) {
+            LOG_WRN("path %s unusable: rp_filter=1 drops the server's replies on it, "
+                    "as the route back is %s; set net.ipv4.conf.all.rp_filter and "
+                    "net.ipv4.conf.%s.rp_filter to 2",
+                    ifn, dev, ifn);
+        }
+    }
 }

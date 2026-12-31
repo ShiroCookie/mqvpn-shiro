@@ -59,12 +59,31 @@ assert_log_order(const char *log, const char *const *needles, int n, const char 
 
 /* The server pin of init_ctx()'s server: only UDP to its port. */
 #define PIN_ROUTE(op) \
-    "ip|-4|route|" op "|203.0.113.9/32|via|203.0.113.1|dev|eth0|table|28017"
+    "ip|-4|route|" op "|203.0.113.9/32|table|28017|via|203.0.113.1|dev|eth0\n"
+#define PIN_ROUTE_DEL "ip|-4|route|del|203.0.113.9/32|table|28017\n"
 #define PIN_RULE(op)                                                   \
     "ip|-4|rule|" op "|priority|32765|to|203.0.113.9/32|lookup|28017|" \
     "ipproto|udp|dport|51820\n"
 
 static char g_route_get_file[FAKE_CMD_PATH_MAX];
+
+/* What the host looks like, for the code under test: these interfaces have no
+ * route to the server / no usable address (NULL = every one has). */
+static const char *g_no_route, *g_no_ip;
+
+int
+iface_has_route_to_server(const char *ifname, const struct sockaddr_storage *server)
+{
+    (void)server;
+    return !(g_no_route && strcmp(ifname, g_no_route) == 0);
+}
+
+int
+netmon_iface_has_usable_ip(const char *ifname, sa_family_t af)
+{
+    (void)af;
+    return !(g_no_ip && strcmp(ifname, g_no_ip) == 0);
+}
 
 static void
 setup_fixture(fake_cmd_env_t *e)
@@ -79,6 +98,9 @@ setup_fixture(fake_cmd_env_t *e)
      * exactly what happens to the real `ip`. */
     fake_cmd_install(e, "ip",
                      "case \"$*\" in\n"
+                     "  *\"route get\"*\"oif wlan0\")\n"
+                     "    echo '203.0.113.9 via 192.168.1.1 dev wlan0 src 192.168.1.5'\n"
+                     "    ;;\n"
                      "  *\"route get\"*)\n"
                      "    if [ -n \"$MQVPN_FAKE_IP_SPLIT_DELAY\" ]; then\n"
                      "      first=1\n"
@@ -157,7 +179,7 @@ test_happy_path(fake_cmd_env_t *e)
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",
         "ip|route|del|128.0.0.0/1|dev|mqvpn0",
         PIN_RULE("del"),
-        PIN_ROUTE("del"),
+        PIN_ROUTE_DEL,
     };
     assert_log_order(log, cseq, 4, "happy-path cleanup sequence");
 }
@@ -231,7 +253,7 @@ test_catchall_failure_rollback(fake_cmd_env_t *e)
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",
         "ip|route|del|128.0.0.0/1|dev|mqvpn0",
         PIN_RULE("del"),
-        PIN_ROUTE("del"),
+        PIN_ROUTE_DEL,
     };
     assert_log_order(log, seq, 8, "catchall-failure rollback sequence");
     /* The HIGH catch-all's replace is short-circuited (`||`) — it must
@@ -365,7 +387,7 @@ test_v6_server_pin(fake_cmd_env_t *e)
     fake_cmd_read_log(e, log, sizeof(log));
     const char *seq[] = {
         "ip|-6|route|get|2001:db8::9",
-        "ip|-6|route|replace|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017",
+        "ip|-6|route|replace|2001:db8::9/128|table|28017|via|fe80::1|dev|eth0\n",
         "ip|-6|rule|add|priority|32765|to|2001:db8::9/128|lookup|28017|ipproto|udp|",
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0", /* v4 catch-alls regardless */
     };
@@ -377,7 +399,7 @@ test_v6_server_pin(fake_cmd_env_t *e)
     const char *cseq[] = {
         "ip|-6|rule|del|priority|32765|to|2001:db8::9/128|lookup|28017|ipproto|udp|"
         "dport|51820\n",
-        "ip|-6|route|del|2001:db8::9/128|via|fe80::1|dev|eth0|table|28017\n",
+        "ip|-6|route|del|2001:db8::9/128|table|28017\n",
     };
     assert_log_order(log, cseq, 2, "v6-server cleanup sequence");
 }
@@ -466,7 +488,7 @@ test_high_catchall_failure_rollback(fake_cmd_env_t *e)
         "ip|route|replace|0.0.0.0/1|dev|mqvpn0",   /* installed */
         "ip|route|replace|128.0.0.0/1|dev|mqvpn0", /* fails */
         "ip|route|del|0.0.0.0/1|dev|mqvpn0",       /* rollback removes LOW */
-        "ip|route|del|128.0.0.0/1|dev|mqvpn0",     PIN_RULE("del"), PIN_ROUTE("del"),
+        "ip|route|del|128.0.0.0/1|dev|mqvpn0",     PIN_RULE("del"), PIN_ROUTE_DEL,
     };
     assert_log_order(log, seq, 6, "high-catchall-failure rollback sequence");
 
@@ -571,6 +593,161 @@ test_discovery_two_writes(fake_cmd_env_t *e)
     cleanup_routes(&p);
 }
 
+/* ================================================================
+ * 8. several paths -> one nexthop each, or strict rp_filter drops the
+ *    server's replies on every path but the default route's
+ * ================================================================ */
+#define PIN_ROUTE_BOTH                                            \
+    "ip|-4|route|replace|203.0.113.9/32|table|28017|nexthop|via|" \
+    "203.0.113.1|dev|eth0|nexthop|via|192.168.1.1|dev|wlan0\n"
+
+static void
+add_path(platform_ctx_t *p, const char *iface)
+{
+    snprintf(p->paths[p->n_paths++].iface, sizeof(p->paths[0].iface), "%s", iface);
+}
+
+static void
+test_pin_every_path(fake_cmd_env_t *e)
+{
+    char log[4096];
+    platform_ctx_t p;
+    fake_cmd_reset(e);
+    set_route_get_output(e, "203.0.113.9 via 203.0.113.1 dev eth0 src 192.0.2.5 uid 0\n");
+    init_ctx(&p);
+    add_path(&p, "eth0");
+    add_path(&p, "wlan0");
+
+    /* the Wi-Fi has no default route yet: pinned without it */
+    g_no_route = "wlan0";
+    ASSERT_EQ_INT(setup_routes(&p), 0, "every-path setup rc");
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, PIN_ROUTE("replace")) != NULL, "every-path: eth0 alone");
+    ASSERT_TRUE(strstr(log, "wlan0") == NULL, "every-path: wlan0 has no route");
+
+    fake_cmd_reset(e);
+    server_pin_refresh(&p, 0);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(log[0] == '\0', "every-path: nothing changed, no command");
+
+    g_no_route = NULL;
+    server_pin_refresh(&p, 0);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, PIN_ROUTE_BOTH) != NULL, "every-path: wlan0 joins the pin");
+    fake_cmd_reset(e);
+    server_pin_refresh(&p, 0);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(log[0] == '\0', "every-path: pinned once");
+
+    /* the default route's interface is gone: the other one keeps its pin */
+    g_no_route = "eth0";
+    server_pin_refresh(&p, 0);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, "replace|203.0.113.9/32|table|28017|via|192.168.1.1|dev|"
+                            "wlan0\n") != NULL,
+                "every-path: eth0 leaves the pin");
+    g_no_route = NULL;
+
+    fake_cmd_reset(e);
+    cleanup_routes(&p);
+    server_pin_refresh(&p, 1);
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, PIN_ROUTE_DEL) != NULL, "every-path: removed");
+    ASSERT_TRUE(strstr(log, "replace") == NULL, "every-path: no refresh after cleanup");
+
+    /* a kernel without multipath routes */
+    fake_cmd_reset(e);
+    fake_cmd_set_fail_substr("nexthop");
+    init_ctx(&p);
+    add_path(&p, "eth0");
+    add_path(&p, "wlan0");
+    ASSERT_EQ_INT(setup_routes(&p), 0, "no-multipath rc");
+    ASSERT_EQ_INT(p.server_pin_rule, 1, "no-multipath: still a policy rule");
+    fake_cmd_read_log(e, log, sizeof(log));
+    ASSERT_TRUE(strstr(log, PIN_ROUTE("replace")) != NULL, "no-multipath: eth0 alone");
+    fake_cmd_clear_fail();
+    cleanup_routes(&p);
+}
+
+/* ================================================================
+ * 9. a path that cannot work says why (mqvpn-gui shows these lines)
+ * ================================================================ */
+static void
+write_rp_filter(fake_cmd_env_t *e, const char *name, const char *value)
+{
+    char path[FAKE_CMD_PATH_MAX + 64];
+    snprintf(path, sizeof(path), "%s/conf-%s", e->dir, name);
+    mkdir(path, 0700);
+    snprintf(path, sizeof(path), "%s/conf-%s/rp_filter", e->dir, name);
+    FILE *fp = fopen(path, "w");
+    if (!fp) return;
+    fputs(value, fp);
+    fclose(fp);
+}
+
+static void
+unusable_lines(const platform_ctx_t *p, char *buf, size_t len)
+{
+    char path[] = "/tmp/test_routing_warnXXXXXX";
+    int fd = mkstemp(path), old = dup(STDERR_FILENO);
+    fflush(stderr);
+    dup2(fd, STDERR_FILENO);
+    warn_unusable_paths(p);
+    fflush(stderr);
+    dup2(old, STDERR_FILENO);
+    close(old);
+    ssize_t n = pread(fd, buf, len - 1, 0);
+    buf[n > 0 ? n : 0] = '\0';
+    close(fd);
+    unlink(path);
+}
+
+static void
+test_unusable_paths(fake_cmd_env_t *e)
+{
+    char out[2048], dir[FAKE_CMD_PATH_MAX + 8];
+    platform_ctx_t p;
+    fake_cmd_reset(e);
+    set_route_get_output(e, "203.0.113.9 via 203.0.113.1 dev eth0 src 192.0.2.5 uid 0\n");
+    init_ctx(&p);
+    add_path(&p, "eth0");
+    add_path(&p, "wlan0");
+    snprintf(dir, sizeof(dir), "%s/conf-", e->dir);
+    write_rp_filter(e, "all", "0\n");
+    write_rp_filter(e, "eth0", "1\n");
+    write_rp_filter(e, "wlan0", "2\n");
+    const char *saved = rp_filter_dir;
+    rp_filter_dir = dir;
+
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "unusable") == NULL, "unusable: all fine");
+
+    g_no_ip = "wlan0";
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "path wlan0 unusable: it has no IPv4 address") != NULL,
+                "unusable: no address");
+    g_no_ip = NULL;
+    g_no_route = "wlan0";
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "path wlan0 unusable: no route") != NULL,
+                "unusable: no route");
+    g_no_route = NULL;
+
+    write_rp_filter(e, "wlan0", "1\n");
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "path wlan0 unusable: rp_filter=1") != NULL,
+                "unusable: strict rp_filter without the pin");
+    ASSERT_TRUE(strstr(out, "path eth0") == NULL, "unusable: eth0 is the route back");
+    p.server_pin_rule = 1;
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "unusable") == NULL, "unusable: the pin covers rp_filter");
+    p.server_pin_rule = 0;
+    write_rp_filter(e, "all", "2\n"); /* the higher value counts: loose */
+    unusable_lines(&p, out, sizeof(out));
+    ASSERT_TRUE(strstr(out, "unusable") == NULL, "unusable: loose through all");
+    rp_filter_dir = saved;
+}
+
 int
 main(void)
 {
@@ -593,6 +770,8 @@ main(void)
     test_discovery_failure(&e);
     test_discovery_no_dev_token(&e);
     test_discovery_two_writes(&e);
+    test_pin_every_path(&e);
+    test_unusable_paths(&e);
 
     fake_cmd_env_cleanup(&e);
 

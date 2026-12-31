@@ -70,23 +70,23 @@ netmon_platform_transport_create(platform_ctx_t *p, int fd, const char *ifname)
 void
 netmon_platform_pre_readd(platform_ctx_t *p, const char *ifname)
 {
-    (void)p;
-    (void)ifname; /* no Linux equivalent of Darwin's scoped server pin */
+    (void)ifname;
+    server_pin_refresh(p, 1); /* the interface may be back with another gateway */
 }
 
 int
 netmon_platform_pre_reactivate(platform_ctx_t *p, platform_path_t *s, const char *ifname)
 {
-    (void)p;
     (void)s;
     (void)ifname;
+    server_pin_refresh(p, 1);
     return 0; /* always proceed — the lib's own state gate rejects the rest */
 }
 
 int
 netmon_platform_pre_scan(platform_ctx_t *p)
 {
-    (void)p;
+    server_pin_refresh(p, 0); /* a new route sends no event we listen to */
     return 0; /* netlink signals overflow (ENOBUFS); no timer-driven resync */
 }
 
