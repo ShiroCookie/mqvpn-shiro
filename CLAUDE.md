@@ -86,6 +86,13 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **1.7.7: Linux-Desktop, WLAN/DNS/„Übernehmen“** (31.12.2026): Tabelle 28017 hat je Leitung einen Nexthop (`server_pin_route_all`,
+  `server_pin_refresh` alle 3 s und bei Re-add); vorher verwarf `rp_filter=1` die Antworten auf allen Leitungen außer der Default-Route.
+  `warn_unusable_paths` loggt `path X unusable: <Grund>`, die GUI liest das (`line_from_log`), Wortlaut nicht ändern. Server-Adresse: Familie,
+  die die meisten Leitungen haben (`mqvpn_resolve_host_for`). DNS: `resolvectl domain <tun> ~.`; nennt resolv.conf nicht 127.0.0.53/54, wird
+  sie zusätzlich geschrieben (`resolv_conf_written`). GUI: Leiste unten mit „Übernehmen“; im Root-Helfer nie direkt Namen auflösen (blockiert
+  ~20 s), Test `lab/gui_apply_test.py`. Auf echtem systemd-resolved und am Laptop nicht getestet. Netns-Falle: Server mit `Listen = 0.0.0.0`
+  und zweiter Adresse antwortet von der falschen; rp_filter-Tests immer gegen seine Hauptadresse.
 - **1.7.7: Handy bricht bei langsamer Empfänger-App ein** (31.12.2026): Messung 1.7.6 mit beiden Leitungen (BBR3): erst ~600 (Spitze 686), dann
   ~215 Mbit/s, Takt gleich, nicht heiß, Tunnel-Thread 70 % Rechenzeit + 30 % Warten auf einen Kern, also am Anschlag, fast dreifache Zeit je
   Paket. Ein Teil davon: Nimmt die App Daten langsam ab, stauen sich in lwIP Hunderte Segmente, und `tcp_write`/`tcp_output` liefen für
