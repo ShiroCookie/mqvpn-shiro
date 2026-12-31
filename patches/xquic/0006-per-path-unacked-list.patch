@@ -1,0 +1,322 @@
+diff --git a/src/transport/xqc_conn.c b/src/transport/xqc_conn.c
+index ef7dfdb..5f80b51 100644
+--- a/src/transport/xqc_conn.c
++++ b/src/transport/xqc_conn.c
+@@ -2273,6 +2273,7 @@ xqc_conn_pmtud_dgram_lost(xqc_connection_t *conn, xqc_packet_out_t *po)
+ 
+     xqc_datagram_notify_loss(conn, po);
+     origin->po_acked = 1;
++    conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
+ }
+ 
+ /*
+@@ -2441,6 +2442,7 @@ xqc_conn_pmtud_split_lost(xqc_connection_t *conn, xqc_packet_out_t *po)
+ 
+     xqc_conn_decrease_unacked_stream_ref(conn, po);
+     origin->po_acked = 1;
++    conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
+     xqc_log(conn->log, XQC_LOG_DEBUG, "|PMTUD|split lost packet|pkt_num:%ui|size:%uz|to:%uz|",
+             po->po_pkt.pkt_num, po->po_buf_size, conn->pkt_out_size);
+     return XQC_OK;
+diff --git a/src/transport/xqc_packet_out.c b/src/transport/xqc_packet_out.c
+index 080b7d2..2817ae6 100644
+--- a/src/transport/xqc_packet_out.c
++++ b/src/transport/xqc_packet_out.c
+@@ -162,6 +162,7 @@ xqc_packet_out_copy(xqc_packet_out_t *dst, xqc_packet_out_t *src)
+     unsigned int size = dst->po_buf_size;
+     xqc_memcpy(dst, src, sizeof(xqc_packet_out_t));
+     dst->po_origin_ref_cnt = 0;
++    dst->po_path_unacked.next = dst->po_path_unacked.prev = NULL;
+ 
+     xqc_packet_out_t *origin = src->po_origin == NULL ? src : src->po_origin;
+ 
+diff --git a/src/transport/xqc_packet_out.h b/src/transport/xqc_packet_out.h
+index 340f738..0e56a3e 100644
+--- a/src/transport/xqc_packet_out.h
++++ b/src/transport/xqc_packet_out.h
+@@ -97,6 +97,9 @@ typedef struct xqc_po_stream_frame_s {
+ typedef struct xqc_packet_out_s {
+     xqc_packet_t            po_pkt;
+     xqc_list_head_t         po_list;
++    /* in ctl_unacked_packets of its path while in the unacked list, next is
++     * NULL otherwise; carefully reset where a packet is copied */
++    xqc_list_head_t         po_path_unacked;
+ 
+     /* pointers should carefully assign in xqc_packet_out_copy */
+     unsigned char          *po_buf;
+diff --git a/src/transport/xqc_reinjection.c b/src/transport/xqc_reinjection.c
+index 178c3d1..e460612 100644
+--- a/src/transport/xqc_reinjection.c
++++ b/src/transport/xqc_reinjection.c
+@@ -61,6 +61,7 @@ xqc_packet_out_replicate(xqc_packet_out_t *dst, xqc_packet_out_t *src)
+     }
+ 
+     dst->po_origin = NULL;
++    dst->po_path_unacked.next = dst->po_path_unacked.prev = NULL;
+     dst->po_flag &= ~XQC_POF_IN_FLIGHT;
+     dst->po_flag &= ~XQC_POF_IN_UNACK_LIST;
+     dst->po_flag &= ~XQC_POF_IN_PATH_BUF_LIST;
+diff --git a/src/transport/xqc_send_ctl.c b/src/transport/xqc_send_ctl.c
+index c4e86b3..914980e 100644
+--- a/src/transport/xqc_send_ctl.c
++++ b/src/transport/xqc_send_ctl.c
+@@ -35,6 +35,7 @@ xqc_send_ctl_may_remove_unacked_dgram(xqc_connection_t *conn, xqc_packet_out_t *
+     // po must not be inflight
+     // po must be in unacked list
+     po->po_flag |= XQC_POF_DROPPED_DGRAM;
++    conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
+     if (po->po_origin == NULL) {
+         if (po->po_origin_ref_cnt == 0) {
+             xqc_send_queue_remove_unacked(po, conn->conn_send_queue);
+@@ -72,6 +73,9 @@ xqc_send_ctl_on_dgram_dropped(xqc_connection_t *conn, xqc_packet_out_t *po)
+     }
+ 
+     po->po_flag |= XQC_POF_DROPPED_DGRAM;
++    if (po->po_origin || po->po_origin_ref_cnt != 0) {
++        conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
++    }
+     if (po->po_origin) {
+         po->po_origin->po_flag |= XQC_POF_DROPPED_DGRAM;
+     }
+@@ -84,7 +88,7 @@ xqc_send_ctl_indirectly_ack_or_drop_po(xqc_connection_t *conn, xqc_packet_out_t
+     xqc_bool_t acked, dropped;
+ 
+     /*
+-     * Loss detection calls this for every unacked packet of every path. Only
++     * Loss detection calls this for many unacked packets on every ACK. Only
+      * a packet acknowledged, itself or through its original, and a dropped
+      * datagram have something to do here: look the path up, which walks the
+      * path list, for them alone.
+@@ -145,6 +149,7 @@ xqc_send_ctl_create(xqc_path_ctx_t *path)
+     send_ctl->ctl_first_rtt_sample_time = 0;
+ 
+     for (size_t i = 0; i < XQC_PNS_N; i++) {
++        xqc_init_list_head(&send_ctl->ctl_unacked_packets[i]);
+         send_ctl->ctl_largest_acked[i] = XQC_MAX_UINT64_VALUE;
+         send_ctl->ctl_largest_received[i] = XQC_MAX_UINT64_VALUE;
+         send_ctl->ctl_time_of_last_sent_ack_eliciting_packet[i] = 0;
+@@ -1019,13 +1024,8 @@ xqc_send_ctl_on_ack_received(xqc_send_ctl_t *send_ctl, xqc_pn_ctl_t *pn_ctl, xqc
+     xqc_init_sample_before_ack(&send_ctl->sampler);
+ 
+     /* detect and remove acked packets */
+-    xqc_list_for_each_safe(pos, next, &send_queue->sndq_unacked_packets[pns]) {
+-        packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+-
+-        // 筛选出当前路径的packet
+-        if (packet_out->po_path_id != send_ctl->ctl_path->path_id) {
+-            continue;
+-        }
++    xqc_list_for_each_safe(pos, next, &send_ctl->ctl_unacked_packets[pns]) {
++        packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_path_unacked);
+ 
+         // 直到pn超过frame_largest_ack，结束遍历
+         if (packet_out->po_pkt.pkt_num > frame_largest_ack) {
+@@ -1622,6 +1622,49 @@ xqc_send_ctl_pc_lost(xqc_packet_out_t *po)
+            && !(po->po_flag & XQC_POF_SPURIOUS_LOSS);
+ }
+ 
++/*
++ * Remove the packets of the other paths that are done, see sndq_unacked_done.
++ * Those of the path itself are left to the walk that follows: it takes the
++ * period of the lost ones first.
++ */
++static void
++xqc_send_ctl_clear_done_unacked(xqc_send_ctl_t *send_ctl,
++    xqc_send_queue_t *send_queue, xqc_pkt_num_space_t pns)
++{
++    xqc_connection_t *conn = send_ctl->ctl_conn;
++    xqc_list_head_t *pos, *next;
++    xqc_packet_out_t *po;
++    xqc_bool_t left = XQC_FALSE;
++
++    xqc_list_for_each_safe(pos, next, &send_queue->sndq_unacked_packets[pns]) {
++        po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
++
++        if (po->po_path_id == send_ctl->ctl_path->path_id) {
++            /* another path has to look, should the walk not reach it */
++            if (po->po_acked || (po->po_flag & XQC_POF_DROPPED_DGRAM)
++                || (po->po_origin
++                    && (po->po_origin->po_acked
++                        || (po->po_origin->po_flag & XQC_POF_DROPPED_DGRAM))))
++            {
++                left = XQC_TRUE;
++            }
++            continue;
++        }
++
++        if (xqc_send_ctl_indirectly_ack_or_drop_po(conn, po)
++            && (po->po_flag & XQC_POF_IN_UNACK_LIST))
++        {
++            /* an original that a copy still refers to */
++            left = XQC_TRUE;
++        }
++    }
++
++    /* the packets of the handshake spaces are all on one path */
++    if (pns == XQC_PNS_APP_DATA) {
++        send_queue->sndq_unacked_done = left;
++    }
++}
++
+ void
+ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue, xqc_pkt_num_space_t pns, xqc_usec_t now)
+ {
+@@ -1684,16 +1727,19 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
+                            conn->handshake_confirmed_time);
+     }
+ 
+-    xqc_list_for_each_safe(pos, next, &send_queue->sndq_unacked_packets[pns]) {
+-        po = xqc_list_entry(pos, xqc_packet_out_t, po_list);
++    if (send_queue->sndq_unacked_done) {
++        xqc_send_ctl_clear_done_unacked(send_ctl, send_queue, pns);
++    }
++
++    xqc_list_for_each_safe(pos, next, &send_ctl->ctl_unacked_packets[pns]) {
++        po = xqc_list_entry(pos, xqc_packet_out_t, po_path_unacked);
+ 
+         repair_dgram = 0;
+ 
+         /* the period of the packets lost, taken before the copies of
+          * acknowledged data are dropped: a packet acknowledged between the
+          * previous lost one and this one starts a new period */
+-        if (po->po_path_id == send_ctl->ctl_path->path_id
+-            && po->po_pkt.pkt_num <= send_ctl->ctl_largest_acked[pns]
++        if (po->po_pkt.pkt_num <= send_ctl->ctl_largest_acked[pns]
+             && (po->po_sent_time <= lost_send_time
+                 || (lost_pn != XQC_MAX_UINT64_VALUE
+                     && po->po_pkt.pkt_num <= lost_pn))
+@@ -1713,10 +1759,6 @@ xqc_send_ctl_detect_lost(xqc_send_ctl_t *send_ctl, xqc_send_queue_t *send_queue,
+             continue;
+         }
+ 
+-        if (po->po_path_id != send_ctl->ctl_path->path_id) {
+-            continue;
+-        }
+-
+         /* If this packet is not lost, so is the next packet */
+         if (po->po_pkt.pkt_num > send_ctl->ctl_largest_acked[pns]) {
+             break;
+@@ -2332,6 +2374,14 @@ xqc_send_ctl_on_packet_acked(xqc_send_ctl_t *send_ctl,
+     if (packet_out->po_origin) {
+         packet_out->po_origin->po_acked = 1;
+     }
++    /* others than this packet, and the original it alone refers to, are done
++     * now: the caller removes these */
++    if (packet_out->po_origin_ref_cnt != 0
++        || (packet_out->po_origin
++            && packet_out->po_origin->po_origin_ref_cnt > 1))
++    {
++        send_ctl->ctl_conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
++    }
+ 
+     /* reliable-stream-reset-09 Sections 3 and 5.3: only peers advertising
+        reset support need prefix ACK tracking, including before reset. */
+diff --git a/src/transport/xqc_send_ctl.h b/src/transport/xqc_send_ctl.h
+index 3cf35e9..b65a67c 100644
+--- a/src/transport/xqc_send_ctl.h
++++ b/src/transport/xqc_send_ctl.h
+@@ -82,6 +82,10 @@ typedef struct xqc_send_ctl_s {
+     xqc_connection_t            *ctl_conn;
+     xqc_path_ctx_t              *ctl_path;
+ 
++    /* the packets of this path in sndq_unacked_packets, in the same order,
++     * linked by po_path_unacked */
++    xqc_list_head_t             ctl_unacked_packets[XQC_PNS_N];
++
+     /* largest packet number of the acked packets in packet_out */
+     xqc_packet_number_t         ctl_largest_acked[XQC_PNS_N];
+ 
+diff --git a/src/transport/xqc_send_queue.c b/src/transport/xqc_send_queue.c
+index 04a5c3e..973f1aa 100644
+--- a/src/transport/xqc_send_queue.c
++++ b/src/transport/xqc_send_queue.c
+@@ -76,6 +76,16 @@ xqc_send_queue_destroy(xqc_send_queue_t *send_queue)
+ }
+ 
+ 
++static void
++xqc_send_queue_unlink_path_unacked(xqc_packet_out_t *packet_out)
++{
++    if (packet_out->po_path_unacked.next != NULL) {
++        xqc_list_del(&packet_out->po_path_unacked);
++        packet_out->po_path_unacked.next = NULL;
++        packet_out->po_path_unacked.prev = NULL;
++    }
++}
++
+ void
+ xqc_send_queue_pre_destroy_packets_list(xqc_send_queue_t *send_queue, xqc_list_head_t *head)
+ {
+@@ -84,6 +94,7 @@ xqc_send_queue_pre_destroy_packets_list(xqc_send_queue_t *send_queue, xqc_list_h
+     xqc_list_for_each_safe(pos, next, head) {
+         packet_out = xqc_list_entry(pos, xqc_packet_out_t, po_list);
+         xqc_list_del_init(pos);
++        xqc_send_queue_unlink_path_unacked(packet_out);
+         xqc_list_add_tail(pos, &send_queue->sndq_free_packets);
+     }
+ }
+@@ -297,7 +308,29 @@ void
+ xqc_send_queue_insert_unacked(xqc_packet_out_t *packet_out, xqc_list_head_t *head, xqc_send_queue_t *send_queue)
+ {
+     xqc_connection_t *conn = send_queue->sndq_conn;
++    xqc_path_ctx_t *path = NULL;
++    xqc_packet_out_t *origin = packet_out->po_origin;
++
+     xqc_list_add_tail(&packet_out->po_list, head);
++
++    if (conn) {
++        path = xqc_conn_find_path_by_path_id(conn, packet_out->po_path_id);
++    }
++    xqc_send_queue_unlink_path_unacked(packet_out);
++    if (path && path->path_send_ctl) {
++        xqc_list_add_tail(&packet_out->po_path_unacked,
++                          &path->path_send_ctl->ctl_unacked_packets[
++                              head - send_queue->sndq_unacked_packets]);
++    }
++
++    /* done while it waited to be sent */
++    if (packet_out->po_acked || (packet_out->po_flag & XQC_POF_DROPPED_DGRAM)
++        || (origin && (origin->po_acked
++                       || (origin->po_flag & XQC_POF_DROPPED_DGRAM))))
++    {
++        send_queue->sndq_unacked_done = XQC_TRUE;
++    }
++
+     if (!(packet_out->po_flag & XQC_POF_IN_UNACK_LIST)) {
+         send_queue->sndq_packets_in_unacked_list++;
+         packet_out->po_flag |= XQC_POF_IN_UNACK_LIST;
+@@ -316,6 +349,7 @@ void
+ xqc_send_queue_remove_unacked(xqc_packet_out_t *packet_out, xqc_send_queue_t *send_queue)
+ {
+     xqc_list_del_init(&packet_out->po_list);
++    xqc_send_queue_unlink_path_unacked(packet_out);
+     /* @FIXED: 
+      * It is possible that the packet_out is not in the unacked list (e.g. in path buffer).
+      * So, sndq_packets_in_unacked_list is incorrect sometimes. 
+@@ -704,6 +738,8 @@ xqc_reset_stream_release_origin(xqc_connection_t *conn,
+         return;
+     }
+     origin->po_origin_ref_cnt--;
++    /* the origin may be done, and held by this reference only */
++    conn->conn_send_queue->sndq_unacked_done = XQC_TRUE;
+     if (origin->po_origin_ref_cnt != 0
+         || !(origin->po_flag & XQC_POF_IN_UNACK_LIST)
+         || !xqc_enhanced_packet_can_drop(conn, origin, stream_id))
+diff --git a/src/transport/xqc_send_queue.h b/src/transport/xqc_send_queue.h
+index bcfa89f..5b3fb56 100644
+--- a/src/transport/xqc_send_queue.h
++++ b/src/transport/xqc_send_queue.h
+@@ -34,6 +34,13 @@ typedef struct xqc_send_queue_s {
+     xqc_bool_t                  sndq_dgram_backlog_full;
+     /* DATAGRAM packets written and not sent yet (XQC_POF_DGRAM_UNSENT) */
+     uint64_t                    sndq_dgram_unsent;
++    /*
++     * The unacked list may hold a packet that is done through another one:
++     * its original or a copy of it was acknowledged, or the datagram was
++     * dropped. Loss detection of one path clears such packets of every path,
++     * and walks the packets of the other paths only when this is set.
++     */
++    xqc_bool_t                  sndq_unacked_done;
+ 
+ } xqc_send_queue_t;
+ 
