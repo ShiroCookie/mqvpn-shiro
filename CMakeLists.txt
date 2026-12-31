@@ -1,6 +1,23 @@
 cmake_minimum_required(VERSION 3.10)
 project(mqvpn VERSION 0.25.0 LANGUAGES C)
 
+# mqvpn-shiro fork: `mqvpn --version` and the first log line name the fork's own
+# release (shiroVersion, the APK's version) and the commit it was built from.
+set(SHIRO_GRADLE ${CMAKE_SOURCE_DIR}/android/app/build.gradle.kts)
+set(SHIRO_VERSION "")
+if(EXISTS ${SHIRO_GRADLE})
+    file(STRINGS ${SHIRO_GRADLE} SHIRO_LINE REGEX "^val shiroVersion = \"[0-9.]+\"")
+    string(REGEX REPLACE "^[^\"]*\"([0-9.]+)\".*" "\\1" SHIRO_VERSION "${SHIRO_LINE}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${SHIRO_GRADLE})
+endif()
+execute_process(COMMAND git -C ${CMAKE_SOURCE_DIR} rev-parse --short=8 HEAD
+                OUTPUT_VARIABLE SHIRO_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(EXISTS ${CMAKE_SOURCE_DIR}/.git/logs/HEAD) # moves with every commit
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/.git/logs/HEAD)
+endif()
+set_source_files_properties(src/main.c PROPERTIES COMPILE_DEFINITIONS
+    "SHIRO_VERSION=\"${SHIRO_VERSION}\";SHIRO_COMMIT=\"${SHIRO_COMMIT}\"")
+
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 

@@ -62,7 +62,7 @@ Download zu langsam? `mqvpn-server-measure.sh` schreibt eine Minute lang Tempo, 
 und Verlust je Leitung mit (Aufruf steht im Kopf des Scripts), am besten gleichzeitig mit „Record a measurement“ in der App.
 
 `mqvpn-server-update.sh` findet das Programm über die systemd-Unit, sichert es als
-`<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `0.20.0+shiro`), ergänzt
+`<pfad>.previous`, prüft das neue (Bibliotheken, `--version` → `1.7.4+shiro`, bis 1.7.3 stand dort die Upstream-Nummer), ergänzt
 `AllowClientScheduler = true` in `[Multipath]` (damit „Low latency“ auch den Download
 betrifft; `--no-config` lässt die Konfig in Ruhe) und startet neu – startet der Dienst
 nicht, kommt automatisch das alte Programm zurück. Ein späterer Lauf des offiziellen

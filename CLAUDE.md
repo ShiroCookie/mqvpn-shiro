@@ -352,7 +352,7 @@ cd android && ./gradlew :app:testDebugUnitTest :sdk-runtime:testDebugUnitTest :a
   Patch in `patches/xquic/` (Submodul bleibt auf mp0rta/xquic); build.sh/build_android.sh
   wenden sie an. Nach Patch-Änderung `rm third_party/xquic/build/libxquic.so*` (lds).
 - Server-Build für CT 112: `build/mqvpn` (glibc 2.39, läuft auf Debian 13) + `homelab/mqvpn-server-update.sh`;
-  `mqvpn --version` zeigt `+shiro`.
+  `mqvpn --version` und die erste Log-Zeile zeigen Release + Commit (`1.7.4+shiro (upstream …, build …)`; bis 1.7.3 nur die Upstream-Nummer).
 - Achtung: `third_party/xquic/include/xquic/xqc_configure.h` wird von **beiden** Builds
   im Quellbaum erzeugt (Linux mit `XQC_ENABLE_UNLIMITED`, Android ohne). Nach einem
   Linux-Build für Android `rm -rf build-android/arm64-v8a/xquic` und `build_android.sh`
