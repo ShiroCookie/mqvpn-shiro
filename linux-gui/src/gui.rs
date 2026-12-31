@@ -4,7 +4,7 @@
 use crate::config::Settings;
 use crate::history::{self, SessionRec};
 use crate::ifaces::Iface;
-use crate::state::{rate_text, state_title, AppState, Rate, UpdateState};
+use crate::state::{apply_text, rate_text, state_title, AppState, Line, Rate, UpdateState};
 use crate::supervisor::State;
 use gpui_kit::component::button::*;
 use gpui_kit::component::input::{Input, InputState};
@@ -65,6 +65,8 @@ pub struct MainView {
     link: Entity<InputState>,
     /// Result of the last link import (text, ok).
     link_msg: Option<(String, bool)>,
+    /// What the last click on "Übernehmen" did (text, ok).
+    apply_msg: Option<(String, bool)>,
     show_log: bool,
     tab: Tab,
 
@@ -75,6 +77,7 @@ pub struct MainView {
     state: State,
     status_msg: String,
     active_paths: Vec<String>,
+    lines: HashMap<String, Line>,
     log: VecDeque<String>,
     note: Option<String>,
     session: Option<SessionRec>,
@@ -128,7 +131,7 @@ impl MainView {
         let link = input("", "mqvpn://… vom Server (sudo mqvpn-server-info) – leer = aus der Zwischenablage", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
 
-        let subs = vec![
+        let mut subs = vec![
             cx.observe(&app, |v, _, cx| {
                 v.sync(cx);
                 cx.notify();
@@ -140,6 +143,10 @@ impl MainView {
                 }
             }),
         ];
+        // typing shows or hides the bar with "Übernehmen" at once
+        for e in [&server, &key, &server_name, &pin, &dns, &mqvpn_path, &split_routes, &bypass] {
+            subs.push(cx.observe(e, |_, _, cx| cx.notify()));
+        }
         apply_theme(&s.theme, Some(window), cx);
 
         let mut v = Self {
@@ -154,6 +161,7 @@ impl MainView {
             bypass,
             link,
             link_msg: None,
+            apply_msg: None,
             show_log: false,
             tab: Tab::Overview,
             settings: s,
@@ -162,6 +170,7 @@ impl MainView {
             state: State::Stopped,
             status_msg: String::new(),
             active_paths: Vec::new(),
+            lines: HashMap::new(),
             log: VecDeque::new(),
             note: None,
             session: None,
@@ -183,6 +192,7 @@ impl MainView {
         self.state = a.state;
         self.status_msg = a.status_msg.clone();
         self.active_paths = a.active_paths.clone();
+        self.lines = a.lines.clone();
         self.log = a.log.clone();
         self.note = a.note.clone();
         self.session = a.recorder.current().cloned();
@@ -192,8 +202,8 @@ impl MainView {
         self.update_state = a.update_state.clone();
     }
 
-    /// Text fields + toggles → AppState (saved).
-    fn collect(&mut self, cx: &mut Context<Self>) {
+    /// The settings with what the text fields say now.
+    fn typed(&self, cx: &App) -> Settings {
         let v = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
         let mut s = self.settings.clone();
         s.server = v(&self.server);
@@ -204,6 +214,12 @@ impl MainView {
         s.mqvpn_path = v(&self.mqvpn_path);
         s.split_routes = v(&self.split_routes);
         s.bypass = v(&self.bypass);
+        s
+    }
+
+    /// Text fields + toggles → AppState (saved).
+    fn collect(&mut self, cx: &mut Context<Self>) {
+        let s = self.typed(cx);
         self.settings = s.clone();
         self.app.update(cx, |a, cx| a.set_settings(s, false, cx));
     }
@@ -211,6 +227,19 @@ impl MainView {
     fn connect(&mut self, cx: &mut Context<Self>) {
         self.collect(cx);
         self.app.update(cx, |a, cx| a.connect(cx));
+    }
+
+    /// "Übernehmen": saves the text fields; a running tunnel restarts with them.
+    fn apply(&mut self, cx: &mut Context<Self>) {
+        let running = self.app.read(cx).running();
+        let s = self.typed(cx);
+        self.apply_msg = Some(apply_text(s != self.settings, running, &s.problems()));
+        if running {
+            self.connect(cx);
+        } else {
+            self.collect(cx);
+        }
+        cx.notify();
     }
 
     fn disconnect(&mut self, cx: &mut Context<Self>) {
@@ -239,7 +268,7 @@ impl MainView {
                 }
                 self.link.update(cx, |i, cx| i.set_value(String::new(), window, cx));
                 self.settings = s.clone();
-                self.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+                self.app.update(cx, |a, cx| a.set_settings(s, true, cx));
                 self.link_msg = Some((format!("Übernommen: {server} (Schlüssel und Pin aus dem Link)"), true));
             }
             Err(e) if text.is_empty() => self.link_msg = Some((format!("{e} – Link ins Feld einfügen oder kopieren"), false)),
@@ -589,13 +618,14 @@ impl MainView {
         let connected = self.state == State::Connected;
         let title = state_title(self.state);
         let ready = self.ifaces.iter().filter(|i| i.usable && self.settings.wants(&i.name, i.physical)).count();
+        let up = self.active_paths.iter().filter(|p| self.lines.get(*p).is_none_or(|l| l.up)).count();
         let sub = match (&self.session, self.state) {
             (Some(s), State::Connected) => format!(
                 "Seit {} · {} · {} {} gebündelt",
                 history::fmt_when(s.start_unix),
                 history::fmt_duration(s.connected_secs),
-                self.active_paths.len(),
-                if self.active_paths.len() == 1 { "Leitung" } else { "Leitungen" }
+                up,
+                if up == 1 { "Leitung" } else { "Leitungen" }
             ),
             _ if !self.status_msg.is_empty() && self.status_msg != title => self.status_msg.clone(),
             (_, State::Stopped) => format!("Nicht verbunden · {ready} {} bereit", if ready == 1 { "Leitung" } else { "Leitungen" }),
@@ -698,7 +728,15 @@ impl MainView {
             let kc = kind_color(kind, nth);
             let wanted = self.settings.wants(&i.name, i.physical);
             let active = self.active_paths.contains(&i.name);
-            let (st, st_col) = if active && i.usable {
+            // what the client says; without word from it (yet) the old way
+            let line = self.lines.get(&i.name).filter(|_| active && self.state == State::Connected);
+            let out = i.usable && line.is_some_and(|l| !l.up);
+            let why = line
+                .filter(|_| out)
+                .map(|l| l.why.clone().unwrap_or_else(|| "der Server antwortet über diese Leitung nicht, mqvpn versucht es weiter".into()));
+            let (st, st_col) = if out {
+                ("nicht im Tunnel", t.warning)
+            } else if active && i.usable {
                 ("im Tunnel", t.success)
             } else if !i.usable {
                 ("offline", t.muted_foreground)
@@ -712,12 +750,9 @@ impl MainView {
             let name = i.name.clone();
             let physical = i.physical;
             card = card.child(
-                h_flex()
+                v_flex().gap_1().p_3().rounded_lg().bg(t.muted.opacity(0.45)).child(h_flex()
                     .gap_3()
                     .items_center()
-                    .p_3()
-                    .rounded_lg()
-                    .bg(t.muted.opacity(0.45))
                     .child(
                         div()
                             .size(px(40.))
@@ -793,7 +828,10 @@ impl MainView {
                     .child(Switch::new(("line", n)).checked(wanted).on_click(cx.listener(move |v, on: &bool, _, cx| {
                         v.settings.set_wanted(&name, physical, *on);
                         v.settings_changed(cx);
-                    }))),
+                    }))))
+                    .when_some(why, |d, w| {
+                        d.child(div().text_xs().whitespace_normal().text_color(t.warning).child(format!("Nicht im Tunnel: {w}")))
+                    }),
             );
         }
         card
@@ -969,7 +1007,6 @@ impl MainView {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.theme();
-        let running = !matches!(self.state, State::Stopped);
         let (hint, hint_col) = self.split_hint(cx);
         let (bhint, bhint_col) = self.bypass_hint(cx);
 
@@ -1076,7 +1113,14 @@ impl MainView {
                 })),
                 cx,
             ))
-            .child(Self::field("DNS-Server", &self.dns, cx));
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::field("DNS-Server", &self.dns, cx))
+                    .when_some(self.typed(cx).dns_problem(), |d, m| {
+                        d.child(div().text_xs().text_color(t.warning).whitespace_normal().child(m))
+                    }),
+            );
 
         let routing = Self::card(cx)
             .child(Self::card_title("icons/network.svg", "Routing", "Was durch den Tunnel geht – und was nicht", cx))
@@ -1135,31 +1179,55 @@ impl MainView {
 
         v_flex()
             .gap_4()
-            .when(running, |d| {
-                d.child(
-                    h_flex()
-                        .gap_3()
-                        .items_center()
-                        .px_4()
-                        .py_3()
-                        .rounded_xl()
-                        .bg(rgb(0x6366f1).opacity(0.1))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_sm()
-                                .whitespace_normal()
-                                .child("Schalter wirken sofort. Geänderte Textfelder übernimmst du hier – der Tunnel baut sich dann neu auf."),
-                        )
-                        .child(div().flex_none().child(Button::new("apply").primary().label("Übernehmen").on_click(cx.listener(|v, _, _, cx| v.connect(cx))))),
-                )
-            })
             .child(server)
             .child(conn)
             .child(routing)
             .child(look)
             .child(self.render_log(cx))
+    }
+
+    /// Bar at the bottom of the settings, always in view: state of the tunnel,
+    /// what the last click did, and "Übernehmen" for the text fields.
+    fn render_apply_bar(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let running = !matches!(self.state, State::Stopped);
+        let dirty = self.typed(cx) != self.settings;
+        if !running && !dirty && self.apply_msg.is_none() {
+            return None;
+        }
+        let t = cx.theme();
+        let (text, col) = match &self.apply_msg {
+            _ if dirty => ("Geänderte Textfelder sind noch nicht übernommen".to_string(), t.warning),
+            Some((m, ok)) => (m.clone(), if *ok { t.success } else { t.danger }),
+            None => ("Schalter wirken sofort, Textfelder nach „Übernehmen“".to_string(), t.muted_foreground),
+        };
+        let detail = Some(self.status_msg.clone()).filter(|m| running && !m.is_empty() && m != state_title(self.state));
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_3()
+                .items_center()
+                .px_6()
+                .py_3()
+                .border_t_1()
+                .border_color(t.border)
+                .bg(t.background)
+                .child(Self::pill(state_title(self.state), self.status_color(cx)))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().whitespace_normal().text_color(col).child(text))
+                        .when_some(detail, |d, m| d.child(div().text_xs().whitespace_normal().text_color(t.muted_foreground).child(m))),
+                )
+                .child(
+                    div().flex_none().child(
+                        Button::new("apply")
+                            .primary()
+                            .label(if running { "Übernehmen" } else { "Speichern" })
+                            .on_click(cx.listener(|v, _, _, cx| v.apply(cx))),
+                    ),
+                ),
+        )
     }
 
     fn render_log(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1289,7 +1357,9 @@ impl Render for MainView {
         let t = cx.theme();
         let page = if t.is_dark() { t.background } else { t.muted.opacity(0.6) };
         let welcome = self.welcome();
-        div().size_full().bg(t.background).text_color(t.foreground).child(
+        let bar = if self.tab == Tab::Settings { self.render_apply_bar(cx) } else { None };
+        let t = cx.theme();
+        v_flex().size_full().bg(t.background).text_color(t.foreground).child(div().flex_1().min_h_0().w_full().child(
             div().id("root").size_full().overflow_y_scrollbar().bg(page).child(
                 v_flex()
                     .w_full()
@@ -1322,6 +1392,7 @@ impl Render for MainView {
                     .when(self.tab == Tab::Stats, |d| d.child(self.render_stats(cx)))
                     .when(self.tab == Tab::Settings, |d| d.child(self.render_settings(cx))),
             ),
-        )
+        ))
+        .when_some(bar, |d, b| d.child(b))
     }
 }

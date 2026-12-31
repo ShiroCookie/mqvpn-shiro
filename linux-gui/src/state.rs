@@ -6,7 +6,7 @@ use crate::client::SupervisorClient;
 use crate::config::{self, Settings};
 use crate::history::{self, Recorder, Sample, SessionRec};
 use crate::ifaces::{self, Iface};
-use crate::supervisor::{Event, State};
+use crate::supervisor::{line_from_log, Event, LineNews, State};
 use crate::tray::{TrayHandle, TrayInfo};
 use gpui_kit::*;
 use std::collections::{HashMap, VecDeque};
@@ -52,6 +52,36 @@ pub fn state_title(s: State) -> &'static str {
     }
 }
 
+/// What is known about one line of the running tunnel.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Line {
+    pub up: bool,
+    pub why: Option<String>,
+}
+
+impl Line {
+    fn hear(&mut self, n: LineNews) {
+        match n {
+            LineNews::Active => *self = Line { up: true, why: None },
+            LineNews::Out => self.up = false, // the reason came before and still holds
+            LineNews::Unusable(w) => *self = Line { up: false, why: Some(w) },
+        }
+    }
+}
+
+/// What the click on "Übernehmen" did; the second value: it worked.
+pub fn apply_text(changed: bool, running: bool, problems: &[String]) -> (String, bool) {
+    if running && !problems.is_empty() {
+        return (format!("Nicht übernommen: {}", problems.join(" · ")), false);
+    }
+    let t = match (running, changed) {
+        (true, true) => "Übernommen",
+        (true, false) => "Nichts geändert – der Tunnel läuft schon mit diesen Einstellungen",
+        (false, _) => "Gespeichert – gilt ab dem nächsten Verbinden",
+    };
+    (t.into(), true)
+}
+
 pub struct AppState {
     pub settings: Settings,
     pub ifaces: Vec<Iface>,
@@ -59,6 +89,8 @@ pub struct AppState {
     pub state: State,
     pub status_msg: String,
     pub active_paths: Vec<String>,
+    /// Per line: is it really up, and why not (from the client's log).
+    pub lines: HashMap<String, Line>,
     pub log: VecDeque<String>,
     pub note: Option<String>,
     pub window: Option<AnyWindowHandle>,
@@ -102,6 +134,7 @@ impl AppState {
             state: State::Stopped,
             status_msg: String::new(),
             active_paths: Vec::new(),
+            lines: HashMap::new(),
             log: VecDeque::new(),
             note: None,
             window: None,
@@ -169,6 +202,12 @@ impl AppState {
                         self.status_msg = msg;
                     }
                     Event::Log { line } => {
+                        if line.contains("path_mgr: path[0] created") {
+                            self.lines.clear(); // a new client process
+                        }
+                        if let Some((name, news)) = line_from_log(&line) {
+                            self.lines.entry(name).or_default().hear(news);
+                        }
                         if self.log.len() >= LOG_LINES {
                             self.log.pop_front();
                         }
@@ -425,5 +464,32 @@ impl AppState {
     pub fn shutdown(&mut self) {
         self.finish_session();
         self.sup = None; // Drop: stop + close stdin + wait
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // not *: gpui_kit has a `test` of its own
+    use super::{apply_text, Line, LineNews};
+
+    #[test]
+    fn a_line_keeps_its_reason_until_it_is_up() {
+        let mut l = Line::default();
+        l.hear(LineNews::Unusable("keine Default-Route".into()));
+        l.hear(LineNews::Out); // the client keeps trying
+        assert_eq!(l, Line { up: false, why: Some("keine Default-Route".into()) });
+        l.hear(LineNews::Active);
+        assert_eq!(l, Line { up: true, why: None });
+        l.hear(LineNews::Out);
+        assert_eq!(l, Line { up: false, why: None });
+    }
+
+    #[test]
+    fn apply_always_says_what_happened() {
+        assert!(apply_text(true, true, &[]).0.starts_with("Übernommen"));
+        assert!(apply_text(false, true, &[]).0.starts_with("Nichts geändert"));
+        assert!(apply_text(true, false, &["Server fehlt".into()]).0.starts_with("Gespeichert"));
+        let (t, ok) = apply_text(true, true, &["Schlüssel fehlt".into()]);
+        assert!(!ok && t.contains("Schlüssel fehlt"));
     }
 }

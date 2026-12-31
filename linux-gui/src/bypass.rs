@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, ToSocketAddrs};
 use std::process::Command;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,9 +124,35 @@ pub struct Bypass {
     installed: HashMap<Net, Gw>,
     resolved: HashMap<String, Vec<Net>>,
     resolved_at: Option<Instant>,
+    /// Lookup on its own thread: without a working DNS one takes 20 s and more,
+    /// and the supervisor must keep answering Apply and Stop meanwhile.
+    lookup: Option<mpsc::Receiver<Answers>>,
+}
+
+type Answers = Vec<(String, Result<Vec<Net>, String>)>;
+
+fn look_up(hosts: Vec<String>) -> Answers {
+    hosts
+        .into_iter()
+        .map(|h| {
+            let r = (h.as_str(), 0).to_socket_addrs().map_err(|e| e.to_string()).map(|addrs| {
+                let mut nets: Vec<Net> =
+                    addrs.map(|a| Net { addr: a.ip(), prefix: if a.is_ipv4() { 32 } else { 128 } }).collect();
+                nets.sort_by_key(|n| n.to_string());
+                nets.dedup();
+                nets
+            });
+            (h, r)
+        })
+        .collect()
 }
 
 impl Bypass {
+    /// A lookup is running: call sync() again soon.
+    pub fn waiting(&self) -> bool {
+        self.lookup.is_some()
+    }
+
     /// Brings the routes in line with `entries` and the current default
     /// routes. `skip` are addresses never to touch (the mqvpn server: mqvpn
     /// owns its own pin route). Returns log lines for what changed.
@@ -138,24 +165,32 @@ impl Bypass {
             .iter()
             .filter_map(|e| if let Entry::Host(h) = e { Some(h) } else { None })
             .collect();
-        let stale = self.resolved_at.is_none_or(|t| t.elapsed() >= RESOLVE_EVERY)
-            || hosts.iter().any(|h| !self.resolved.contains_key(*h));
-        if stale {
-            self.resolved_at = Some(Instant::now());
-            self.resolved.retain(|h, _| hosts.contains(&h));
-            for h in &hosts {
-                match (h.as_str(), 0).to_socket_addrs() {
-                    Ok(addrs) => {
-                        let mut nets: Vec<Net> = addrs
-                            .map(|a| Net { addr: a.ip(), prefix: if a.is_ipv4() { 32 } else { 128 } })
-                            .collect();
-                        nets.sort_by_key(|n| n.to_string());
-                        nets.dedup();
-                        self.resolved.insert(h.to_string(), nets);
+        match self.lookup.as_ref().map(|rx| rx.try_recv()) {
+            Some(Ok(answers)) => {
+                self.lookup = None;
+                for (h, r) in answers {
+                    match r {
+                        Ok(nets) => {
+                            self.resolved.insert(h, nets);
+                        }
+                        // keep the last answer while DNS is unreachable
+                        Err(e) if !self.resolved.contains_key(&h) => log.push(format!("Ausnahme {h}: nicht auflösbar ({e})")),
+                        Err(_) => {}
                     }
-                    // keep the last answer while DNS is unreachable
-                    Err(e) if !self.resolved.contains_key(*h) => log.push(format!("Ausnahme {h}: nicht auflösbar ({e})")),
-                    Err(_) => {}
+                }
+                self.resolved.retain(|h, _| hosts.contains(&h));
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => self.lookup = None,
+            Some(Err(mpsc::TryRecvError::Empty)) => {}
+            None => {
+                let stale = self.resolved_at.is_none_or(|t| t.elapsed() >= RESOLVE_EVERY)
+                    || hosts.iter().any(|h| !self.resolved.contains_key(*h));
+                if stale && !hosts.is_empty() {
+                    self.resolved_at = Some(Instant::now());
+                    let (tx, rx) = mpsc::channel();
+                    let ask = hosts.iter().map(|h| h.to_string()).collect();
+                    std::thread::spawn(move || tx.send(look_up(ask)));
+                    self.lookup = Some(rx);
                 }
             }
         }
@@ -222,6 +257,7 @@ impl Bypass {
         }
         self.resolved.clear();
         self.resolved_at = None;
+        self.lookup = None;
         log
     }
 }
