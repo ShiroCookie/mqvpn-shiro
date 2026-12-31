@@ -2,7 +2,11 @@
 package com.mqvpn.app.history
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.system.Os
@@ -33,8 +37,19 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
-/** [cpuMs]: CPU time of the app so far; [threads]: the same for each of its threads, id to (name, ms). */
-data class CpuSample(val cpuMs: Long, val threads: Map<Int, Pair<String, Long>>)
+/** [cpuMs]: CPU time so far; [waitMs]: time it was ready to run and got no core; [core]: where it ran last. */
+data class ThreadSample(val name: String, val cpuMs: Long, val waitMs: Long? = null, val core: Int? = null)
+
+/**
+ * [cpuMs]: CPU time of the app so far; [threads]: by id; [clocks]: core to (now, highest) in MHz;
+ * [heat]: what the phone says about its temperature. What it does not tell is left out.
+ */
+data class CpuSample(
+    val cpuMs: Long,
+    val threads: Map<Int, ThreadSample>,
+    val clocks: Map<Int, Pair<Long, Long>> = emptyMap(),
+    val heat: String? = null,
+)
 
 /**
  * One line of text per second and connection, made from the counters. The text is meant to be
@@ -98,11 +113,20 @@ class MeasurementLog {
             }
             peakAll = maxOf(peakAll, all)
             val busiest = cpu.threads
-                .map { (id, v) -> v.first to v.second - (prevCpu.threads[id]?.second ?: v.second) }
-                .maxByOrNull { it.second }
+                .map { (id, v) -> Triple(v, prevCpu.threads[id], v.cpuMs - (prevCpu.threads[id]?.cpuMs ?: v.cpuMs)) }
+                .maxByOrNull { it.third }
             rows.append(t).append(",phone,").append(state::class.simpleName ?: "?").append(",cpu ")
                 .append((cpu.cpuMs - prevCpu.cpuMs) * 100 / dt).append("%")
-            busiest?.let { rows.append(",busiest thread ").append(it.first.replace(',', ' ')).append(' ').append(it.second * 100 / dt).append('%') }
+            busiest?.let { (thread, before, ms) ->
+                rows.append(",busiest thread ").append(thread.name.replace(',', ' ')).append(' ').append(ms * 100 / dt).append('%')
+                val waited = before?.waitMs?.let { w -> thread.waitMs?.minus(w) }
+                waited?.let { rows.append(",waiting for a core ").append(it * 100 / dt).append('%') }
+                thread.core?.let { core ->
+                    rows.append(",on core ").append(core)
+                    cpu.clocks[core]?.let { (mhz, max) -> rows.append(" at ").append(mhz).append(" of ").append(max).append(" MHz") }
+                }
+            }
+            cpu.heat?.let { rows.append(',').append(it) }
             rows.append('\n')
             ServerRates.between(server, fromServer)?.let { addServer(t, it, paths) }
         }
@@ -254,9 +278,37 @@ class MeasurementRecorder @Inject constructor(
             val s = runCatching { File(t, "stat").readText() }.getOrNull() ?: return@mapNotNull null
             val f = s.substringAfterLast(") ").split(' ')
             val ticks = (f.getOrNull(11)?.toLongOrNull() ?: 0) + (f.getOrNull(12)?.toLongOrNull() ?: 0)
-            t.name.toInt() to (s.substringAfter('(').substringBeforeLast(')') to ticks * 1000 / TICKS_PER_S)
+            // "ns on a core, ns waiting for one, times it ran"
+            val wait = runCatching { File(t, "schedstat").readText().split(' ')[1].toLong() / 1_000_000 }.getOrNull()
+            t.name.toInt() to ThreadSample(
+                s.substringAfter('(').substringBeforeLast(')'), ticks * 1000 / TICKS_PER_S, wait, f.getOrNull(36)?.toIntOrNull(),
+            )
         }.toMap(),
+        (0 until Os.sysconf(OsConstants._SC_NPROCESSORS_CONF).toInt()).mapNotNull { core ->
+            val now = mhz(core, "scaling_cur_freq") ?: return@mapNotNull null
+            core to (now to (mhz(core, "cpuinfo_max_freq") ?: return@mapNotNull null))
+        }.toMap(),
+        heat(),
     )
+
+    private fun mhz(core: Int, name: String): Long? =
+        runCatching { File("/sys/devices/system/cpu/cpu$core/cpufreq/$name").readText().trim().toLong() / 1000 }.getOrNull()
+
+    /** Status 0: no throttling, 6: about to switch off. Headroom 1.0: heavy throttling starts. */
+    private fun heat(): String? = runCatching {
+        val power = context.getSystemService(PowerManager::class.java)
+        listOfNotNull(
+            if (Build.VERSION.SDK_INT >= 29) "heat status ${power.currentThermalStatus}" else null,
+            if (Build.VERSION.SDK_INT >= 30) {
+                power.getThermalHeadroom(0).takeUnless { it.isNaN() }?.let { String.format(Locale.US, "of the heat limit %.2f", it) }
+            } else {
+                null
+            },
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0)?.takeIf { it > 0 }
+                ?.let { String.format(Locale.US, "battery %.1f C", it / 10.0) },
+        ).joinToString(",").ifEmpty { null }
+    }.getOrNull()
 
     private companion object {
         const val SECONDS = 60

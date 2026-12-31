@@ -17,7 +17,7 @@ class MeasurementLogTest {
 
     private fun path(h: Long, iface: String, rx: Long, tx: Long = 0) = PathInfo(h, 1, iface, tx, rx, 20, "203.0.113.7")
     private fun detail(h: Long, sent: Long, lost: Long, got: Long) = PathDetail(h, 20_400, 15_000, 204_800, 10_240, sent, got, lost)
-    private fun cpu(all: Long, engine: Long) = CpuSample(all, mapOf(1 to ("main" to 0L), 2 to ("mqvpn-engine" to engine)))
+    private fun cpu(all: Long, engine: Long) = CpuSample(all, mapOf(1 to ThreadSample("main", 0), 2 to ThreadSample("mqvpn-engine", engine)))
 
     @Test
     fun writesRatesPerLineAndSecond() {
@@ -34,6 +34,21 @@ class MeasurementLogTest {
         assertTrue(lines.contains("1.0,Wi-Fi,Active,200,10.0,20,15,200,10,100,2,20000"))
         assertTrue(lines.contains("1.0,Cellular,Active,100,0.0,20,,,,0,0,0"))
         assertTrue(lines.contains("1.0,phone,Connected,cpu 70%,busiest thread mqvpn-engine 60%"))
+    }
+
+    @Test
+    fun writesClockAndHeatWhereThePhoneTells() {
+        fun at(ms: Long, wait: Long) = CpuSample(
+            ms, mapOf(2 to ThreadSample("mqvpn-engine", ms, wait, 7)), mapOf(7 to (1_800L to 3_360L)), "heat status 1,battery 38.5 C",
+        )
+        val log = MeasurementLog()
+        log.add(0, up, emptyList(), emptyList(), at(0, 0))
+        log.add(1_000, up, emptyList(), emptyList(), at(700, 50))
+        assertTrue(
+            log.report(emptyList()).lines().contains(
+                "1.0,phone,Connected,cpu 70%,busiest thread mqvpn-engine 70%,waiting for a core 5%,on core 7 at 1800 of 3360 MHz,heat status 1,battery 38.5 C",
+            ),
+        )
     }
 
     private fun server(sec: Long, tx: Long, sent: Long, lost: Long, cpuMs: Long) = ServerStats(

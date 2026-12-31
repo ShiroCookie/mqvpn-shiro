@@ -86,13 +86,16 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
-- **Gleiche Bremse beim Sender** (31.12.2026, `patches/xquic/0006`, noch in keinem Release): `xqc_send_ctl_on_ack_received` und
+- **1.7.6 (31.12.2026): Gleiche Bremse beim Sender** (`patches/xquic/0006`): `xqc_send_ctl_on_ack_received` und
   `xqc_send_ctl_detect_lost` liefen je ACK über die offenen Pakete **aller** Pfade. Jetzt hat jeder Pfad seine eigene Liste
   (`ctl_unacked_packets`, Knoten `po_path_unacked`), gepflegt nur in insert/remove_unacked und pre_destroy; beim Kopieren eines Pakets
   Knoten nullen. Die gemeinsame Liste wird nur durchlaufen, wenn `sndq_unacked_done` sagt, dass ein Paket über seine Kopie/sein
   Original erledigt ist; wer `po_acked` oder `DROPPED_DGRAM` setzt, muss das Flag mitsetzen. Labor (300/5 + 500/60 ms, BBR3): Download
   463–478 → 658 Mbit/s (Server 92 → 47 % CPU), Upload 510 → 650–665 (Client 87 → 50 %), 1 % Verlust 491 → 512, eine Leitung gleich.
   Der sendende Teil braucht den Patch: Download = Server, Upload = App. Auf dem Handy noch nicht getestet.
+  Die Messung schreibt je Sekunde auch Kern + Takt des vollsten Threads, seine Wartezeit auf einen Kern (`schedstat`) und die Wärme mit.
+  Feld mit 1.7.5 (beide Leitungen, BBR3): ~394 Mbit/s Download, obwohl WLAN allein 230 und Mobilfunk allein 320–350 schafft; RTT steigt auf
+  beiden Leitungen, Server ≤ 35 % CPU. Ursache offen.
 - **1.7.5 (31.12.2026): Bonding kostete Rechenzeit je Listenlänge** (`patches/xquic/0005`): xquic suchte für jedes Paket, das eine
   Lücke füllt, vom Listenende her; bei zwei Leitungen mit weit auseinanderliegender RTT waren das Tausende Einträge. Jetzt merkt sich der
   Stream die letzte Stelle (`insert_hint`; beim Freigeben eines Knotens immer mitprüfen). Labor (300/5 + 500/60 ms, BBR3, Client auf 20 / 30 % eines
