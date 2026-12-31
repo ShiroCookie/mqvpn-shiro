@@ -19,12 +19,14 @@ typedef struct {
     int n_servers;
     int active;              /* 1 if DNS is currently overridden */
     int lock_fd;             /* flock fd, -1 if not held */
-    int use_resolvectl;      /* 1 = use resolvectl, 0 = resolv.conf */
+    int use_resolvectl;      /* 1 = use resolvectl, 0 = resolv.conf only */
     char tun_name[16];       /* TUN interface name for resolvectl */
     const char *resolv_path; /* default: /etc/resolv.conf */
     const char *backup_path; /* default: /etc/resolv.conf.mqvpn.bak */
     const char *lock_path;   /* macOS: /var/run/mqvpn-dns.lock. Linux locks backup_path */
     int restore_failed;      /* Linux: the last restore left resolv.conf overridden */
+    int resolv_conf_written; /* Linux: this run owns resolv.conf (with or without
+                              * use_resolvectl) */
 } mqvpn_dns_t;
 
 /* Initialize with defaults */

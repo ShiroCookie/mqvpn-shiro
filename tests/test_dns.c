@@ -9,6 +9,7 @@
  * Build: cc -o tests/test_dns tests/test_dns.c src/dns.c src/log.c -Isrc
  */
 #include "dns.h"
+#include "fake_cmd.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -855,6 +856,100 @@ test_sa_host_prefix(void)
     ASSERT_EQ_INT(mqvpn_sa_host_prefix(&ss), 128, "IPv6 host prefix");
 }
 
+/* ── systemd-resolved (a fake `resolvectl` on PATH) ── */
+
+static const char *const RESOLVECTL_SET[] = {
+    "resolvectl|dns|mqvpn0|1.1.1.1|8.8.8.8\n",
+    "resolvectl|default-route|mqvpn0|true\n",
+    /* the catch-all: without it other uplinks' servers are asked as well */
+    "resolvectl|domain|mqvpn0|~.\n",
+};
+
+/* apply + restore with resolv.conf holding `content`. Returns whether apply
+ * wrote resolv.conf; the caller reads the command log. */
+static int
+resolvectl_round(fake_cmd_env_t *e, const char *content, int want_resolvectl, char *log,
+                 size_t log_len)
+{
+    char resolv_path[] = "/tmp/test_dns_resolvedXXXXXX";
+    char backup_path[] = "/tmp/test_dns_resolvbkXXXXXX";
+    close(mkstemp(resolv_path));
+    close(mkstemp(backup_path));
+    unlink(backup_path);
+    write_file(resolv_path, content);
+
+    mqvpn_dns_t dns;
+    mqvpn_dns_init(&dns);
+    dns.resolv_path = resolv_path;
+    dns.backup_path = backup_path;
+    snprintf(dns.tun_name, sizeof(dns.tun_name), "mqvpn0");
+    mqvpn_dns_add_server(&dns, "1.1.1.1");
+    mqvpn_dns_add_server(&dns, "8.8.8.8");
+
+    ASSERT_EQ_INT(mqvpn_dns_apply(&dns), 0, "resolvectl: apply");
+    ASSERT_EQ_INT(dns.active, 1, "resolvectl: active");
+    ASSERT_EQ_INT(dns.use_resolvectl, want_resolvectl, "resolvectl: used");
+    char buf[1024];
+    read_file(resolv_path, buf, sizeof(buf));
+    int written = strstr(buf, "nameserver 1.1.1.1\nnameserver 8.8.8.8\n") != NULL;
+    if (!written) ASSERT_EQ_STR(buf, content, "resolvectl: resolv.conf untouched");
+
+    mqvpn_dns_restore(&dns);
+    ASSERT_EQ_INT(dns.active, 0, "resolvectl: inactive after restore");
+    ASSERT_EQ_INT(dns.lock_fd, -1, "resolvectl: no lock left");
+    read_file(resolv_path, buf, sizeof(buf));
+    ASSERT_EQ_STR(buf, content, "resolvectl: resolv.conf as before");
+    ASSERT_TRUE(access(backup_path, F_OK) < 0, "resolvectl: no backup left");
+    fake_cmd_read_log(e, log, log_len);
+    unlink(resolv_path);
+    return written;
+}
+
+static void
+test_resolvectl(void)
+{
+    fake_cmd_env_t e;
+    char log[4096];
+    ASSERT_EQ_INT(fake_cmd_env_init(&e), 0, "fake resolvectl dir");
+    fake_cmd_install(&e, "resolvectl", "");
+
+    /* resolv.conf names the stub: resolved alone does it */
+    int written = resolvectl_round(
+        &e, "# stub\nnameserver 127.0.0.53\noptions edns0\n", 1, log, sizeof(log));
+    ASSERT_EQ_INT(written, 0, "stub: resolv.conf not written");
+    ASSERT_EQ_INT(fake_cmd_log_order(log, RESOLVECTL_SET, 3, "stub"), 0, "stub: commands");
+    ASSERT_TRUE(strstr(log, "resolvectl|revert|mqvpn0\n") != NULL, "stub: reverted");
+
+    /* resolved answers, but programs ask the router directly */
+    fake_cmd_reset(&e);
+    written = resolvectl_round(&e, "nameserver 192.168.1.1\n", 1, log, sizeof(log));
+    ASSERT_EQ_INT(written, 1, "no stub: resolv.conf written too");
+    ASSERT_EQ_INT(fake_cmd_log_order(log, RESOLVECTL_SET, 3, "no stub"), 0,
+                  "no stub: commands");
+    ASSERT_TRUE(strstr(log, "resolvectl|revert|mqvpn0\n") != NULL, "no stub: reverted");
+
+    /* an old resolvectl without `domain`: the rest still counts */
+    fake_cmd_reset(&e);
+    fake_cmd_set_fail_substr("resolvectl|domain");
+    written = resolvectl_round(&e, "nameserver 127.0.0.53\n", 1, log, sizeof(log));
+    ASSERT_EQ_INT(written, 0, "no domain verb: resolvectl kept");
+
+    /* setting the servers fails: resolv.conf alone, nothing to revert */
+    fake_cmd_reset(&e);
+    fake_cmd_set_fail_substr("resolvectl|dns");
+    written = resolvectl_round(&e, "nameserver 127.0.0.53\n", 0, log, sizeof(log));
+    ASSERT_EQ_INT(written, 1, "dns verb fails: resolv.conf written");
+    ASSERT_TRUE(strstr(log, "revert") == NULL, "dns verb fails: no revert");
+
+    /* resolved not running */
+    fake_cmd_reset(&e);
+    fake_cmd_set_fail_substr("resolvectl|status");
+    written = resolvectl_round(&e, "nameserver 192.168.1.1\n", 0, log, sizeof(log));
+    ASSERT_EQ_INT(written, 1, "no resolved: resolv.conf written");
+    ASSERT_TRUE(strstr(log, "resolvectl|dns") == NULL, "no resolved: not configured");
+    fake_cmd_clear_fail();
+}
+
 int
 main(void)
 {
@@ -882,6 +977,7 @@ main(void)
     test_apply_creates_marker();
     test_init_defaults();
     test_add_server_content();
+    test_resolvectl();
 
     /* resolve_host tests */
     test_resolve_ipv4_literal();
