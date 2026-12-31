@@ -63,6 +63,20 @@ int mqvpn_dns_backup_parse_line(const char *line, char *service, size_t svc_len,
 int mqvpn_resolve_host(const char *host, struct sockaddr_storage *out,
                        socklen_t *out_len);
 
+/* As above, but of the addresses a name has, take the first of the family that
+ * most of `ifaces` can send from. All paths go to this one address, so with the
+ * resolver's first choice a name with an IPv6 address leaves out every
+ * interface without IPv6. has_ip: netmon_iface_has_usable_ip(). */
+int mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces,
+                           int (*has_ip)(const char *ifname, sa_family_t af),
+                           struct sockaddr_storage *out, socklen_t *out_len);
+
+struct addrinfo;
+const struct addrinfo *mqvpn_pick_server_addr(const struct addrinfo *list,
+                                              const char *const *ifaces, int n_ifaces,
+                                              int (*has_ip)(const char *ifname,
+                                                            sa_family_t af));
+
 /* Set port on a sockaddr_storage (works for AF_INET and AF_INET6). */
 void mqvpn_sa_set_port(struct sockaddr_storage *ss, uint16_t port);
 
