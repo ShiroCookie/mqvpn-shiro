@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 
 static int g_pass = 0, g_fail = 0;
 
@@ -802,6 +803,34 @@ test_resolve_ipv4_preserved(void)
     ASSERT_EQ_INT((int)out_len, (int)sizeof(struct sockaddr_in), "addrlen correct");
 }
 
+/* usb0 has both families, wlan0 IPv4 only, v6only0 IPv6 only */
+static int
+fake_has_ip(const char *ifname, sa_family_t af)
+{
+    if (strcmp(ifname, "wlan0") == 0) return af == AF_INET;
+    if (strcmp(ifname, "v6only0") == 0) return af == AF_INET6;
+    return 1;
+}
+
+static void
+test_pick_server_addr(void)
+{
+    struct addrinfo v4 = {.ai_family = AF_INET};
+    struct addrinfo v6 = {.ai_family = AF_INET6, .ai_next = &v4}; /* resolver: v6 first */
+    const char *both[] = {"usb0", "wlan0"}, *six[] = {"usb0", "v6only0"};
+
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 2, fake_has_ip) == &v4,
+                "pick: the family every path has");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 1, fake_has_ip) == &v6,
+                "pick: a tie keeps the resolver's order");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, six, 2, fake_has_ip) == &v6,
+                "pick: IPv6 where a path has only that");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, NULL, 0, NULL) == &v6,
+                "pick: no paths given, the first one");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v4, six, 2, fake_has_ip) == &v4,
+                "pick: the only address");
+}
+
 /* Test helper functions */
 static void
 test_sa_set_port(void)
@@ -914,10 +943,11 @@ test_resolvectl(void)
     fake_cmd_install(&e, "resolvectl", "");
 
     /* resolv.conf names the stub: resolved alone does it */
-    int written = resolvectl_round(
-        &e, "# stub\nnameserver 127.0.0.53\noptions edns0\n", 1, log, sizeof(log));
+    int written = resolvectl_round(&e, "# stub\nnameserver 127.0.0.53\noptions edns0\n",
+                                   1, log, sizeof(log));
     ASSERT_EQ_INT(written, 0, "stub: resolv.conf not written");
-    ASSERT_EQ_INT(fake_cmd_log_order(log, RESOLVECTL_SET, 3, "stub"), 0, "stub: commands");
+    ASSERT_EQ_INT(fake_cmd_log_order(log, RESOLVECTL_SET, 3, "stub"), 0,
+                  "stub: commands");
     ASSERT_TRUE(strstr(log, "resolvectl|revert|mqvpn0\n") != NULL, "stub: reverted");
 
     /* resolved answers, but programs ask the router directly */
@@ -987,6 +1017,7 @@ main(void)
     test_resolve_null();
     test_resolve_ipv6_literal();
     test_resolve_ipv4_preserved();
+    test_pick_server_addr();
 
     /* sockaddr helper tests */
     test_sa_set_port();

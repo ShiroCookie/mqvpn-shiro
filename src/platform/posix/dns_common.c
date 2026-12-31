@@ -12,8 +12,34 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
+const struct addrinfo *
+mqvpn_pick_server_addr(const struct addrinfo *list, const char *const *ifaces,
+                       int n_ifaces, int (*has_ip)(const char *ifname, sa_family_t af))
+{
+    const struct addrinfo *best = list;
+    int best_n = -1;
+    for (const struct addrinfo *ai = list; ai; ai = ai->ai_next) {
+        int n = 0;
+        for (int i = 0; i < n_ifaces; i++)
+            n += has_ip(ifaces[i], (sa_family_t)ai->ai_family) == 1;
+        if (n > best_n) {
+            best_n = n;
+            best = ai;
+        }
+    }
+    return best;
+}
+
 int
 mqvpn_resolve_host(const char *host, struct sockaddr_storage *out, socklen_t *out_len)
+{
+    return mqvpn_resolve_host_for(host, NULL, 0, NULL, out, out_len);
+}
+
+int
+mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces,
+                       int (*has_ip)(const char *ifname, sa_family_t af),
+                       struct sockaddr_storage *out, socklen_t *out_len)
 {
     if (!host || !host[0]) {
         return -1;
@@ -54,8 +80,9 @@ mqvpn_resolve_host(const char *host, struct sockaddr_storage *out, socklen_t *ou
         return -1;
     }
 
-    memcpy(out, res->ai_addr, res->ai_addrlen);
-    *out_len = res->ai_addrlen;
+    const struct addrinfo *ai = mqvpn_pick_server_addr(res, ifaces, n_ifaces, has_ip);
+    memcpy(out, ai->ai_addr, ai->ai_addrlen);
+    *out_len = ai->ai_addrlen;
     freeaddrinfo(res);
     return 0;
 }

@@ -639,8 +639,9 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     killswitch_remove_stale();
 
     /* Resolve server address */
-    if (mqvpn_resolve_host(cfg->server_addr, &ctx->server_addr, &ctx->server_addrlen) <
-        0) {
+    if (mqvpn_resolve_host_for(cfg->server_addr, cfg->path_ifaces, cfg->n_paths,
+                               netmon_iface_has_usable_ip, &ctx->server_addr,
+                               &ctx->server_addrlen) < 0) {
         LOG_ERR("could not resolve server address: %s", cfg->server_addr);
         return SESSION_START_E_RESOLVE;
     }
