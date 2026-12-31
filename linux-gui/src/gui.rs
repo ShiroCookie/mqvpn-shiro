@@ -734,7 +734,10 @@ impl MainView {
             let why = line
                 .filter(|_| out)
                 .map(|l| l.why.clone().unwrap_or_else(|| "der Server antwortet über diese Leitung nicht, mqvpn versucht es weiter".into()));
-            let (st, st_col) = if out {
+            let connecting = matches!(self.state, State::Connecting | State::Reconnecting);
+            let (st, st_col) = if active && i.usable && connecting {
+                ("verbindet", t.warning)
+            } else if out {
                 ("nicht im Tunnel", t.warning)
             } else if active && i.usable {
                 ("im Tunnel", t.success)

@@ -64,7 +64,9 @@ int mqvpn_resolve_host(const char *host, struct sockaddr_storage *out,
                        socklen_t *out_len);
 
 /* As above, but of the addresses a name has, take the first of the family that
- * most of `ifaces` can send from. All paths go to this one address, so with the
+ * most of `ifaces` can send from (no ifaces: that the host has a route for), IPv4
+ * on a tie: a server listens on 0.0.0.0 by default, and nothing here goes on to
+ * the other address when one does not answer. All paths go to this one address, so with the
  * resolver's first choice a name with an IPv6 address leaves out every
  * interface without IPv6. has_ip: netmon_iface_has_usable_ip(). */
 int mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces,

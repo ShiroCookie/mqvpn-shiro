@@ -821,8 +821,8 @@ test_pick_server_addr(void)
 
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 2, fake_has_ip) == &v4,
                 "pick: the family every path has");
-    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 1, fake_has_ip) == &v6,
-                "pick: a tie keeps the resolver's order");
+    ASSERT_TRUE(mqvpn_pick_server_addr(&v6, both, 1, fake_has_ip) == &v4,
+                "pick: IPv4 on a tie, whatever the resolver puts first");
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, six, 2, fake_has_ip) == &v6,
                 "pick: IPv6 where a path has only that");
     ASSERT_TRUE(mqvpn_pick_server_addr(&v6, NULL, 0, NULL) == &v6,

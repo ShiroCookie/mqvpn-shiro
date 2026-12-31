@@ -196,6 +196,18 @@ struct Proc {
     gen: u64,
     paths: Vec<(String, u32)>,
     started: Instant,
+    /// It had a connection: a failure from here on is a lost one.
+    was_up: bool,
+}
+
+/// Text for a state the client reports; None keeps the last one.
+fn state_msg(st: State, was_up: bool) -> Option<&'static str> {
+    match (st, was_up) {
+        (State::Connected, _) => Some("Verbunden"),
+        (State::Reconnecting, true) => Some("Verbindung verloren, verbinde neu"),
+        (State::Reconnecting, false) => Some("Der Server antwortet nicht, neuer Versuch"),
+        _ => None,
+    }
 }
 
 struct Sup {
@@ -381,7 +393,7 @@ impl Sup {
             .iter()
             .map(|n| (n.clone(), list.iter().find(|i| &i.name == n).map(|i| i.index).unwrap_or(0)))
             .collect();
-        self.proc = Some(Proc { child, gen, paths, started: Instant::now() });
+        self.proc = Some(Proc { child, gen, paths, started: Instant::now(), was_up: false });
         self.pending = None;
         self.status(State::Connecting, format!("Verbinde über {}", names.join(", ")));
     }
@@ -517,11 +529,12 @@ impl Sup {
                 if current {
                     if let Some(st) = state_from_log(&line) {
                         if st != self.state {
-                            let msg = match st {
-                                State::Connected => "Verbunden".to_string(),
-                                State::Reconnecting => "Verbindung verloren, verbinde neu".to_string(),
-                                _ => self.msg.clone(),
-                            };
+                            let mut was_up = false;
+                            if let Some(p) = self.proc.as_mut() {
+                                p.was_up |= st == State::Connected;
+                                was_up = p.was_up;
+                            }
+                            let msg = state_msg(st, was_up).map_or_else(|| self.msg.clone(), str::to_string);
                             self.status(st, msg);
                         }
                     }
@@ -720,6 +733,13 @@ mod tests {
         assert_eq!(state_from_log("[INF] state: ESTABLISHED → RECONNECTING"), Some(State::Reconnecting));
         assert_eq!(state_from_log("[INF] state: IDLE -> CONNECTING"), Some(State::Connecting));
         assert_eq!(state_from_log("[INF] path[0] wlan0 active"), None);
+    }
+
+    #[test]
+    fn a_first_try_is_not_a_lost_connection() {
+        assert!(state_msg(State::Reconnecting, false).unwrap().contains("antwortet nicht"));
+        assert!(state_msg(State::Reconnecting, true).unwrap().contains("verloren"));
+        assert_eq!(state_msg(State::Connecting, false), None);
     }
 
     #[test]

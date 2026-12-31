@@ -11,6 +11,22 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+/* The host has a route to this address (connect() on UDP sends nothing). */
+static int
+has_route(const struct addrinfo *ai)
+{
+    struct sockaddr_storage ss = {0};
+    memcpy(&ss, ai->ai_addr, ai->ai_addrlen);
+    mqvpn_sa_set_port(&ss, 443);
+    int fd = socket(ai->ai_family, SOCK_DGRAM, 0);
+    if (fd < 0) return 0;
+    int ok = connect(fd, (struct sockaddr *)&ss, ai->ai_addrlen) == 0;
+    close(fd);
+    return ok;
+}
 
 const struct addrinfo *
 mqvpn_pick_server_addr(const struct addrinfo *list, const char *const *ifaces,
@@ -18,11 +34,14 @@ mqvpn_pick_server_addr(const struct addrinfo *list, const char *const *ifaces,
 {
     const struct addrinfo *best = list;
     int best_n = -1;
+    if (!has_ip) return list;
     for (const struct addrinfo *ai = list; ai; ai = ai->ai_next) {
         int n = 0;
         for (int i = 0; i < n_ifaces; i++)
             n += has_ip(ifaces[i], (sa_family_t)ai->ai_family) == 1;
-        if (n > best_n) {
+        if (n_ifaces == 0) n = has_route(ai);
+        if (n > best_n ||
+            (n == best_n && ai->ai_family == AF_INET && best->ai_family != AF_INET)) {
             best_n = n;
             best = ai;
         }
@@ -83,6 +102,12 @@ mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces
     const struct addrinfo *ai = mqvpn_pick_server_addr(res, ifaces, n_ifaces, has_ip);
     memcpy(out, ai->ai_addr, ai->ai_addrlen);
     *out_len = ai->ai_addrlen;
+    for (const struct addrinfo *o = res; has_ip && o; o = o->ai_next) {
+        if (o->ai_family == ai->ai_family) continue;
+        LOG_INF("server: %s has IPv4 and IPv6 addresses, using %s", host,
+                ai->ai_family == AF_INET6 ? "IPv6" : "IPv4");
+        break;
+    }
     freeaddrinfo(res);
     return 0;
 }
