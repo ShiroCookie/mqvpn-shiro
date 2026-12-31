@@ -86,7 +86,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
-- **Android schrieb jedes TCP-Paket einzeln in den Tunnel** (31.12.2026, `mobile/reactor.c`, noch in keinem Release): Der VpnService-TUN hat
+- **1.7.7: Android schrieb jedes TCP-Paket einzeln in den Tunnel** (31.12.2026, `mobile/reactor.c`): Der VpnService-TUN hat
   keinen vnet-Header, das Schreiben war im Labor 35–50 % der Rechenzeit des Clients. Jetzt fasst `mqvpn_gro` (`linux/tun_offload.c`, vorher nur
   Linux) Folgesegmente zu einem Paket bis 15 KiB mit fertiger Prüfsumme zusammen; der Kernel nimmt vom TUN auch Pakete über der MTU.
   Zurückgehaltenes geht vor jedem Warten raus. Lehnt der Kernel ab, wird einzeln weitergeschrieben (eine WRN-Zeile). Gilt nur fürs Handy als
