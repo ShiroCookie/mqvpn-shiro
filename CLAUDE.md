@@ -86,7 +86,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
-- **Bonding kostete Rechenzeit je Listenlänge** (31.12.2026, `patches/xquic/0005`, noch in keinem Release): xquic suchte für jedes Paket, das eine
+- **1.7.5 (31.12.2026): Bonding kostete Rechenzeit je Listenlänge** (`patches/xquic/0005`): xquic suchte für jedes Paket, das eine
   Lücke füllt, vom Listenende her; bei zwei Leitungen mit weit auseinanderliegender RTT waren das Tausende Einträge. Jetzt merkt sich der
   Stream die letzte Stelle (`insert_hint`; beim Freigeben eines Knotens immer mitprüfen). Labor (300/5 + 500/60 ms, BBR3, Client auf 20 / 30 % eines
   Kerns begrenzt): vorher 201–335 / 284–429, nachher 412–422 / 617–693 Mbit/s; eine Leitung und Upload unverändert.
