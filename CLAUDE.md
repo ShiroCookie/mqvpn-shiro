@@ -86,6 +86,12 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **Bonding kostete Rechenzeit je Listenlänge** (31.12.2026, `patches/xquic/0005`, noch in keinem Release): xquic suchte für jedes Paket, das eine
+  Lücke füllt, vom Listenende her; bei zwei Leitungen mit weit auseinanderliegender RTT waren das Tausende Einträge. Jetzt merkt sich der
+  Stream die letzte Stelle (`insert_hint`; beim Freigeben eines Knotens immer mitprüfen). Labor (300/5 + 500/60 ms, BBR3, Client auf 20 / 30 % eines
+  Kerns begrenzt): vorher 201–335 / 284–429, nachher 412–422 / 617–693 Mbit/s; eine Leitung und Upload unverändert.
+  Offen, gleiches Muster beim Sender: `xqc_send_ctl_on_ack_received` und `xqc_send_ctl_detect_lost` laufen je ACK über die offenen Pakete
+  **aller** Pfade (Server bis 70 %, Client im Upload rund 28 % der CPU).
 - **1.7.4 (31.12.2026): Serverwerte in der App** (`src/server_stats.[ch]`, `tests/test_server_stats.c`): privater Capsule-Typ
   `0x2d717631` auf dem CONNECT-IP-Stream, leer = Frage, sonst Antwort (Zahlen + Versionstext, nur die eigene Verbindung). Ältere
   Gegenstellen überlesen ihn. Neue Werte nur hinten anhängen (Kopf oder je Pfad), der Leser füllt Fehlendes mit 0. Halb gesendete Antworten

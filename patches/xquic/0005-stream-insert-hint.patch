@@ -1,0 +1,149 @@
+diff --git a/src/transport/xqc_frame.c b/src/transport/xqc_frame.c
+index b2d6d47..1034b9d 100644
+--- a/src/transport/xqc_frame.c
++++ b/src/transport/xqc_frame.c
+@@ -156,6 +156,13 @@ xqc_stream_frame_join(xqc_stream_frame_t *left, const xqc_stream_frame_t *right)
+     return XQC_TRUE;
+ }
+ 
++static uint64_t
++xqc_stream_frame_start(const xqc_list_head_t *node)
++{
++    const xqc_stream_frame_t *frame = xqc_list_entry(node, xqc_stream_frame_t, sf_list);
++    return frame->data_offset;
++}
++
+ xqc_int_t
+ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream,
+                         xqc_stream_frame_t *new_frame)
+@@ -176,7 +183,25 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream,
+     uint64_t new_end = new_offset + new_len;
+     xqc_bool_t joined = XQC_FALSE;
+ 
+-    xqc_list_for_each_reverse(pos, &stream->stream_data_in.frames_tailq)
++    /* On several paths the slower one keeps filling holes far from the end:
++     * go on from the last one instead of walking over all that came since.
++     * The list is sorted by offset, so walking forward to the last node that
++     * does not start after the new data finds the same place. */
++    xqc_list_head_t *head = &stream->stream_data_in.frames_tailq;
++    pos = head->prev;
++    if (pos != head
++        && xqc_stream_frame_start(pos) > new_offset)
++    {
++        pos = stream->stream_data_in.insert_hint != NULL
++            ? stream->stream_data_in.insert_hint : head->next;
++        while (pos->next != head
++               && xqc_stream_frame_start(pos->next) <= new_offset)
++        {
++            pos = pos->next;
++        }
++    }
++
++    for (; pos != head; pos = pos->prev)
+     {
+         frame = xqc_list_entry(pos, xqc_stream_frame_t, sf_list);
+ 
+@@ -377,11 +402,17 @@ xqc_insert_stream_frame(xqc_connection_t *conn, xqc_stream_t *stream,
+     if (cur->sf_list.next != &stream->stream_data_in.frames_tailq) {
+         frame = xqc_list_entry(cur->sf_list.next, xqc_stream_frame_t, sf_list);
+         if (xqc_stream_frame_join(cur, frame)) {
++            if (stream->stream_data_in.insert_hint == &frame->sf_list) {
++                stream->stream_data_in.insert_hint = &cur->sf_list;
++            }
+             xqc_list_del(&frame->sf_list);
+             xqc_release_buffered_frame(conn, stream);
+             xqc_destroy_stream_frame(frame);
+         }
+     }
++    if (cur->sf_list.next != &stream->stream_data_in.frames_tailq) {
++        stream->stream_data_in.insert_hint = &cur->sf_list;
++    }
+ 
+     if (joined) {
+         xqc_destroy_stream_frame(new_frame);
+@@ -2101,6 +2132,7 @@ xqc_process_reset_stream_frame(xqc_connection_t *conn, xqc_packet_in_t *packet_i
+         /* RFC 9000 Section 4.5: the final size settles connection credit */
+         xqc_stream_do_recv_conn_flow_ctl(stream);
+         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
++        stream->stream_data_in.insert_hint = NULL;
+         /* Both counters feed the reassembly density gate, so they have to be
+          * cleared together. Nothing reaches that gate on this stream again
+          * (xqc_process_stream_frame returns early once the recv state is
+diff --git a/src/transport/xqc_stream.c b/src/transport/xqc_stream.c
+index 0432d63..cf08555 100644
+--- a/src/transport/xqc_stream.c
++++ b/src/transport/xqc_stream.c
+@@ -905,6 +905,7 @@ xqc_create_stream_with_conn_err(xqc_connection_t      *conn,
+     xqc_stream_set_flow_ctl(stream);
+ 
+     xqc_init_list_head(&stream->stream_data_in.frames_tailq);
++    stream->stream_data_in.insert_hint = NULL;
+ 
+     xqc_init_list_head(&stream->stream_write_buff_list.write_buff_list);
+     xqc_init_list_head(&stream->stream_acked_ranges);
+@@ -1076,6 +1077,7 @@ xqc_destroy_stream(xqc_stream_t *stream)
+     xqc_list_del_init(&stream->all_stream_list);
+ 
+     xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
++    stream->stream_data_in.insert_hint = NULL;
+     xqc_release_buffered_frames_budget(stream->stream_conn, stream);
+ 
+     xqc_destroy_write_buff_list(&stream->stream_write_buff_list.write_buff_list);
+@@ -1821,6 +1823,7 @@ xqc_create_crypto_stream(xqc_connection_t *conn, xqc_encrypt_level_t encrypt_lev
+     stream->user_data = user_data;
+ 
+     xqc_init_list_head(&stream->stream_data_in.frames_tailq);
++    stream->stream_data_in.insert_hint = NULL;
+     xqc_init_list_head(&stream->stream_write_buff_list.write_buff_list);
+ 
+     if (!(conn->conn_type == XQC_CONN_TYPE_SERVER)) {
+@@ -1839,6 +1842,7 @@ xqc_destroy_crypto_stream(xqc_connection_t *conn, xqc_stream_t *stream)
+             stream->stream_encrypt_level, xqc_conn_state_2_str(conn->conn_state));
+ 
+     xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
++    stream->stream_data_in.insert_hint = NULL;
+     xqc_destroy_write_buff_list(&stream->stream_write_buff_list.write_buff_list);
+ 
+     /* TODO: pfree is needed */
+@@ -1857,6 +1861,7 @@ xqc_stream_complete_recv_reset(xqc_stream_t *stream, uint64_t error_code,
+         stream->stream_conn->conn_flow_ctl.fc_data_read +=
+             final_size - stream->stream_data_in.next_read_offset;
+         xqc_destroy_frame_list(&stream->stream_data_in.frames_tailq);
++        stream->stream_data_in.insert_hint = NULL;
+         xqc_release_buffered_frames_budget(stream->stream_conn, stream);
+         stream->stream_data_in.buffered_data_bytes = 0;
+         xqc_stream_recv_state_update(stream, XQC_RECV_STREAM_ST_RESET_RECVD);
+@@ -1929,6 +1934,9 @@ xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_s
+         if (stream_frame->data_offset + stream_frame->data_length <
+             stream->stream_data_in.next_read_offset) {
+             /* free frame */
++            if (stream->stream_data_in.insert_hint == &stream_frame->sf_list) {
++                stream->stream_data_in.insert_hint = NULL;
++            }
+             xqc_list_del_init(&stream_frame->sf_list);
+             xqc_release_buffered_frame(stream->stream_conn, stream);
+             if (stream->stream_data_in.buffered_data_bytes >= stream_frame->data_length) {
+@@ -1964,6 +1972,9 @@ xqc_stream_recv(xqc_stream_t *stream, unsigned char *recv_buf, size_t recv_buf_s
+             stream_frame->next_read_offset = stream_frame->data_length;
+             read += frame_left;
+             /* free frame */
++            if (stream->stream_data_in.insert_hint == &stream_frame->sf_list) {
++                stream->stream_data_in.insert_hint = NULL;
++            }
+             xqc_list_del_init(&stream_frame->sf_list);
+             xqc_release_buffered_frame(stream->stream_conn, stream);
+             if (stream->stream_data_in.buffered_data_bytes >= stream_frame->data_length) {
+diff --git a/src/transport/xqc_stream.h b/src/transport/xqc_stream.h
+index f92830d..47c9085 100644
+--- a/src/transport/xqc_stream.h
++++ b/src/transport/xqc_stream.h
+@@ -92,6 +92,9 @@ typedef struct xqc_stream_frame_s {
+ typedef struct xqc_stream_data_in_s {
+     /* A list of STREAM frame, order by offset */
+     xqc_list_head_t         frames_tailq;       /* xqc_stream_frame_t */
++    /* where data went into a hole last: the next search starts there, not at
++     * the end. NULL = start at the front. Never points to a freed node. */
++    xqc_list_head_t        *insert_hint;
+     uint64_t                merged_offset_end;  /* [0,end) */
+     uint64_t                next_read_offset;   /* next offset in stream */
+     uint64_t                stream_length;
