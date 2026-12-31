@@ -86,6 +86,14 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   zickiges WLAN ~55 Mbit/s. Labor-Falle: Binärdatei muss `mqvpn` heißen (`pkill -x mqvpn`), sonst misst der nächste Lauf den alten Client.
 - Abhängigkeiten (22.12.2026): `cargo audit` → serde_json 1.0.157 (3 Lücken) in linux-gui; curve25519-dalek 4.1.3
   (RUSTSEC-2026-0620) bleibt, nur AVX-512, braucht neues boringtun. **Kotlin 2.5 nicht übernehmen** (Dependabot), bis Hilt es kann.
+- **1.7.7: Handy bricht bei langsamer Empfänger-App ein** (31.12.2026): Messung 1.7.6 mit beiden Leitungen (BBR3): erst ~600 (Spitze 686), dann
+  ~215 Mbit/s, Takt gleich, nicht heiß, Tunnel-Thread 70 % Rechenzeit + 30 % Warten auf einen Kern, also am Anschlag, fast dreifache Zeit je
+  Paket. Ein Teil davon: Nimmt die App Daten langsam ab, stauen sich in lwIP Hunderte Segmente, und `tcp_write`/`tcp_output` liefen für
+  jedes Paket die ganze Liste ab. `patches/lwip/0001` merkt sich das Ende (`unsent_tail`/`unacked_tail`, NULL = unbekannt; wer die Listen anders
+  ändert, setzt NULL). Labor (16 Verbindungen, gebremste App): `tcp_write` 14 → 1 %, Client 80 → 73 % bei gleichem Tempo. Ob das den Einbruch
+  auf dem Handy behebt, ist offen.
+- **Labor-Falle:** `git checkout` von `third_party/xquic/include` setzt das erzeugte `xqc_configure.h` zurück; mqvpn baut dann ohne BBR3 und nimmt
+  still BBR2. Danach immer `cmake third_party/xquic/build`; Vergleiche nur mit gleich gebauten Programmen.
 - **1.7.7: Android schrieb jedes TCP-Paket einzeln in den Tunnel** (31.12.2026, `mobile/reactor.c`): Der VpnService-TUN hat
   keinen vnet-Header, das Schreiben war im Labor 35–50 % der Rechenzeit des Clients. Jetzt fasst `mqvpn_gro` (`linux/tun_offload.c`, vorher nur
   Linux) Folgesegmente zu einem Paket bis 15 KiB mit fertiger Prüfsumme zusammen; der Kernel nimmt vom TUN auch Pakete über der MTU.

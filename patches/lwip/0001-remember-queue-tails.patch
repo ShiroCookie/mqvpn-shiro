@@ -1,0 +1,153 @@
+diff --git a/src/core/tcp.c b/src/core/tcp.c
+index 9961346..e38dc4a 100644
+--- a/src/core/tcp.c
++++ b/src/core/tcp.c
+@@ -2189,6 +2189,7 @@ tcp_pcb_purge(struct tcp_pcb *pcb)
+     tcp_segs_free(pcb->unsent);
+     tcp_segs_free(pcb->unacked);
+     pcb->unacked = pcb->unsent = NULL;
++    pcb->unacked_tail = pcb->unsent_tail = NULL;
+ #if TCP_OVERSIZE
+     pcb->unsent_oversize = 0;
+ #endif /* TCP_OVERSIZE */
+diff --git a/src/core/tcp_in.c b/src/core/tcp_in.c
+index dabfe88..8b8e234 100644
+--- a/src/core/tcp_in.c
++++ b/src/core/tcp_in.c
+@@ -903,6 +903,7 @@ tcp_process(struct tcp_pcb *pcb)
+         } else {
+           pcb->unacked = rseg->next;
+         }
++        pcb->unacked_tail = pcb->unsent_tail = NULL;
+         tcp_seg_free(rseg);
+ 
+         /* If there's nothing left to acknowledge, stop the retransmit
+@@ -1328,6 +1329,12 @@ tcp_receive(struct tcp_pcb *pcb)
+          ->unsent list after a retransmission, so these segments may
+          in fact have been sent once. */
+       pcb->unsent = tcp_free_acked_segments(pcb, pcb->unsent, "unsent", pcb->unacked);
++      if (pcb->unacked == NULL) {
++        pcb->unacked_tail = NULL;
++      }
++      if (pcb->unsent == NULL) {
++        pcb->unsent_tail = NULL;
++      }
+ 
+       /* If there's nothing left to acknowledge, stop the retransmit
+          timer, otherwise reset it to start again */
+diff --git a/src/core/tcp_out.c b/src/core/tcp_out.c
+index 8584477..484f039 100644
+--- a/src/core/tcp_out.c
++++ b/src/core/tcp_out.c
+@@ -124,6 +124,19 @@
+ #endif
+ #endif
+ 
++/* Last segment of a non-empty queue. `tail` is the pcb's note of it. */
++static struct tcp_seg *
++tcp_queue_tail(struct tcp_seg *seg, struct tcp_seg *tail)
++{
++  if (tail != NULL) {
++    return tail;
++  }
++  while (seg->next != NULL) {
++    seg = seg->next;
++  }
++  return seg;
++}
++
+ /* Forward declarations.*/
+ static err_t tcp_output_segment(struct tcp_seg *seg, struct tcp_pcb *pcb, struct netif *netif);
+ static err_t tcp_output_control_segment_netif(const struct tcp_pcb *pcb, struct pbuf *p,
+@@ -480,9 +493,7 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
+     u16_t space;
+     u16_t unsent_optlen;
+ 
+-    /* @todo: this could be sped up by keeping last_unsent in the pcb */
+-    for (last_unsent = pcb->unsent; last_unsent->next != NULL;
+-         last_unsent = last_unsent->next);
++    last_unsent = tcp_queue_tail(pcb->unsent, pcb->unsent_tail);
+ 
+     /* Usable space at the end of the last unsent segment */
+     unsent_optlen = LWIP_TCP_OPT_LENGTH_SEGMENT(last_unsent->flags, pcb);
+@@ -775,6 +786,7 @@ tcp_write(struct tcp_pcb *pcb, const void *arg, u16_t len, u8_t apiflags)
+   } else {
+     last_unsent->next = queue;
+   }
++  pcb->unsent_tail = (queue != NULL) ? seg : last_unsent;
+ 
+   /*
+    * Finally update the pcb state.
+@@ -972,6 +984,7 @@ tcp_split_unsent_seg(struct tcp_pcb *pcb, u16_t split)
+   /* Finally insert remainder into queue after split (which stays head) */
+   seg->next = useg->next;
+   useg->next = seg;
++  pcb->unsent_tail = NULL;
+ 
+ #if TCP_OVERSIZE
+   /* If remainder is last segment on the unsent, ensure we clear the oversize amount
+@@ -1108,6 +1121,7 @@ tcp_enqueue_flags(struct tcp_pcb *pcb, u8_t flags)
+     for (useg = pcb->unsent; useg->next != NULL; useg = useg->next);
+     useg->next = seg;
+   }
++  pcb->unsent_tail = seg;
+ #if TCP_OVERSIZE
+   /* The new unsent tail has no space */
+   pcb->unsent_oversize = 0;
+@@ -1330,7 +1344,7 @@ tcp_output(struct tcp_pcb *pcb)
+   /* useg should point to last segment on unacked queue */
+   useg = pcb->unacked;
+   if (useg != NULL) {
+-    for (; useg->next != NULL; useg = useg->next);
++    useg = tcp_queue_tail(useg, pcb->unacked_tail);
+   }
+   /* data available and window allows it to be sent? */
+   while (seg != NULL &&
+@@ -1405,12 +1419,16 @@ tcp_output(struct tcp_pcb *pcb)
+           useg = useg->next;
+         }
+       }
++      pcb->unacked_tail = useg;
+       /* do not queue empty segments on the unacked list */
+     } else {
+       tcp_seg_free(seg);
+     }
+     seg = pcb->unsent;
+   }
++  if (pcb->unsent == NULL) {
++    pcb->unsent_tail = NULL;
++  }
+ #if TCP_OVERSIZE
+   if (pcb->unsent == NULL) {
+     /* last unsent has been removed, reset unsent_oversize */
+@@ -1687,6 +1705,7 @@ tcp_rexmit_rto_prepare(struct tcp_pcb *pcb)
+ #endif /* TCP_OVERSIZE_DBGCHECK */
+   /* unacked queue is now empty */
+   pcb->unacked = NULL;
++  pcb->unacked_tail = pcb->unsent_tail = NULL;
+ 
+   /* Mark RTO in-progress */
+   tcp_set_flags(pcb, TF_RTO);
+@@ -1775,6 +1794,7 @@ tcp_rexmit(struct tcp_pcb *pcb)
+   }
+   seg->next = *cur_seg;
+   *cur_seg = seg;
++  pcb->unacked_tail = pcb->unsent_tail = NULL;
+ #if TCP_OVERSIZE
+   if (seg->next == NULL) {
+     /* the retransmitted segment is last in unsent, so reset unsent_oversize */
+diff --git a/src/include/lwip/tcp.h b/src/include/lwip/tcp.h
+index 3e485be..785b9ee 100644
+--- a/src/include/lwip/tcp.h
++++ b/src/include/lwip/tcp.h
+@@ -338,6 +338,10 @@ struct tcp_pcb {
+   /* These are ordered by sequence number: */
+   struct tcp_seg *unsent;   /* Unsent (queued) segments. */
+   struct tcp_seg *unacked;  /* Sent but unacknowledged segments. */
++  /* Last segment of each queue, or NULL = not known, walk the queue. Both hold
++     hundreds of segments while the receiver is slower than the sender. */
++  struct tcp_seg *unsent_tail;
++  struct tcp_seg *unacked_tail;
+ #if TCP_QUEUE_OOSEQ
+   struct tcp_seg *ooseq;    /* Received out of sequence segments. */
+ #endif /* TCP_QUEUE_OOSEQ */
