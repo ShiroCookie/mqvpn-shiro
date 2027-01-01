@@ -203,8 +203,8 @@ struct mqvpn_server_s {
     /* Actual TUN device MTU (set at startup) */
     int tun_mtu;
 
-    /* ICMP rate limits: Packet Too Big has its own bucket, so expiring or
-     * misaddressed packets (err_bucket) cannot starve path MTU discovery */
+    /* ICMP rate limits: Packet Too Big has its own bucket, so misaddressed
+     * packets (err_bucket) cannot starve path MTU discovery */
     mqvpn_ptb_bucket_t ptb_bucket;
     mqvpn_ptb_bucket_t err_bucket;
 
@@ -378,8 +378,8 @@ svr_log_conn_stats(mqvpn_server_t *s, const char *tag, const xqc_cid_t *cid)
 }
 
 /* ─── ICMP errors ───
- * Send an ICMP(v6) Time Exceeded or Destination Unreachable about pkt from the
- * pool's server address, rate-limited by s->err_bucket (Packet Too Big goes
+ * Send an ICMP(v6) Destination Unreachable about pkt from the pool's server
+ * address, rate-limited by s->err_bucket (Packet Too Big goes
  * through mqvpn_rgate_send_ptb and s->ptb_bucket). icmp.c refuses the packets
  * no error may be sent about, except one to the pool subnet's broadcast
  * address, which only the server can recognise (RFC 1812 4.3.2.7). Callers
@@ -402,24 +402,6 @@ svr_send_icmp(mqvpn_server_t *s, mqvpn_tun_output_fn cb, void *ctx, uint8_t ip_v
     mqvpn_addr_pool_server_addr6(&s->pool, &srv6);
     return mqvpn_icmp_send_v6(cb, ctx, &s->err_bucket, mqvpn_clock_mono_ms(),
                               srv6.s6_addr, type, code, 0, pkt, len) == MQVPN_ICMP_SENT;
-}
-
-/* ─── Thin wrapper: send ICMP packet via MASQUE datagram to client ─── */
-
-static void
-send_icmp_via_datagram(const uint8_t *pkt, size_t len, void *ctx)
-{
-    svr_conn_t *conn = (svr_conn_t *)ctx;
-    uint8_t frame[1400];
-    size_t fw = 0;
-    xqc_int_t xret = xqc_h3_ext_masque_frame_udp(
-        frame, sizeof(frame), &fw, conn->tx.masque_stream_id, MQVPN_CTX_IP, pkt, len);
-    if (xret == XQC_OK) {
-        uint64_t dgram_id;
-        xqc_int_t sret = xqc_h3_ext_datagram_send(conn->tx.h3_conn, frame, fw, &dgram_id,
-                                                  XQC_DATA_QOS_LOW);
-        if (sret == XQC_OK) conn->server->dgram_sent++;
-    }
 }
 
 static void
@@ -588,7 +570,7 @@ cb_accept(xqc_engine_t *engine, xqc_connection_t *conn, const xqc_cid_t *cid,
     conn_ctx->server = s;
     mqvpn_dgram_tx_init(&conn_ctx->tx, &svr_tx_ops, conn_ctx, &s->dgram_sent,
                         mqvpn_sched_effective(s->config.scheduler),
-                        s->config.reorder.mode, /*dec_ttl=*/1);
+                        s->config.reorder.mode);
     /* Transport scopes are never reused; wrapping counts as exhaustion. */
     if (s->next_tx_scope == UINT64_MAX) {
         LOG_E(s, "accept: transport scope counter exhausted");
@@ -1947,8 +1929,9 @@ svr_src_allowed(const svr_conn_t *conn, const uint8_t *pkt, uint8_t ip_ver)
 /*
  * forward_inner_ip — hand one bare inner IP packet from a client to the TUN,
  * for cb_dgram_read and the reorder RX deliver callback alike. Unlike the
- * client, it first drops a packet whose source is not the session's address;
- * then an expiring TTL gets an ICMP Time Exceeded back over the tunnel.
+ * client, it first drops a packet whose source is not the session's address.
+ * The TTL / hop limit is the TUN's IP stack's to check and decrement
+ * (libmqvpn.h, "Inner TTL").
  */
 static void
 forward_inner_ip(svr_conn_t *conn, const uint8_t *pkt, size_t len)
@@ -1970,11 +1953,6 @@ forward_inner_ip(svr_conn_t *conn, const uint8_t *pkt, size_t len)
             }
             return;
         }
-        if (pkt[8] <= 1) {
-            if (svr_send_icmp(s, send_icmp_via_datagram, conn, 4, 11, 0, pkt, len))
-                LOG_D(s, "sent ICMP Time Exceeded to client");
-            return;
-        }
     } else if (ip_ver == 6) {
         if (len < 40) return;
         if (!svr_src_allowed(conn, pkt, 6)) {
@@ -1985,26 +1963,13 @@ forward_inner_ip(svr_conn_t *conn, const uint8_t *pkt, size_t len)
             }
             return;
         }
-        if (pkt[7] <= 1) {
-            if (svr_send_icmp(s, send_icmp_via_datagram, conn, 6, 3, 0, pkt, len))
-                LOG_D(s, "sent ICMPv6 Time Exceeded to client");
-            return;
-        }
     } else {
         return;
     }
 
-    /* The TTL / hop limit is decremented in a copy: pkt is xquic's buffer. */
-    uint8_t stack_buf[MQVPN_DGRAM_STACK_BUF];
-    uint8_t *fwd_pkt = len <= sizeof(stack_buf) ? stack_buf : malloc(len);
-    if (!fwd_pkt) return;
-    memcpy(fwd_pkt, pkt, len);
-    mqvpn_ip_dec_ttl(fwd_pkt, ip_ver);
-
     s->bytes_rx += len;
     s->dgram_recv++;
-    s->cbs.tun_output(fwd_pkt, len, s->user_ctx);
-    if (fwd_pkt != stack_buf) free(fwd_pkt);
+    s->cbs.tun_output(pkt, len, s->user_ctx);
 }
 
 /* Reorder RX deliver callback. */
@@ -2698,24 +2663,7 @@ mqvpn_server_on_tun_packet(mqvpn_server_t *s, const uint8_t *pkt, size_t len)
         return MQVPN_OK;
     }
 
-    /* TTL / Hop Limit (RFC 9484 §7.2). An expiring packet is
-     * answered here; tx.dec_ttl decrements the others in the frame. */
     if (len > PACKET_BUF_SIZE) return MQVPN_ERR_INVALID_ARG;
-
-    if (ip_ver == 4) {
-        if (pkt[8] <= 1) {
-            /* DL: source is on TUN side → ICMP goes via tun_output */
-            if (svr_send_icmp(s, s->cbs.tun_output, s->user_ctx, 4, 11, 0, pkt, len))
-                LOG_D(s, "sent ICMP Time Exceeded via TUN");
-            return MQVPN_OK;
-        }
-    } else {
-        if (pkt[7] <= 1) {
-            if (svr_send_icmp(s, s->cbs.tun_output, s->user_ctx, 6, 3, 0, pkt, len))
-                LOG_D(s, "sent ICMPv6 Time Exceeded via TUN");
-            return MQVPN_OK;
-        }
-    }
 
     int r = mqvpn_dgram_tx_send(&target->tx, pkt, len, do_stamp ? &peek : NULL,
                                 /*redundant=*/0, now);
