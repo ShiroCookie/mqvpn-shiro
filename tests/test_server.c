@@ -2327,6 +2327,11 @@ TEST(server_client_info_bytes_tx_is_sent_bytes)
     ASSERT_EQ(ci[0].bytes_rx, ci[0].paths[0].bytes_rx);
     ASSERT_EQ(ci[0].bytes_tx < ci[0].bytes_rx, 1);
 
+    /* The control API's rows come from the same per-session fill. */
+    mqvpn_internal_client_row_t rows[2];
+    ASSERT_EQ(mqvpn_server_get_client_rows(lb.svr, rows, 2), 1);
+    ASSERT_EQ(memcmp(&rows[0].info, &ci[0], sizeof(ci[0])), 0);
+
     loopback_teardown(&lb);
 }
 
@@ -3110,12 +3115,10 @@ ctx4_payload(uint8_t *buf, uint32_t seq)
 static void
 dedup_counters(loopback_t *lb, uint64_t *dropped, uint64_t *too_old)
 {
-    mqvpn_internal_client_dedup_t d[2];
-    int n = 0;
-    ASSERT_EQ(mqvpn_server_get_client_dedup(lb->svr, d, 2, &n), 0);
-    ASSERT_EQ(n, 1);
-    *dropped = d[0].dedup_dropped;
-    *too_old = d[0].dedup_too_old;
+    mqvpn_internal_client_row_t r[2];
+    ASSERT_EQ(mqvpn_server_get_client_rows(lb->svr, r, 2), 1);
+    *dropped = r[0].dedup_dropped;
+    *too_old = r[0].dedup_too_old;
 }
 
 /* Feeds Context ID 4 payload `seq` to the server; returns what reached the TUN. */
