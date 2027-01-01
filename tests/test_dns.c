@@ -9,6 +9,7 @@
  * Build: cc -o tests/test_dns tests/test_dns.c src/dns.c src/log.c -Isrc
  */
 #include "dns.h"
+#include "platform/common/server_resolve.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -749,8 +750,117 @@ test_add_server_content(void)
 }
 
 /* ================================================================
- *  mqvpn_resolve_host() tests
+ *  mqvpn_server_resolve() tests
  * ================================================================ */
+
+/* the first address only, port 0 */
+static int
+resolve1(const char *host, struct sockaddr_storage *out, socklen_t *out_len)
+{
+    return mqvpn_server_resolve(host, 0, out, out_len, 1, NULL) < 0 ? -1 : 0;
+}
+
+static void
+test_resolve_sets_port_on_every_address(void)
+{
+    struct sockaddr_storage out[MQVPN_SERVER_ADDRS_MAX];
+    socklen_t len[MQVPN_SERVER_ADDRS_MAX];
+
+    ASSERT_EQ_INT(mqvpn_server_resolve("1.2.3.4", 443, out, len, 1, NULL), 1,
+                  "one address for an IPv4 literal");
+    ASSERT_EQ_INT(ntohs(((struct sockaddr_in *)&out[0])->sin_port), 443, "IPv4 port");
+
+    ASSERT_EQ_INT(
+        mqvpn_server_resolve("::1", 8443, out, len, MQVPN_SERVER_ADDRS_MAX, NULL), 1,
+        "one address for an IPv6 literal");
+    ASSERT_EQ_INT(ntohs(((struct sockaddr_in6 *)&out[0])->sin6_port), 8443, "IPv6 port");
+
+    /* localhost has one or two addresses, depending on the hosts file */
+    int n =
+        mqvpn_server_resolve("localhost", 443, out, len, MQVPN_SERVER_ADDRS_MAX, NULL);
+    ASSERT_TRUE(n >= 1 && n <= MQVPN_SERVER_ADDRS_MAX, "localhost address count");
+    for (int i = 0; i < n; i++) {
+        uint16_t port = out[i].ss_family == AF_INET
+                            ? ((struct sockaddr_in *)&out[i])->sin_port
+                            : ((struct sockaddr_in6 *)&out[i])->sin6_port;
+        ASSERT_EQ_INT(ntohs(port), 443, "port on each localhost address");
+    }
+}
+
+/* Every IPv4 and IPv6 entry of the resolver's list, in its order, cut at max. */
+static void
+test_resolve_keeps_resolver_order_up_to_max(void)
+{
+    struct sockaddr_in a4[2];
+    struct sockaddr_in6 a6;
+    struct sockaddr other;
+    memset(a4, 0, sizeof(a4));
+    memset(&a6, 0, sizeof(a6));
+    memset(&other, 0, sizeof(other));
+    a4[0].sin_family = a4[1].sin_family = AF_INET;
+    a4[0].sin_addr.s_addr = htonl(0xc0000201);
+    a4[1].sin_addr.s_addr = htonl(0xc0000202);
+    a6.sin6_family = AF_INET6;
+    a6.sin6_addr.s6_addr[15] = 1;
+    other.sa_family = AF_UNIX;
+
+    /* 192.0.2.1, (not an IP address), ::1, 192.0.2.2 */
+    struct addrinfo ai[4];
+    memset(ai, 0, sizeof(ai));
+    ai[0].ai_family = AF_INET;
+    ai[0].ai_addr = (struct sockaddr *)&a4[0];
+    ai[0].ai_addrlen = sizeof(a4[0]);
+    ai[1].ai_family = AF_UNIX;
+    ai[1].ai_addr = &other;
+    ai[1].ai_addrlen = sizeof(other);
+    ai[2].ai_family = AF_INET6;
+    ai[2].ai_addr = (struct sockaddr *)&a6;
+    ai[2].ai_addrlen = sizeof(a6);
+    ai[3].ai_family = AF_INET;
+    ai[3].ai_addr = (struct sockaddr *)&a4[1];
+    ai[3].ai_addrlen = sizeof(a4[1]);
+    for (int i = 0; i < 3; i++)
+        ai[i].ai_next = &ai[i + 1];
+
+    struct sockaddr_storage out[4];
+    socklen_t len[4];
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(ai, out, len, 4), 3,
+                  "three IP entries");
+    ASSERT_TRUE(memcmp(&out[0], &a4[0], sizeof(a4[0])) == 0, "first stays first");
+    ASSERT_TRUE(memcmp(&out[1], &a6, sizeof(a6)) == 0, "second after the skipped one");
+    ASSERT_TRUE(memcmp(&out[2], &a4[1], sizeof(a4[1])) == 0, "third stays last");
+    ASSERT_EQ_INT((int)len[0], (int)sizeof(a4[0]), "IPv4 length");
+    ASSERT_EQ_INT((int)len[1], (int)sizeof(a6), "IPv6 length");
+
+    memset(out, 0, sizeof(out));
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(ai, out, len, 2), 2, "cut at max");
+    ASSERT_EQ_INT(out[2].ss_family, 0, "nothing written past max");
+    ASSERT_EQ_INT(mqvpn_server_addrs_from_addrinfo(NULL, out, len, 4), 0, "empty list");
+}
+
+static void
+test_resolve_reports_gai_error(void)
+{
+    struct sockaddr_storage out;
+    socklen_t len = 0;
+    int gai = 0;
+
+    ASSERT_EQ_INT(mqvpn_server_resolve("nonexistent.invalid", 443, &out, &len, 1, &gai),
+                  -1, "unknown name fails");
+    ASSERT_TRUE(gai != 0, "getaddrinfo error reported");
+
+    gai = 1;
+    ASSERT_EQ_INT(mqvpn_server_resolve("", 443, &out, &len, 1, &gai), -1,
+                  "empty name fails");
+    ASSERT_EQ_INT(gai, 0, "no getaddrinfo error for an empty name");
+
+    ASSERT_EQ_INT(mqvpn_server_resolve("1.2.3.4", 443, &out, &len, 0, NULL), -1,
+                  "no room fails");
+
+    /* glibc answers "*" with a service as if no name was given */
+    ASSERT_EQ_INT(mqvpn_server_resolve("*", 443, &out, &len, 1, &gai), -1,
+                  "the name * is not the loopback address");
+}
 
 static void
 test_resolve_ipv4_literal(void)
@@ -759,8 +869,7 @@ test_resolve_ipv4_literal(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_EQ_INT(mqvpn_resolve_host("1.2.3.4", &out, &out_len), 0,
-                  "resolve IPv4 literal");
+    ASSERT_EQ_INT(resolve1("1.2.3.4", &out, &out_len), 0, "resolve IPv4 literal");
     ASSERT_EQ_INT(out.ss_family, AF_INET, "family is AF_INET");
     ASSERT_EQ_INT((int)out_len, (int)sizeof(struct sockaddr_in), "addrlen correct");
 
@@ -777,8 +886,7 @@ test_resolve_localhost(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_EQ_INT(mqvpn_resolve_host("localhost", &out, &out_len), 0,
-                  "resolve localhost");
+    ASSERT_EQ_INT(resolve1("localhost", &out, &out_len), 0, "resolve localhost");
     /* May resolve to IPv4 or IPv6 depending on system config */
     ASSERT_TRUE(out.ss_family == AF_INET || out.ss_family == AF_INET6,
                 "localhost resolves to IPv4 or IPv6");
@@ -791,7 +899,7 @@ test_resolve_invalid(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_TRUE(mqvpn_resolve_host("nonexistent.invalid", &out, &out_len) != 0,
+    ASSERT_TRUE(resolve1("nonexistent.invalid", &out, &out_len) != 0,
                 "resolve invalid hostname fails");
 }
 
@@ -802,8 +910,7 @@ test_resolve_empty(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_TRUE(mqvpn_resolve_host("", &out, &out_len) != 0,
-                "resolve empty string fails");
+    ASSERT_TRUE(resolve1("", &out, &out_len) != 0, "resolve empty string fails");
 }
 
 static void
@@ -813,7 +920,7 @@ test_resolve_null(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_TRUE(mqvpn_resolve_host(NULL, &out, &out_len) != 0, "resolve NULL fails");
+    ASSERT_TRUE(resolve1(NULL, &out, &out_len) != 0, "resolve NULL fails");
 }
 
 static void
@@ -823,7 +930,7 @@ test_resolve_ipv6_literal(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_EQ_INT(mqvpn_resolve_host("::1", &out, &out_len), 0, "resolve IPv6 literal");
+    ASSERT_EQ_INT(resolve1("::1", &out, &out_len), 0, "resolve IPv6 literal");
     ASSERT_EQ_INT(out.ss_family, AF_INET6, "family is AF_INET6");
     ASSERT_EQ_INT((int)out_len, (int)sizeof(struct sockaddr_in6), "addrlen correct");
 
@@ -840,33 +947,12 @@ test_resolve_ipv4_preserved(void)
     socklen_t out_len = 0;
     memset(&out, 0, sizeof(out));
 
-    ASSERT_EQ_INT(mqvpn_resolve_host("10.0.0.1", &out, &out_len), 0,
-                  "resolve IPv4 still works");
+    ASSERT_EQ_INT(resolve1("10.0.0.1", &out, &out_len), 0, "resolve IPv4 still works");
     ASSERT_EQ_INT(out.ss_family, AF_INET, "IPv4 family preserved");
     ASSERT_EQ_INT((int)out_len, (int)sizeof(struct sockaddr_in), "addrlen correct");
 }
 
 /* Test helper functions */
-static void
-test_sa_set_port(void)
-{
-    struct sockaddr_storage ss;
-    socklen_t len;
-
-    /* IPv4 */
-    memset(&ss, 0, sizeof(ss));
-    mqvpn_resolve_host("1.2.3.4", &ss, &len);
-    mqvpn_sa_set_port(&ss, 443);
-    ASSERT_EQ_INT(ntohs(((struct sockaddr_in *)&ss)->sin_port), 443, "set port on IPv4");
-
-    /* IPv6 */
-    memset(&ss, 0, sizeof(ss));
-    mqvpn_resolve_host("::1", &ss, &len);
-    mqvpn_sa_set_port(&ss, 8443);
-    ASSERT_EQ_INT(ntohs(((struct sockaddr_in6 *)&ss)->sin6_port), 8443,
-                  "set port on IPv6");
-}
-
 static void
 test_sa_ntop(void)
 {
@@ -875,13 +961,13 @@ test_sa_ntop(void)
     char buf[INET6_ADDRSTRLEN];
 
     /* IPv4 */
-    mqvpn_resolve_host("192.168.1.1", &ss, &len);
+    resolve1("192.168.1.1", &ss, &len);
     ASSERT_TRUE(mqvpn_sa_ntop(&ss, buf, sizeof(buf)) != NULL,
                 "ntop returns non-NULL for IPv4");
     ASSERT_EQ_STR(buf, "192.168.1.1", "ntop IPv4");
 
     /* IPv6 */
-    mqvpn_resolve_host("::1", &ss, &len);
+    resolve1("::1", &ss, &len);
     ASSERT_TRUE(mqvpn_sa_ntop(&ss, buf, sizeof(buf)) != NULL,
                 "ntop returns non-NULL for IPv6");
     ASSERT_EQ_STR(buf, "::1", "ntop IPv6");
@@ -893,10 +979,10 @@ test_sa_host_prefix(void)
     struct sockaddr_storage ss;
     socklen_t len;
 
-    mqvpn_resolve_host("1.2.3.4", &ss, &len);
+    resolve1("1.2.3.4", &ss, &len);
     ASSERT_EQ_INT(mqvpn_sa_host_prefix(&ss), 32, "IPv4 host prefix");
 
-    mqvpn_resolve_host("::1", &ss, &len);
+    resolve1("::1", &ss, &len);
     ASSERT_EQ_INT(mqvpn_sa_host_prefix(&ss), 128, "IPv6 host prefix");
 }
 
@@ -929,7 +1015,10 @@ main(void)
     test_init_defaults();
     test_add_server_content();
 
-    /* resolve_host tests */
+    /* server_resolve tests */
+    test_resolve_sets_port_on_every_address();
+    test_resolve_keeps_resolver_order_up_to_max();
+    test_resolve_reports_gai_error();
     test_resolve_ipv4_literal();
     test_resolve_localhost();
     test_resolve_invalid();
@@ -939,7 +1028,6 @@ main(void)
     test_resolve_ipv4_preserved();
 
     /* sockaddr helper tests */
-    test_sa_set_port();
     test_sa_ntop();
     test_sa_host_prefix();
 
