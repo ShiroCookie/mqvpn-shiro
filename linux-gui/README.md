@@ -30,7 +30,7 @@ Drei Reiter:
   mit Split-Tunnel und Ausnahmen aus (die GUI verweigert die Kombination). Braucht `iptables`
   und `ip6tables`.
 - **Auto-Update** (nur Release-Builds mit Signatur-Schlüssel): prüft 10 s nach dem Start und dann
-  alle 6 h das neueste Release von `ShiroCookie/mqvpn-shiro`. Ist es neuer und hat ein signiertes
+  alle 6 h das neueste Release von `ShiroCookie/mqvpn-shiro`, sofort mit *Nach Updates suchen* in den Einstellungen. Ist es neuer und hat ein signiertes
   Desktop-Paket, erscheint oben „Update verfügbar“ mit *Jetzt aktualisieren*. Der Root-Helfer lädt
   Paket und `.sig`, prüft die Ed25519-Signatur gegen den eingebauten Schlüssel, entpackt nach
   `/var/lib/mqvpn-gui/update` (nur root), prüft die Release-Nummer im Paket (nur neuer) und ruft

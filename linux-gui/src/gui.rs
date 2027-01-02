@@ -1208,6 +1208,23 @@ impl MainView {
             } else {
                 format!("Version {} · Auto-Update aus (Release ohne Signatur-Schlüssel)", crate::update::RELEASE)
             }))
+            .when(crate::update::enabled(), |d| {
+                let a = self.app.read(cx);
+                let (busy, note) = (a.update_busy(), a.update_note.clone());
+                d.child(
+                    h_flex()
+                        .gap_3()
+                        .items_center()
+                        .child(
+                            Button::new("upd-check")
+                                .outline()
+                                .label("Nach Updates suchen")
+                                .disabled(busy)
+                                .on_click(cx.listener(|v, _, _, cx| v.app.update(cx, |a, cx| a.check_update(cx)))),
+                        )
+                        .child(div().flex_1().min_w_0().text_xs().text_color(t.muted_foreground).whitespace_normal().child(note)),
+                )
+            })
             .child(
                 h_flex().child(
                     Button::new("export")
