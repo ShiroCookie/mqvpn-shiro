@@ -183,6 +183,9 @@ object NativeBridge {
     /** mqvpn_client_set_screen_on; engine thread only. */
     external fun clientSetScreenOn(client: Long, on: Boolean): Int
 
+    /** mqvpn_client_set_awake_good; engine thread only. */
+    external fun clientSetAwakeGood(client: Long, good: Boolean): Int
+
     const val STREAM_SOCKS5_REPLY = 1
 
     /** [clientStreamAttach] flag: HTTP CONNECT reply (MQVPN_STREAM_HTTP_REPLY). */

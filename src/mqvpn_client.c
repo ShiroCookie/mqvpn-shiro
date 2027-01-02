@@ -348,6 +348,11 @@ struct mqvpn_client_s {
     uint64_t sleep_next_us;       /* next 1 s sample */
     uint64_t sleep_busy_us;       /* last sample above the idle rate */
     uint32_t sleeping;            /* bit i: paths[i] was closed to sleep */
+    int awake_good;               /* mqvpn_client_set_awake_good */
+    uint64_t sleep_sample_us;     /* last sample */
+    uint64_t sleep_steady_us;     /* above the idle rate since, 0 = not */
+    uint32_t sleep_woken;         /* the last wake's paths, and when */
+    uint64_t sleep_woken_us;
     uint64_t sleep_path_id[MQVPN_MAX_PATHS];
     uint64_t sleep_bytes[MQVPN_MAX_PATHS]; /* send+recv at the last sample */
     uint64_t sleep_pkts[MQVPN_MAX_PATHS];  /* packets received, ACK-only ones included */
@@ -1208,6 +1213,8 @@ client_reset_paths_for_reconnect(mqvpn_client_t *c)
         if (i < MQVPN_MAX_PATHS) c->health[i].park_hold_us = 0;
     }
     c->sleeping = 0;
+    c->sleep_busy_us = client_now_us(c);
+    c->sleep_woken = 0;
     /* Try the next configured path next time so a dead first path
      * (e.g. interface up but no upstream connectivity) doesn't trap us. */
     c->primary_path_idx = client_next_primary_idx(c, c->primary_path_idx);
@@ -5439,7 +5446,10 @@ mqvpn_client_get_path_peer(const mqvpn_client_t *client, mqvpn_path_handle_t pat
  * (screen on, traffic, the awake path stalling or going away) ends the hold:
  * the path comes back through the retry timer at the next tick. Closing,
  * rather than STANDBY, takes the path out of both directions with any
- * server. Sampled once a second. */
+ * server. Sampled once a second.
+ * While the platform vouches for the other paths (mqvpn_client_set_awake_good:
+ * strong Wi-Fi), the screen does not matter: idle is enough. With the screen on
+ * a steady trickle ends the sleep too (a call wants its second path). */
 #define SLEEP_SAMPLE_US       1000000ULL
 #define SLEEP_AFTER_US        120000000ULL     /* screen off and quiet this long */
 /* Every sleep/wake costs a path ID for good, and a server grants about 128
@@ -5448,6 +5458,10 @@ mqvpn_client_get_path_peer(const mqvpn_client_t *client, mqvpn_path_handle_t pat
 #define MQVPN_SLEEP_PATH_ID_BUDGET 80
 #define SLEEP_IDLE_BYTES      (6 * 1024)       /* per second, both directions */
 #define SLEEP_WAKE_BYTES      (64 * 1024)      /* per second: ~0.5 Mbit/s */
+/* With the screen on they sleep more often: leave IDs for the night. */
+#define MQVPN_SLEEP_PATH_ID_BUDGET_ON 40
+#define SLEEP_STEADY_US       5000000ULL
+#define SLEEP_WAKING_US       5000000ULL
 #define SLEEP_STALL_SAMPLES   2
 #define SLEEP_HOLD_US         (24ULL * 3600 * 1000000ULL)
 
@@ -5467,6 +5481,8 @@ idle_sleep_wake(mqvpn_client_t *c, const char *why, uint64_t now)
             path_fsm_end_hold(c, p, now);
         }
     }
+    c->sleep_woken = c->sleeping;
+    c->sleep_woken_us = now;
     c->sleeping = 0;
     c->sleep_busy_us = now;
 }
@@ -5481,7 +5497,9 @@ mqvpn_client_hold_path(mqvpn_client_t *c, mqvpn_path_handle_t handle, unsigned h
     int i = (int)(p - c->paths);
     if (!hold_ms) {
         /* as in idle_sleep_wake: the close may still be draining */
-        if (c->health[i].park_hold_us)
+        if (i < MQVPN_MAX_PATHS && (c->sleeping & (1u << i)))
+            idle_sleep_wake(c, "on request", client_now_us(c));
+        else if (c->health[i].park_hold_us)
             c->health[i].park_hold_us = 1;
         else
             path_fsm_end_hold(c, p, client_now_us(c));
@@ -5557,22 +5575,31 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
     free(st.paths_info);
 
     if (total > SLEEP_IDLE_BYTES) c->sleep_busy_us = now;
+    /* ticks can be many seconds apart on a quiet connection: here the rate counts */
+    uint64_t span = now - c->sleep_sample_us;
+    c->sleep_sample_us = now;
+    if (total * 1000000ULL <= SLEEP_IDLE_BYTES * span) c->sleep_steady_us = 0;
+    else if (!c->sleep_steady_us) c->sleep_steady_us = now;
 
     if (c->sleeping) {
-        if (!c->screen_off) idle_sleep_wake(c, "screen on", now);
+        if (!c->screen_off && c->sleep_steady_us && now - c->sleep_steady_us >= SLEEP_STEADY_US)
+            idle_sleep_wake(c, "steady traffic", now);
         else if (total > SLEEP_WAKE_BYTES) idle_sleep_wake(c, "traffic", now);
         else if (!awake_ok) idle_sleep_wake(c, awake_stalled ? "awake path stalled" : "no awake path", now);
         return;
     }
 
-    if (!c->screen_off || !sleepy_live || !awake_ok || awake_stalled) return;
-    if (c->conn->path_ids_used >= MQVPN_SLEEP_PATH_ID_BUDGET) return;
+    if ((!c->screen_off && !c->awake_good) || !sleepy_live || !awake_ok || awake_stalled) return;
+    if (c->conn->path_ids_used >=
+        (c->screen_off ? MQVPN_SLEEP_PATH_ID_BUDGET : MQVPN_SLEEP_PATH_ID_BUDGET_ON))
+        return;
     static uint64_t after_us;
     if (!after_us) { /* lab: MQVPN_SLEEP_AFTER_S shortens the wait */
         const char *e = getenv("MQVPN_SLEEP_AFTER_S");
         after_us = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000000ULL : SLEEP_AFTER_US;
     }
-    if (now - c->screen_off_since_us < after_us || now - c->sleep_busy_us < after_us) return;
+    if (now - c->sleep_busy_us < after_us) return;
+    if (!c->awake_good && now - c->screen_off_since_us < after_us) return;
     for (int i = 0; i < c->n_paths && i < MQVPN_MAX_PATHS; i++) {
         path_entry_t *p = &c->paths[i];
         if (!(p->flags & MQVPN_PATH_FLAG_SLEEPY) || p->state != PATH_LC_ACTIVE ||
@@ -5585,7 +5612,7 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
         }
         c->health[i].have_base = 0;
         c->sleeping |= 1u << i;
-        LOG_I(c, "idle sleep: %s sleeps (screen off, idle)", p->name);
+        LOG_I(c, "idle sleep: %s sleeps (screen %s, idle)", p->name, c->screen_off ? "off" : "on");
     }
 }
 
@@ -5732,10 +5759,21 @@ mqvpn_client_set_screen_on(mqvpn_client_t *c, int on)
     }
     /* screen on: the user may be about to use the connection. Wake sleeping
      * paths now, and probe every live path so one that died during standby
-     * is noticed within an RTT. */
-    idle_sleep_wake(c, "screen on", now);
+     * is noticed within an RTT. With good other paths the first load wakes. */
+    if (!c->awake_good) idle_sleep_wake(c, "screen on", now);
     if (c->conn && c->engine && c->state == MQVPN_STATE_ESTABLISHED)
         xqc_conn_send_ping(c->engine, &c->conn->cid, NULL);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_set_awake_good(mqvpn_client_t *c, int good)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    c->awake_good = good ? 1 : 0;
+    /* now: an idle connection may not tick for many seconds */
+    if (!good && !c->screen_off) idle_sleep_wake(c, "other paths weak", client_now_us(c));
     return MQVPN_OK;
 }
 
@@ -6110,6 +6148,12 @@ mqvpn_client_get_paths(const mqvpn_client_t *c, mqvpn_path_info_t *out, int max_
         out[i].struct_size = sizeof(out[i]);
         out[i].handle = p->handle;
         out[i].status = p->status;
+        /* asleep, or just woken and not back yet: at rest, not lost */
+        if (i < MQVPN_MAX_PATHS &&
+            ((c->sleeping & (1u << i)) ||
+             ((c->sleep_woken & (1u << i)) && p->status != MQVPN_PATH_ACTIVE &&
+              client_now_us(c) - c->sleep_woken_us < SLEEP_WAKING_US)))
+            out[i].status = MQVPN_PATH_STANDBY;
         memcpy(out[i].name, p->name, sizeof(out[i].name));
         out[i].bytes_tx = p->bytes_tx;
         out[i].bytes_rx = p->bytes_rx;

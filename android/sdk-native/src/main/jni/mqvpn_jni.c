@@ -1233,6 +1233,15 @@ JNI_FN(clientHoldPath)(JNIEnv *env, jobject thiz, jlong client, jlong path, jint
                                   hold_ms > 0 ? (unsigned)hold_ms : 0);
 }
 
+/* clientSetAwakeGood(client, good) → int; tick (engine) thread only. */
+JNIEXPORT jint JNICALL
+JNI_FN(clientSetAwakeGood)(JNIEnv *env, jobject thiz, jlong client, jboolean good)
+{
+    (void)env;
+    (void)thiz;
+    return mqvpn_client_set_awake_good((mqvpn_client_t *)(intptr_t)client, good ? 1 : 0);
+}
+
 /* clientSetScreenOn(client, on) → int; tick (engine) thread only. */
 JNIEXPORT jint JNICALL
 JNI_FN(clientSetScreenOn)(JNIEnv *env, jobject thiz, jlong client, jboolean on)

@@ -487,18 +487,20 @@ lab_wg_start(platform_ctx_t *p)
 static void
 lab_screen_poll(platform_ctx_t *p)
 {
-    static const char *file;
+    static const char *file, *good_file;
     static int init, last = 1;
     static struct timespec next;
     if (!init) {
         init = 1;
         file = getenv("MQVPN_SCREEN_OFF_FILE");
+        good_file = getenv("MQVPN_AWAKE_GOOD_FILE"); /* there = strong Wi-Fi */
     }
     if (!file || !*file) return;
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     if (now.tv_sec < next.tv_sec) return;
     next.tv_sec = now.tv_sec + 1;
+    if (good_file) mqvpn_client_set_awake_good(p->client, access(good_file, F_OK) == 0);
     int on = access(file, F_OK) != 0;
     if (on != last) {
         last = on;

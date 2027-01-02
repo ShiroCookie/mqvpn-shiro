@@ -10,6 +10,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -276,5 +277,17 @@ class NetworkMonitorTest {
         assertTrue(monitor.activeNetworks.containsKey(net))
         monitor.stop()
         assertTrue(monitor.activeNetworks.isEmpty())
+    }
+
+    @Test
+    fun `only a strong Wi-Fi or Ethernet lets mobile data rest`() {
+        fun strong(type: PathType, signal: Int, was: Boolean = false) = NetworkMonitor.isStrong(type, signal, was)
+        assertTrue(strong(PathType.WIFI, -60))
+        assertFalse(strong(PathType.WIFI, -70))
+        assertTrue(strong(PathType.WIFI, -70, was = true)) // no flipping around the limit
+        assertFalse(strong(PathType.WIFI, -80, was = true))
+        assertFalse(strong(PathType.WIFI, Int.MIN_VALUE, was = true)) // unknown
+        assertTrue(strong(PathType.ETHERNET, Int.MIN_VALUE))
+        assertFalse(strong(PathType.BLUETOOTH, -40))
     }
 }

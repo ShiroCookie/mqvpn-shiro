@@ -138,6 +138,17 @@ class DeriveTest {
         assertNull(failoverBanner(wifiOnly, both, setOf(PathType.WIFI), true, null))
     }
 
+    @Test fun mobileDataAtRestRaisesNothing() {
+        val both = listOf(path("wifi-1"), path("cellular-2"))
+        val resting = listOf(path("wifi-1"), path("cellular-2", 3))
+        assertNull(failoverBanner(both, resting, wifiCell, false, null))
+        assertNull(failoverBanner(resting, both, wifiCell, false, null))
+        assertEquals(
+            "Wi-Fi lost — traffic continues on Cellular.",
+            failoverBanner(resting, listOf(path("cellular-2", 3)), wifiCell, false, null)?.text,
+        )
+    }
+
     @Test fun lostAndBackWhenSharing() {
         val both = listOf(path("wifi-1"), path("cellular-2"))
         val cellOnly = listOf(path("cellular-2"), path("wifi-1", 2))

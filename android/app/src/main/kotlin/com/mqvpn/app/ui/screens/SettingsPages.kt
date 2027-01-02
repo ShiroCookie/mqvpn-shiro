@@ -301,7 +301,7 @@ fun AdvancedScreen(vm: MqvpnViewModel, settingsVm: SettingsViewModel, onNavigate
                 Column {
                     ToggleRow(
                         "Let mobile data sleep",
-                        "Saves battery: mobile data rests after 2 idle minutes with the screen off while Wi-Fi works. Back at once when needed",
+                        "Saves battery: mobile data rests after 2 idle minutes while Wi-Fi is strong, with a weaker Wi-Fi only with the screen off. Under load both work, in the background too",
                         s.idleSleep, editable, last = false,
                     ) { v -> settingsVm.update { it.copy(idleSleep = v) } }
                     ToggleRow(

@@ -85,6 +85,7 @@ internal class Session(
                     config.ethernetPathEnabled,
                     config.bluetoothPathEnabled,
                 ),
+                onStrong = { good -> executor.enqueue { t.setAwakeGood(good) } },
             )
             monitor = m
             val pm = PathManager(

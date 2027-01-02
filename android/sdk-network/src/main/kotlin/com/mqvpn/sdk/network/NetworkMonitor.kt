@@ -9,6 +9,7 @@ import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 import android.util.Log
 import androidx.core.content.getSystemService
 import java.util.concurrent.ConcurrentHashMap
@@ -27,10 +28,12 @@ import java.util.concurrent.ConcurrentHashMap
  * @param policy Transports that may carry paths. A disallowed transport is
  *   neither held nor announced, even a Bluetooth tether Android connects on
  *   its own.
+ * @param onStrong Whether a strong Wi-Fi or an Ethernet is there, on each change.
  */
 class NetworkMonitor(
     private val context: Context,
     private val policy: PathPolicy = PathPolicy(),
+    private val onStrong: (Boolean) -> Unit = {},
 ) {
 
     private val cm = context.getSystemService<ConnectivityManager>()!!
@@ -57,6 +60,13 @@ class NetworkMonitor(
             .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             .build()
 
+        val strong = mutableSetOf<Network>() // callback thread only
+        fun strong(network: Network, now: Boolean) {
+            val was = strong.isNotEmpty()
+            if (now) strong += network else strong -= network
+            if (strong.isNotEmpty() != was) onStrong(!was)
+        }
+
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 /* capabilities may not be available yet; wait for onCapabilitiesChanged */
@@ -74,6 +84,8 @@ class NetworkMonitor(
                 val path = NetworkPath(network, type, name, metered)
                 knownNetworks[network] = path
                 announce(path)
+                val signal = if (Build.VERSION.SDK_INT >= 29) capabilities.signalStrength else Int.MIN_VALUE
+                strong(network, policy.allows(type) && isStrong(type, signal, network in strong))
             }
 
             // A dual-stack network can validate over IPv6 before DHCPv4
@@ -86,6 +98,7 @@ class NetworkMonitor(
 
             override fun onLost(network: Network) {
                 knownNetworks.remove(network)
+                strong(network, false)
                 val path = _activeNetworks.remove(network) ?: return
                 Log.d(TAG, "Lost: $path")
                 listener(NetworkEvent.Lost(path))
@@ -180,6 +193,16 @@ class NetworkMonitor(
             caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> PathType.ETHERNET
             caps.hasTransport(NetworkCapabilities.TRANSPORT_BLUETOOTH) -> PathType.BLUETOOTH
             else -> PathType.OTHER
+        }
+
+        /**
+         * Strong enough to carry an idle connection alone. [signal] in dBm, unknown = weak. Once
+         * strong ([was]) it may get a bit weaker, so that it does not flip all the time.
+         */
+        internal fun isStrong(type: PathType, signal: Int, was: Boolean): Boolean = when (type) {
+            PathType.ETHERNET -> true
+            PathType.WIFI -> signal < 0 && signal >= if (was) -73 else -67
+            else -> false
         }
 
         /** Transports of the [policy] whose network is held while the monitor runs. */

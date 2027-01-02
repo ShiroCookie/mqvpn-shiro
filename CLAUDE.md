@@ -178,6 +178,11 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   `wlb_closing_sends_on_evicted_path`) setzen keine `ctl_minrtt` und widersprechen daher Patch 0004, kein Fehler.
   Falle: `mqvpn --version` zeigt den Stand des letzten `cmake`-Laufs, nicht den gebauten.
 - Abhängigkeiten vor 1.7.10 (02.01.2027): zbus 5.19.3/6.12.0 in linux-gui (RUSTSEC-2026-0752), cc/find-msvc-tools in wg; Kotlin bleibt 2.4.21.
+- **Mobilfunk parkt im Leerlauf auch mit Bildschirm an** (02.01.2027, Branch `claude/mobile-idle-park`): nur bei starkem WLAN oder Ethernet
+  (`NetworkMonitor.isStrong`: ab -67 dBm, bleibt bis -73; erst ab Android 10 bekannt) → `mqvpn_client_set_awake_good`. Vorgabe des Nutzers: Unter Last
+  sind beide Leitungen wach, auch im Hintergrund. Schwaches WLAN = altes Verhalten (nur Bildschirm aus). Wecken: > 64 KB/s, mit Bildschirm an auch
+  5 s gleichmäßig > 6 KB/s (Anruf), WLAN stumm/weg/schwach. Geparkte Pfade meldet `get_paths` als STANDBY (keine „lost“-Meldung), der Speedtest weckt
+  sie vorher. Mit Bildschirm an nur bis 40 verbrauchte Pfad-IDs (Rest für die Nacht). `lab/idle_park_test.sh`: trägt nach 0,6–1,2 s, stummes WLAN nach 2–3 s überbrückt.
 - **Aufzeichnung und Speedtest** (02.01.2027): Jeder Speedtest wird aufgezeichnet; neu startet er auch in eine laufende Aufzeichnung hinein (`joining`),
   die Knöpfe brechen auf schmalen Bildschirmen um.
 - Upstream **main `6faa8fbc`** gemergt (31.12.2026, nach 1.7.8): #700 (Reorder nimmt einen als ACK-Richtung eingestuften Fluss wieder auf, sobald er

@@ -17,6 +17,7 @@ import com.mqvpn.app.ui.fmtMbps
 import com.mqvpn.app.ui.ifaceType
 import com.mqvpn.app.ui.pathStatusName
 import com.mqvpn.sdk.core.MqvpnManager
+import com.mqvpn.sdk.core.model.MqvpnConfig.Scheduler
 import com.mqvpn.sdk.core.model.MqvpnState
 import com.mqvpn.sdk.core.model.Negotiation
 import com.mqvpn.sdk.core.model.PathDetail
@@ -302,6 +303,15 @@ class MeasurementRecorder @Inject constructor(
 
     private suspend fun speedTest(test: Test): List<String> {
         if (manager.negotiated.value.hybrid != Negotiation.ON) return listOf("It needs TCP boost, which is off.")
+        // mobile data may be at rest; under Backup Standby is its place
+        val info = (manager.vpnState.value as? MqvpnState.Connected)?.tunnelInfo
+        if (info?.requestedScheduler != Scheduler.FAILOVER && info?.requestedScheduler != Scheduler.BACKUP_FEC) {
+            val resting = manager.paths.value.filter { it.status == PATH_STANDBY }
+            if (resting.isNotEmpty()) {
+                hold(resting, 0)
+                waitFor { p -> resting.none { r -> p.any { it.handle == r.handle && it.status == PATH_STANDBY } } }
+            }
+        }
         val all = working()
         val names = all.map { MeasurementLog.lineName(it.iface) }
         val out = mutableListOf<String>()
@@ -403,6 +413,7 @@ class MeasurementRecorder @Inject constructor(
         const val SECONDS = 60
         const val WARMUP_MS = 2_000L
         const val PATH_ACTIVE = 1 // MQVPN_PATH_ACTIVE
+        const val PATH_STANDBY = 3 // MQVPN_PATH_STANDBY
         val TICKS_PER_S = Os.sysconf(OsConstants._SC_CLK_TCK).coerceAtLeast(1)
     }
 }

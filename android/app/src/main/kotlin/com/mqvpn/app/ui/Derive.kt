@@ -51,7 +51,7 @@ fun serverIpSuffix(host: String, lookup: ServerLookup, paths: List<PathInfo> = e
 data class PathCardView(
     val key: String, val name: String, val sub: String,
     val type: PathType, val available: Boolean, val active: Boolean,
-    /** Validated, so it can carry traffic: active, or a backup path (standby until the others fail). */
+    /** Validated, so it can carry traffic: active, or standby (a backup path, or mobile data at rest). */
     val connected: Boolean,
     val rateBps: Long, val barFraction: Float,
     /** The server address this connection talks to, "" = not in use. */
@@ -140,13 +140,14 @@ fun failoverBanner(
         ps.filter { it.status in status }.map { ifaceType(it.iface) }.toSet()
     val prevOk = types(prev, PATH_STATUS_ACTIVE)
     val nextOk = types(next, PATH_STATUS_ACTIVE)
-    val lost = prevOk - nextOk
+    // at rest (Active <-> Standby) is neither lost nor back
+    val lost = prevOk - nextOk - types(next, PATH_STATUS_STANDBY)
     val remaining = types(next, PATH_STATUS_ACTIVE, PATH_STATUS_STANDBY)
     if (remaining.isEmpty()) return null // nothing carries the traffic: the status line says the rest
     if (lost.isNotEmpty()) {
         return BannerView("${lost.cardNames()} lost — traffic continues on ${remaining.cardNames()}.", Tone.WARN)
     }
-    val back = (nextOk - prevOk) intersect wasActive
+    val back = (nextOk - prevOk - types(prev, PATH_STATUS_STANDBY)) intersect wasActive
     if (back.isEmpty()) return current
     if (backup) return null // nothing is shared under Backup: the primary's return only clears the notice
     return BannerView(
