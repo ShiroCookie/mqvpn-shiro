@@ -28,6 +28,7 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -242,27 +243,38 @@ class MeasurementRecorder @Inject constructor(
 
     @Volatile private var stop = false
 
-    /** Main thread. With [test] the recording lasts as long as the speed test, else a minute. */
+    /**
+     * Main thread. Every speed test is recorded: with [test] the recording lasts as long as the
+     * test, else a minute. A test started while one runs joins it and ends it.
+     */
     fun start(test: Test? = null) {
-        if (job?.isActive == true) return
+        if (job?.isActive == true) {
+            if (test == null || doing != null) return
+            doing = "Speed test"
+            _ui.value = Ui.Running(seconds(test), doing)
+            joining = test
+            return
+        }
         stop = false
-        doing = null
-        val lines = if (test?.eachLine == true) working().size else 1
-        val rounds = if (lines > 1) lines + 1 else 1
-        // changing the lines takes a few seconds more
-        val seconds = test?.let { rounds * it.secs * 2 + (rounds - 1) * 3 } ?: SECONDS
-        _ui.value = Ui.Running(seconds)
+        doing = test?.let { "Speed test" }
+        joining = test
+        _ui.value = Ui.Running(seconds(test), doing)
         job = scope.launch {
             val log = MeasurementLog()
             // at the start: they can be changed while this runs
             val head = head()
             // the server is asked only while someone listens
             val listener = launch { manager.serverStats.collect {} }
-            val speed = test?.let { async { runCatching { speedTest(it) }.getOrElse { listOf("The speed test failed.") } } }
-            var left = seconds
+            var speed: Deferred<List<String>>? = null
+            var left = seconds(null)
             while (true) {
+                joining?.let {
+                    joining = null
+                    left = seconds(it)
+                    speed = async { runCatching { speedTest(it) }.getOrElse { listOf("The speed test failed.") } }
+                }
                 log.add(SystemClock.elapsedRealtime(), manager.vpnState.value, manager.paths.value, manager.pathDetails.value, cpu(), manager.serverStats.value)
-                if (if (speed == null) left == 0 || stop else speed.isCompleted) break
+                if (speed?.isCompleted ?: (left == 0 || stop)) break
                 _ui.value = Ui.Running(left, doing)
                 delay(1_000)
                 if (left > 0) left--
@@ -272,6 +284,17 @@ class MeasurementRecorder @Inject constructor(
             _ui.value = Ui.Done(log.report(head + results.map { "Speed test: $it" }), results)
         }
     }
+
+    private fun seconds(test: Test?): Int {
+        if (test == null) return SECONDS
+        val lines = if (test.eachLine) working().size else 1
+        val rounds = if (lines > 1) lines + 1 else 1
+        // changing the lines takes a few seconds more
+        return rounds * test.secs * 2 + (rounds - 1) * 3
+    }
+
+    /** A test the running recording is to start. */
+    @Volatile private var joining: Test? = null
 
     @Volatile private var doing: String? = null
 

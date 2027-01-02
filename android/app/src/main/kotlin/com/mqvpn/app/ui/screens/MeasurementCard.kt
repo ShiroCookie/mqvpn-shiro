@@ -6,7 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,7 +54,8 @@ internal fun MeasurementCard(ui: Ui, onStart: (Test?) -> Unit, onStop: () -> Uni
                 when (ui) {
                     Ui.Idle -> "The speed test measures to your server: quick takes 10 s, full adds each line alone and takes about a minute. " +
                         "On fast lines the full test uses 1 to 3 GB, partly cellular. " +
-                        "Record writes down speed, delay and loss of each line for a minute while you use another app."
+                        "Each test is recorded, to share afterwards. " +
+                        "Record alone writes down speed, delay and loss of each line for a minute while you use another app."
                     is Ui.Running -> (ui.doing ?: "Recording") + ", ${ui.secondsLeft} s left. You can leave the app."
                     is Ui.Done -> "Ready. It names your phone model and some settings, but no server, addresses, networks or keys."
                 },
@@ -62,10 +63,14 @@ internal fun MeasurementCard(ui: Ui, onStart: (Test?) -> Unit, onStop: () -> Uni
             )
             if (ui is Ui.Done) ui.speed.forEach { Text(it, color = c.text, fontSize = 14.sp) }
             if (failed) Text("Could not save the file.", color = c.errText, fontSize = 13.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // three buttons do not fit side by side on every phone
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when (ui) {
                     Ui.Idle -> Starts(onStart)
-                    is Ui.Running -> OutlinedButton(onStop) { Text("Stop") }
+                    is Ui.Running -> {
+                        if (ui.doing == null) Tests(onStart)
+                        OutlinedButton(onStop) { Text("Stop") }
+                    }
                     is Ui.Done -> {
                         OutlinedButton({
                             ctx.startActivity(Intent.createChooser(
@@ -76,7 +81,7 @@ internal fun MeasurementCard(ui: Ui, onStart: (Test?) -> Unit, onStop: () -> Uni
                     }
                 }
             }
-            if (ui is Ui.Done) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (ui is Ui.Done) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Starts { failed = false; onStart(it) }
             }
         }
@@ -85,7 +90,12 @@ internal fun MeasurementCard(ui: Ui, onStart: (Test?) -> Unit, onStop: () -> Uni
 
 @Composable
 private fun Starts(onStart: (Test?) -> Unit) {
+    Tests(onStart)
+    OutlinedButton({ onStart(null) }) { Text("Record") }
+}
+
+@Composable
+private fun Tests(onStart: (Test?) -> Unit) {
     OutlinedButton({ onStart(Test.SHORT) }) { Text("Quick test") }
     OutlinedButton({ onStart(Test.FULL) }) { Text("Full test") }
-    OutlinedButton({ onStart(null) }) { Text("Record") }
 }
