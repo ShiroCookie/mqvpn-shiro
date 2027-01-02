@@ -69,14 +69,15 @@ Keine zweite Oberfläche nachbauen.
   TLS geschlossen. Tunnel-Zugriff ist abschaltbar. Die Prüfung gilt auch, wenn am Router ein Port offen ist.
 - **Proxy:** Anfragen mit `Forwarded`, `X-Forwarded-*` oder `Via` werden abgelehnt, damit ein Reverse-Proxy sie nicht versehentlich veröffentlicht.
 - **Host-Prüfung** gegen DNS-Rebinding: nur IP-Adressen des Servers und eingetragene Namen.
-- **HTTPS immer**, mit dem Zertifikat des VPN-Servers. Beim Aufruf per IP warnt der Browser einmal, der Installer zeigt den Fingerabdruck.
+- **HTTPS immer**, mit eigenem Zertifikat der WebUI (die Web-Rolle bekommt den Schlüssel des VPN-Servers nie). Der Browser warnt einmal, der
+  Installer zeigt den Fingerabdruck. Ein eigenes Zertifikat lässt sich eintragen.
 - **Anmeldung:** Argon2id-Hash, Sperrzeit nach 5 Fehlversuchen je Absender und insgesamt gebremst. Erstes Passwort erzeugt der Installer und zeigt es einmal.
 - **Sitzung:** zufällig, 12 h, `HttpOnly`, `Secure`, `SameSite=Strict`, dazu Origin-Prüfung und Token bei jeder Änderung. Passwortwechsel beendet alle.
 - **Schlüssel** nie in Logs, Adresszeilen oder Zwischenspeicher (`no-store`). Strenge Content-Security-Policy. Namen werden als Text eingesetzt, nie als HTML.
 - **INI schreiben:** Namen ohne `:`, `#`, `;`, Steuer- und Randzeichen. Sperre, Sicherung, temporäre Datei, umbenennen, Rechte behalten. Erst Datei,
   dann Control-API; scheitert die, kommt die alte Datei zurück.
-- **Update:** Das Release signiert künftig auch die Server-Datei (Ed25519). Der Helfer prüft die Signatur mit eingebautem Schlüssel, nimmt nur neuere Versionen
-  und übergibt dem vorhandenen Skript die fertige Datei. Der Lauf ist eine eigene systemd-Unit und überlebt den Neustart.
+- **Update:** Das Release signiert künftig auch Server- und WebUI-Datei (Ed25519). Der Helfer prüft die Signatur mit eingebautem Schlüssel, nimmt nur
+  neuere Versionen und übergibt dem vorhandenen Skript die fertige Datei. Der Helfer ist eine eigene Unit und überlebt den Neustart des Servers.
 - **systemd:** WebUI ohne Rechte und mit `ProtectSystem=strict`, Helfer mit Schreibrecht nur, wo er es braucht.
 
 ## Installation
@@ -106,6 +107,11 @@ Je Schritt ein eigener Commit auf `claude/server-webui`, nächster erst bei grü
 - **Oberfläche:** Playwright in Desktop- und Handybreite, hell und dunkel, Bildschirmfotos.
 - **Kosten:** Speicher und CPU bei offener und geschlossener Seite messen, Tunneltempo mit und ohne WebUI vergleichen.
 - Vorhandene Tests (C, Android, Linux-App) bleiben grün. Nichts behaupten, was nicht gemessen wurde.
+
+## Danach: Client als Dienst
+
+Läuft mqvpn als Client-Dienst (Rechner ohne Bildschirm), soll dieselbe WebUI ihn bedienen: Verbindung, Leitungen, Tempo, Trennen und
+Verbinden. Grundlage ist der vorhandene Management-Socket (`mqvpnctl`). Anmeldung, lokale Prüfung und Aufbau bleiben gleich.
 
 ## Nicht in der ersten Version
 

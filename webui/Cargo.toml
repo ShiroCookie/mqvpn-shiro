@@ -1,0 +1,24 @@
+[package]
+name = "mqvpn-webui"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Small local web UI for the mqvpn server: clients, QR codes, live stats, update"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+libc = "0.2"
+# TLS and random numbers, the same stack as the Linux app
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ring = "0.17"
+ureq = "3"
+httparse = "1"
+argon2 = "0.6"
+qrcodegen = "1.8"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

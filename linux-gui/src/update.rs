@@ -2,6 +2,7 @@
 //! asks GitHub for the newest release; the root supervisor downloads the
 //! desktop package, accepts it only with a valid Ed25519 signature from the
 //! key built into this binary, and installs it with the package's install.sh.
+//! webui/ compiles this file too, for the server's update.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -18,7 +19,7 @@ const PUBKEY_HEX: &str = env!("MQVPN_UPDATE_PUBKEY");
 const REPO: &str = "ShiroCookie/mqvpn-shiro";
 pub const ASSET: &str = "mqvpn-shiro-desktop-linux-x86_64.tar.gz";
 const DIR: &str = "/var/lib/mqvpn-gui/update";
-const MAX_SIZE: u64 = 200 << 20;
+pub const MAX_SIZE: u64 = 200 << 20;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Available {
@@ -121,7 +122,7 @@ fn agent() -> ureq::Agent {
     ureq::Agent::new_with_config(cfg.build())
 }
 
-fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+pub fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
     get_with(url, limit, &mut |_| {})
 }
 
@@ -157,7 +158,7 @@ fn read_all(r: &mut dyn Read, limit: u64, total: u64, progress: &mut dyn FnMut(P
     Ok(Some(buf))
 }
 
-fn get_with(url: &str, limit: u64, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>, String> {
+pub fn get_with(url: &str, limit: u64, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>, String> {
     let mut resp = agent()
         .get(url)
         .header("User-Agent", "mqvpn-gui")
@@ -176,12 +177,26 @@ pub fn check() -> Result<Option<Available>, String> {
     if !enabled() {
         return Ok(None);
     }
+    latest(RELEASE, ASSET)
+}
+
+/// The newest release that is newer than `than` and has `asset` signed.
+pub fn latest(than: &str, asset: &str) -> Result<Option<Available>, String> {
     let body = get(&format!("https://api.github.com/repos/{REPO}/releases/latest"), 4 << 20)?;
-    parse_release(&body, RELEASE)
+    parse_release(&body, than, asset)
+}
+
+/// Only files of this repo's releases.
+pub fn check_origin(a: &Available) -> Result<(), String> {
+    let prefix = format!("https://github.com/{REPO}/releases/download/");
+    if !a.url.starts_with(&prefix) || !a.sig_url.starts_with(&prefix) {
+        return Err("Update-Adresse gehört nicht zu den mqvpn-shiro-Releases".into());
+    }
+    Ok(())
 }
 
 /// The release in GitHub's answer, if it is newer than `than`.
-fn parse_release(body: &[u8], than: &str) -> Result<Option<Available>, String> {
+fn parse_release(body: &[u8], than: &str, asset: &str) -> Result<Option<Available>, String> {
     #[derive(Deserialize)]
     struct Asset {
         name: String,
@@ -197,9 +212,9 @@ fn parse_release(body: &[u8], than: &str) -> Result<Option<Available>, String> {
         return Ok(None);
     }
     let url = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
-    match (url(ASSET), url(&format!("{ASSET}.sig"))) {
+    match (url(asset), url(&format!("{asset}.sig"))) {
         (Some(url), Some(sig_url)) => Ok(Some(Available { tag: r.tag_name, url, sig_url })),
-        _ => Ok(None), // release without a signed desktop package
+        _ => Ok(None), // release without the signed file
     }
 }
 
@@ -210,14 +225,14 @@ pub fn verify_files(pkg: &str, sig: &str) -> Result<(), String> {
     verify(&data, &sig)
 }
 
-fn verify(data: &[u8], sig: &[u8]) -> Result<(), String> {
+pub fn verify(data: &[u8], sig: &[u8]) -> Result<(), String> {
     let key = pubkey().ok_or("kein Update-Schlüssel eingebaut")?;
     ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key)
         .verify(data, sig)
         .map_err(|_| "Signatur ungültig – Update verworfen".to_string())
 }
 
-fn run(cmd: &mut Command) -> Result<String, String> {
+pub fn run(cmd: &mut Command) -> Result<String, String> {
     let o = cmd.output().map_err(|e| format!("{:?}: {e}", cmd.get_program()))?;
     if !o.status.success() {
         return Err(format!("{:?}: {}", cmd.get_program(), String::from_utf8_lossy(&o.stderr).trim()));
@@ -236,10 +251,7 @@ pub fn install(a: &Available, progress: &mut dyn FnMut(Progress)) -> Result<Stri
     if !is_newer(&a.tag, RELEASE) {
         return Err(format!("{} ist nicht neuer als {RELEASE}", a.tag));
     }
-    let prefix = format!("https://github.com/{REPO}/releases/download/");
-    if !a.url.starts_with(&prefix) || !a.sig_url.starts_with(&prefix) {
-        return Err("Update-Adresse gehört nicht zu den mqvpn-shiro-Releases".into());
-    }
+    check_origin(a)?;
     let pkg = get_with(&a.url, MAX_SIZE, progress)?;
     let sig = get(&a.sig_url, 1024)?;
     verify(&pkg, &sig)?;
@@ -335,12 +347,12 @@ mod tests {
         let j = br#"{"tag_name":"99.0.0-exp1","assets":[
             {"name":"mqvpn-shiro-desktop-linux-x86_64.tar.gz","browser_download_url":"https://github.com/ShiroCookie/mqvpn-shiro/releases/download/99.0.0-exp1/a"},
             {"name":"mqvpn-shiro-desktop-linux-x86_64.tar.gz.sig","browser_download_url":"https://github.com/ShiroCookie/mqvpn-shiro/releases/download/99.0.0-exp1/b"}]}"#;
-        let a = parse_release(j, "1.0.0").unwrap().unwrap();
+        let a = parse_release(j, "1.0.0", ASSET).unwrap().unwrap();
         assert_eq!(a.tag, "99.0.0-exp1");
         assert!(a.url.ends_with("/a") && a.sig_url.ends_with("/b"));
-        assert_eq!(parse_release(j, "99.0.0-exp1").unwrap(), None); // not newer
-        assert_eq!(parse_release(j, "").unwrap(), None); // local build
+        assert_eq!(parse_release(j, "99.0.0-exp1", ASSET).unwrap(), None); // not newer
+        assert_eq!(parse_release(j, "", ASSET).unwrap(), None); // local build
         let unsigned = String::from_utf8_lossy(j).replace(".tar.gz.sig", ".tar.gz.txt");
-        assert_eq!(parse_release(unsigned.as_bytes(), "1.0.0").unwrap(), None);
+        assert_eq!(parse_release(unsigned.as_bytes(), "1.0.0", ASSET).unwrap(), None);
     }
 }
