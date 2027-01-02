@@ -70,6 +70,26 @@ ks_family_remove(const char *ipt, const char *ks_chain, const char *ks_comment)
     (void)run_iptables_cmd(del);
 }
 
+/* Append (op "-A"), insert ("-I"), delete ("-D") or look for ("-C") the ACCEPT
+ * for a server address, in its family's chain. Returns iptables' exit status,
+ * -1 if it did not run: "-C" exits with 1 when there is no such rule. */
+static int
+ks_server_rule(const platform_ctx_t *p, const char *op,
+               const struct sockaddr_storage *server)
+{
+    const char *ipt = server->ss_family == AF_INET6 ? KS_IPV6 : KS_IPV4;
+    char dst[INET6_ADDRSTRLEN + 5], addr[INET6_ADDRSTRLEN], port[8];
+    mqvpn_sa_ntop(server, addr, sizeof(addr));
+    snprintf(dst, sizeof(dst), "%s/%d", addr, mqvpn_sa_host_prefix(server));
+    snprintf(port, sizeof(port), "%d", p->server_port);
+    const char *rule[] = {ipt, op,        p->ks_chain, "-p", "udp",    "-d",
+                          dst, "--dport", port,        "-j", "ACCEPT", NULL};
+    /* "-C" prints an error when there is no such rule, which is no error here */
+    helper_opts_t opts = {.stdout_fd = -1, .discard_output = strcmp(op, "-C") == 0};
+    pid_t pid = helper_spawn(rule, opts);
+    return pid < 0 ? -1 : helper_wait_status(pid);
+}
+
 /* Install one family's rules. The chain is complete, DROP included, before
  * OUTPUT jumps to it, so the client's own packets to the server are never
  * caught and nothing else passes in between. */
@@ -78,16 +98,9 @@ ks_family_install(const platform_ctx_t *p, const char *ipt)
 {
     int v6 = (ipt == KS_IPV6);
     int with_server = (v6 == (p->server_addr.ss_family == AF_INET6));
-    char server[INET6_ADDRSTRLEN + 5], addr[INET6_ADDRSTRLEN], port[8];
-    mqvpn_sa_ntop(&p->server_addr, addr, sizeof(addr));
-    snprintf(server, sizeof(server), "%s/%d", addr,
-             mqvpn_sa_host_prefix(&p->server_addr));
-    snprintf(port, sizeof(port), "%d", p->server_port);
 
     const char *chain[] = {ipt, "-N", p->ks_chain, NULL};
     const char *lo[] = {ipt, "-A", p->ks_chain, "-o", "lo", "-j", "ACCEPT", NULL};
-    const char *srv[] = {ipt,    "-A",      p->ks_chain, "-p", "udp",    "-d",
-                         server, "--dport", port,        "-j", "ACCEPT", NULL};
     const char *drop[] = {ipt, "-A", p->ks_chain, "-j", "DROP", NULL};
     const char *jump[] = {ipt,  "-I",      "OUTPUT",    "-j",          p->ks_chain,
                           "-m", "comment", "--comment", p->ks_comment, NULL};
@@ -95,7 +108,7 @@ ks_family_install(const platform_ctx_t *p, const char *ipt)
     /* -N fails on a chain that a firewall reload left without its jump */
     ks_family_remove(ipt, p->ks_chain, p->ks_comment);
     int ok = run_iptables_cmd(chain) == 0 && run_iptables_cmd(lo) == 0 &&
-             (!with_server || run_iptables_cmd(srv) == 0);
+             (!with_server || ks_server_rule(p, "-A", &p->server_addr) == 0);
     for (size_t i = 0; ok && v6 && i < sizeof(KS_ICMP6_LINK) / sizeof(*KS_ICMP6_LINK);
          i++) {
         const char *icmp[] = {ipt,
@@ -143,7 +156,28 @@ setup_killswitch(platform_ctx_t *p)
         return -1;
     }
     p->killswitch_active = 1;
+    p->ks_server = p->server_addr;
     LOG_INF("kill switch enabled (comment=%s)", p->ks_comment);
+    return 0;
+}
+
+int
+killswitch_follow_server(platform_ctx_t *p)
+{
+    if (!p->killswitch_active || mqvpn_sa_same_ip(&p->ks_server, &p->server_addr))
+        return 0;
+    /* Before the chain's DROP; the old one goes only once the new one is in.
+     * An earlier try that could not be undone may have left it in. */
+    if (ks_server_rule(p, "-C", &p->server_addr) != 0 &&
+        ks_server_rule(p, "-I", &p->server_addr) != 0)
+        return -1;
+    /* a delete also fails on a rule that is already gone, which is fine */
+    if (ks_server_rule(p, "-D", &p->ks_server) != 0 &&
+        ks_server_rule(p, "-C", &p->ks_server) != 1) {
+        (void)ks_server_rule(p, "-D", &p->server_addr);
+        return -1;
+    }
+    p->ks_server = p->server_addr;
     return 0;
 }
 
@@ -186,6 +220,8 @@ killswitch_allow_tun(platform_ctx_t *p)
     if (ks_family_ensure(p, KS_IPV4) < 0 ||
         (p->ks_v6_active && ks_family_ensure(p, KS_IPV6) < 0))
         return -1;
+    /* a chain put back is for server_addr, which ks_server may not say yet */
+    if (killswitch_follow_server(p) < 0) return -1;
 
     snprintf(p->ks_tun, sizeof(p->ks_tun), "%s", p->tun.name);
     if (ks_tun_rule(p, KS_IPV4, "-I") < 0 ||

@@ -18,6 +18,7 @@
 #include "dns.h"
 #include "stop_signals.h"
 #include "../common/mgmt_obs.h" /* relative: test targets do not list src/platform/common */
+#include "../common/server_follow.h"
 
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -47,6 +48,7 @@ typedef struct platform_path {
     char iface[IFNAMSIZ];       /* configured name, "" = any; kept across drops */
     int backup;                 /* MQVPN_PATH_FLAG_BACKUP; kept across drops */
     int fd;                     /* -1 = the platform holds no open socket */
+    sa_family_t af;             /* the family fd was opened in */
     struct event *ev;           /* read event; non-NULL implies fd >= 0 */
     mqvpn_path_handle_t handle; /* last successfully registered incarnation */
     void *bind_ctx;             /* current transport ctx; NULL once finalised */
@@ -85,8 +87,9 @@ struct platform_ctx {
     int tun_up;
 
     /* Server address */
-    struct sockaddr_storage server_addr;
+    struct sockaddr_storage server_addr; /* in use, or the next attempt's */
     socklen_t server_addrlen;
+    server_follow_t follow;
 
     /* Split tunneling state */
     int routing_configured;
@@ -131,6 +134,7 @@ struct platform_ctx {
     char ks_chain[32];
     int ks_v6_active;
     char ks_tun[IFNAMSIZ];
+    struct sockaddr_storage ks_server; /* the server address let through */
     char ks_pf_token[24]; /* Darwin pf enable token (pfctl -E); unused on Linux.
                            * Length vs. real token format: verify on macOS. */
 
@@ -178,6 +182,10 @@ void platform_read_rx_stats(const platform_path_t *s, uint64_t *receives,
  * (already logged; the caller exits through its cleanup). */
 int platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
                         const int *backup);
+
+/* server_addr.c — the platform side of common/server_follow.h; pctx is the
+ * platform_ctx_t. */
+extern const server_follow_ops_t platform_server_follow_ops;
 
 /* path_table.c — slot mechanics (its header states what stays out) */
 
@@ -263,6 +271,10 @@ int darwin_pin_socket_to_iface(int fd, const char *ifname, sa_family_t af);
 /* killswitch.c */
 int setup_killswitch(platform_ctx_t *p);
 void cleanup_killswitch(platform_ctx_t *p);
+
+/* Let p->server_addr through in place of the address let through so far; the
+ * block stays up meanwhile. 0 when done or nothing to do, else -1. */
+int killswitch_follow_server(platform_ctx_t *p);
 
 /* linux/killswitch.c — on Linux setup_killswitch() runs once before the
  * first connect and cleanup_killswitch() once at exit; in between only the
