@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lists every Gradle dependency of android/ with the newest stable version ("*" = newer one exists).
 
-Rust: `cargo update --dry-run` and `cargo audit` in wg/ and linux-gui/.
+Rust: `cargo update --dry-run` and `cargo audit` in wg/, linux-gui/ and webui/.
 """
 import concurrent.futures as cf
 import pathlib

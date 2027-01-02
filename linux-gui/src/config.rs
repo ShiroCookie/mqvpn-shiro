@@ -35,6 +35,8 @@ pub struct Settings {
     /// Interfaces the user unticked while auto_new was on.
     pub excluded: Vec<String>,
     pub mqvpn_path: String,
+    /// Where the server's web UI answers, e.g. 192.168.178.5:8444.
+    pub web_ui: String,
     pub tun_name: String,
     /// Split tunnel: networks routed into the tunnel; empty = all traffic.
     pub split_routes: String,
@@ -72,12 +74,21 @@ impl Default for Settings {
             tun_name: "mqvpn0".into(),
             split_routes: String::new(),
             home_nets: String::new(),
+            web_ui: String::new(),
             bypass: String::new(),
             theme: "system".into(),
             kill_switch: false,
             backup: Vec::new(),
         }
     }
+}
+
+/// The browser address of the server's web UI from what was typed; HTTPS only.
+pub fn web_ui_url(typed: &str) -> Option<String> {
+    let t = typed.trim().trim_start_matches("https://").trim_end_matches('/');
+    let ok = !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
+    // just a name or an IPv4 address: the usual port
+    ok.then(|| if t.contains(':') { format!("https://{t}/") } else { format!("https://{t}:8444/") })
 }
 
 pub fn default_mqvpn_path() -> String {
@@ -409,6 +420,14 @@ pub fn save(s: &Settings) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_ui_address() {
+        let u = |s| web_ui_url(s).unwrap_or_default();
+        assert_eq!(u("192.168.178.5"), "https://192.168.178.5:8444/");
+        assert_eq!(u(" https://vpn.local:9000/ "), "https://vpn.local:9000/");
+        assert_eq!(["", "http://x", "a b", "file:///etc", "x/y"].map(u), [""; 5]);
+    }
 
     #[test]
     fn home_nets_and_private_dns_beat_the_local_network() {

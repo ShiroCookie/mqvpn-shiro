@@ -186,3 +186,8 @@ und UDP ASSOCIATE (in C über `mqvpn_client_udp_assoc_attach`). UDP-Test mit Ech
 `python3 lab/speedtest.py [Sekunden] [Verbindungen]`: misst Download und Upload bis zum
 mqvpn-Server (ab 1.7.9, TCP boost an), ohne iperf3 oder offenen Port. `late_path_probe`
 mit `HOLD=1 BOTH_AT_START=1` prüft das Pausieren einer Leitung, das die App dafür nutzt.
+
+## webui_test.sh – die Weboberfläche am echten Server
+
+`lab/webui_test.sh [Ordner für Bilder]`: wer darf zugreifen, Clients anlegen/verbinden/löschen, neuer Schlüssel, Neustart, INI unverändert, dann
+Bedienung in Chromium (Desktop, Handy, 320 px). Vorher `cargo build` in `webui/`. `QR_PY=` = Python mit `zxing-cpp` liest den QR-Code gegen.

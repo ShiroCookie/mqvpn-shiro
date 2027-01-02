@@ -84,3 +84,23 @@ Dafür am Server:
    keine Privacy-Adresse).
 4. App: Einstellungen → Network → „Prefer IPv6 to the server“. Kommt über IPv6 keine Antwort, nimmt die Leitung
    nach 2 s wieder IPv4. Der Linux-Client macht das ab 1.7.8 von selbst.
+
+## WebUI: Clients, QR-Codes und Stats im Browser
+
+Im Container, als root:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/ShiroCookie/mqvpn-shiro/main/homelab/mqvpn-webui-install.sh
+bash mqvpn-webui-install.sh --host vpn.example.org:443   # so erreichen die Geräte den Server von außen
+```
+
+Am Ende stehen Adresse (`https://IP-des-Containers:8444`) und Passwort da. Der Browser warnt einmal vor dem eigenen
+Zertifikat; der Installer zeigt den Fingerabdruck zum Vergleichen.
+
+- Erreichbar nur aus dem Heimnetz und (abschaltbar) durch den Tunnel. Andere Absender werden sofort getrennt, Aufrufe über einen
+  Proxy wie Caddy abgelehnt. Port 8444 im Router trotzdem nicht freigeben.
+- Clients anlegen und löschen wirkt sofort und steht in `/etc/mqvpn/server.conf`; der Rest der Datei bleibt, wie er ist. Die
+  vorige Fassung liegt als `server.conf.webui.bak` daneben.
+- Fehlt `[Control] Listen`, ergänzt der Installer `127.0.0.1:9090` und fragt vor dem einen Neustart des Servers.
+- Der Update-Knopf nimmt nur signierte Releases und stellt den alten Server wieder her, wenn der neue nicht startet.
+- `--off`, `--on`, `--reset-password`, `--remove` tun, was sie sagen.

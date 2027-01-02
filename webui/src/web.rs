@@ -296,15 +296,14 @@ impl Web {
                 continue;
             };
             let peer = local::plain(from.ip());
-            if !self.local(peer) || OPEN.fetch_add(1, Ordering::SeqCst) >= MAX_CONNS {
-                if self.local(peer) {
-                    OPEN.fetch_sub(1, Ordering::SeqCst);
-                }
+            // only this thread adds
+            if !self.local(peer) || OPEN.load(Ordering::SeqCst) >= MAX_CONNS {
                 continue; // closes it without a word
             }
-            let (w, tls) = (self.clone(), tls.clone());
+            OPEN.fetch_add(1, Ordering::SeqCst);
+            let (count, w, tls) = (Count, self.clone(), tls.clone());
             std::thread::spawn(move || {
-                let _count = Count;
+                let _count = count;
                 let _ = w.connection(tcp, peer, tls);
             });
         }

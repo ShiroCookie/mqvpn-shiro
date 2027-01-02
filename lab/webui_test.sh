@@ -101,5 +101,7 @@ ok "$(grep -c "gemeinsam\|mqvpn://" "$T/web.log" "$T/helper.log" | grep -vc ":0"
 echo "== Aufwand"
 c() { awk '{print $14+$15}' /proc/$WPID/stat; }; a=$(c); sleep 10
 echo "     Web-Teil ohne offene Seite: $(( $(c) - a )) CPU-Ticks in 10 s, $(awk '/VmRSS/{print $2}' /proc/$WPID/status) KB RAM"
+s() { awk '{print $14+$15}' /proc/$SPID/stat; }; a=$(c); a2=$(s); for _ in 1 2 3 4 5; do call ls 127.0.0.1 overview >/dev/null; sleep 2; done
+echo "     mit offener Übersicht (5 Abfragen in 10 s): Web-Teil $(( $(c) - a )), Server $(( $(s) - a2 )) CPU-Ticks"
 [ $FAIL = 0 ] && echo "alles ok" || { echo "FEHLER"; tail -n 5 "$T/web.log" "$T/helper.log" "$T/server.log" "$T/client.log"; }
 exit $FAIL

@@ -26,6 +26,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
 |---|---|
 | Upstream-Code + eigene Commits | Android: Session-Historie, Live-Stats + Trennen in der Benachrichtigung, DNS-Feld + MTU-Wahl, Netze am VPN vorbei, eingebauter SOCKS5-Proxy für Hotspot-Geräte (`app/proxy/`), nativer TUN-Pfad, ACK-Schalter, WLAN/Mobilfunk-Statistik – siehe `ANDROID-EXPERIMENTAL.md` |
 | `homelab/` | Server-Installation im Proxmox-LXC, Zertifikats-Sync von Caddy |
+| `webui/` | Weboberfläche des Servers (Rust + reines HTML/JS), nur lokal erreichbar |
 | `lab/` | Latenz-Labor (netns, UDP-Delay-Relay statt netem), Maven-Retry-Spiegel |
 | `extras/5g-proxy-pro/` | Patches für 5G Proxy Pro (Hotspot-Proxy durch den VPN-Tunnel) |
 | `android/tabconnect/` | Tablet-App „mqvpn Connect“ (`org.mqvpn.tabconnect`, seit 1.5.2): erkennt den Handy-Hotspot per WireGuard-Handshake (Probe-Tunnel nur 10.66.66.1, dann voller Tunnel), verbindet selbst, Statistik; Logik rein in `Connector.kt`. Release hat dadurch zwei APKs → Obtainium-Filter `^mqvpn-[0-9]` (Handy) / `^mqvpn-connect-` (Tablet). Noch nie auf einem Gerät gelaufen; siehe README dort |
@@ -104,11 +105,13 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   „im Tunnel“, solange nichts steht; „Der Server antwortet nicht“, wenn noch nie eine Verbindung stand.
   IPv6-Test: der Container hat keins, `lab/ipv6_vm_test.sh` startet dafür eine VM (`virtme-ng`, Ping nur mit `-I <tun>` werten, sonst antwortet
   der Server auch ohne Tunnel).
-- **WebUI für den Server: Plan und Bauauftrag in `docs/webui-plan.md`, noch nicht gebaut** (02.01.2027). Clients und Statistik sehen, Clients anlegen und
-  entfernen ohne die INI, je Client mqvpn://-Link und QR-Code. Vorhanden: Control-API (`add_user`, `remove_user`, `list_users`, `get_stats`,
-  `get_status`), Link (`show_link.c`), QR (`qr_term.c`). Vorgaben: eigener Port,
-  Anmeldung mit Passwort, nur lokal erreichbar und nie aus dem Internet (Absender prüfen, nicht nur die Bind-Adresse), Update-Knopf für den
-  Server, Änderungen dauerhaft in die INI, Statistik nur abfragen, solange die Seite offen ist.
+- **WebUI für den Server** (02.01.2027, `webui/`, Plan `docs/webui-plan.md`): ein Programm, zwei Rollen. `serve` ohne Rechte (HTTPS 8444, Stats aus der
+  Control-API, Anmeldung Argon2id), `helper` als root (Unix-Socket, feste Befehle: INI `[Auth] User`, Link per `mqvpn --show-link`, Update). Zugriff:
+  nur Absender aus einem direkt angeschlossenen privaten Netz oder dem Tunnel, sonst zu vor TLS (`local.rs`); Proxy-Header werden abgewiesen.
+  Neuer Schlüssel = `remove_user` + `add_user`, `add_user` allein lässt alte Sitzungen offen. `linux-gui/src/update.rs` wird mitkompiliert.
+  Release signiert jetzt auch `mqvpn-linux-x86_64` und `mqvpn-webui-linux-x86_64`; der Update-Knopf geht erst ab einem Release mit beiden.
+  Installer `homelab/mqvpn-webui-install.sh`, Test `lab/webui_test.sh`. `PrivateDevices` startet nicht in jedem Container, der Installer nimmt
+  dann nur das heraus. Später: dieselbe Oberfläche für mqvpn als Client-Dienst (Grundlage `mqvpnctl`).
 - **Linux unterwegs im gleichen Adressbereich wie zu Hause, WLAN-Wechsel, DNS** (02.01.2027, `claude/linux-lan-dns`): Drei Fehler.
   (1) Mit nur einer Leitung handelt der Client kein Multipath aus; nach kurzem WLAN-Verlust blieb die neu angelegte Leitung `pending`, der
   Tunnel war tot bis zum Idle-Timeout (1.7.9: über 1 min). `tick_revive_conn` verbindet dann sofort neu, `add_path` zieht einen wartenden

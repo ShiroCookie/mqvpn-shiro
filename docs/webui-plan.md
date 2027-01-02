@@ -1,5 +1,7 @@
 # Bauauftrag: WebUI für den mqvpn-Server
 
+**Stand 02.01.2027:** gebaut (`webui/`, `homelab/mqvpn-webui-install.sh`). Offen: Client als Dienst.
+
 Dieses Dokument ist Plan und Prompt zugleich: Wer es umsetzt, hat hier Ziel, Vorgaben, Aufbau, Reihenfolge und Prüfungen.
 
 ## Ziel

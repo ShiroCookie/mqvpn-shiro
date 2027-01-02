@@ -62,6 +62,7 @@ pub struct MainView {
     mqvpn_path: Entity<InputState>,
     split_routes: Entity<InputState>,
     home_nets: Entity<InputState>,
+    web_ui: Entity<InputState>,
     bypass: Entity<InputState>,
     link: Entity<InputState>,
     /// Result of the last link import (text, ok).
@@ -132,6 +133,7 @@ impl MainView {
         let link = input("", "mqvpn://… vom Server (sudo mqvpn-server-info) – leer = aus der Zwischenablage", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
         let home_nets = input(&s.home_nets, "z. B. 192.168.178.0/24", false, window, cx);
+        let web_ui = input(&s.web_ui, "z. B. 192.168.178.5:8444", false, window, cx);
 
         let mut subs = vec![
             cx.observe(&app, |v, _, cx| {
@@ -146,7 +148,7 @@ impl MainView {
             }),
         ];
         // typing shows or hides the bar with "Übernehmen" at once
-        for e in [&server, &key, &server_name, &pin, &dns, &mqvpn_path, &split_routes, &home_nets, &bypass] {
+        for e in [&server, &key, &server_name, &pin, &dns, &mqvpn_path, &split_routes, &home_nets, &bypass, &web_ui] {
             subs.push(cx.observe(e, |_, _, cx| cx.notify()));
         }
         apply_theme(&s.theme, Some(window), cx);
@@ -161,6 +163,7 @@ impl MainView {
             mqvpn_path,
             split_routes,
             home_nets,
+            web_ui,
             bypass,
             link,
             link_msg: None,
@@ -217,6 +220,7 @@ impl MainView {
         s.mqvpn_path = v(&self.mqvpn_path);
         s.split_routes = v(&self.split_routes);
         s.home_nets = v(&self.home_nets);
+        s.web_ui = v(&self.web_ui);
         s.bypass = v(&self.bypass);
         s
     }
@@ -358,6 +362,16 @@ impl MainView {
                 )
                 .when_some(button, |d, b| d.child(div().flex_none().child(b))),
         )
+    }
+
+    /// Opens the server's web UI in the browser and remembers its address.
+    fn open_web_ui(&mut self, cx: &mut Context<Self>) {
+        let typed = self.web_ui.read(cx).value().trim().to_string();
+        let Some(url) = crate::config::web_ui_url(&typed) else { return };
+        self.settings.web_ui = typed;
+        let s = self.settings.clone();
+        self.app.update(cx, |a, cx| a.set_settings(s, false, cx));
+        cx.open_url(&url);
     }
 
     fn export(&mut self, cx: &mut Context<Self>) {
@@ -1199,6 +1213,15 @@ impl MainView {
                             .child(theme_seg("th-light", "icons/sun.svg", "Hell", "light", &self.settings.theme))
                             .child(theme_seg("th-dark", "icons/moon.svg", "Dunkel", "dark", &self.settings.theme)),
                     ),
+            )
+            .child(
+                h_flex().gap_3().items_end().child(Self::field("Adresse der Server-Oberfläche", &self.web_ui, cx)).child(
+                    Button::new("web-ui")
+                        .outline()
+                        .label("Server verwalten")
+                        .disabled(crate::config::web_ui_url(&self.web_ui.read(cx).value()).is_none())
+                        .on_click(cx.listener(|v, _, _, cx| v.open_web_ui(cx))),
+                ),
             )
             .child(Self::field("mqvpn-Programm", &self.mqvpn_path, cx))
             .child(div().text_xs().text_color(t.muted_foreground).whitespace_normal().child(if crate::update::RELEASE.is_empty() {

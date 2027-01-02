@@ -29,6 +29,7 @@ Drei Reiter:
   während des Verbindens/Neuverbindens; das lokale Netz ist dann nicht erreichbar. Schließt sich
   mit Split-Tunnel und Ausnahmen aus (die GUI verweigert die Kombination). Braucht `iptables`
   und `ip6tables`.
+- **Server verwalten** (Einstellungen): öffnet die Weboberfläche des Servers im Browser (`homelab/mqvpn-webui-install.sh`).
 - **Auto-Update** (nur Release-Builds mit Signatur-Schlüssel): prüft 10 s nach dem Start und dann
   alle 6 h das neueste Release von `ShiroCookie/mqvpn-shiro`, sofort mit *Nach Updates suchen* in den Einstellungen. Ist es neuer und hat ein signiertes
   Desktop-Paket, erscheint oben „Update verfügbar“ mit *Jetzt aktualisieren*. Der Root-Helfer lädt
