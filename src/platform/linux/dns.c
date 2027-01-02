@@ -322,6 +322,20 @@ mqvpn_dns_apply(mqvpn_dns_t *dns)
 }
 
 void
+mqvpn_dns_refresh(mqvpn_dns_t *dns)
+{
+    if (!dns->active || !dns->resolv_conf_written) return;
+    if (access(dns->resolv_path, F_OK) < 0 || resolv_is_leftover(dns)) return;
+    if (dns->use_resolvectl && resolv_uses_resolved(dns->resolv_path)) return;
+
+    LOG_INF("dns: another program rewrote %s, setting our servers again",
+            dns->resolv_path);
+    dns->resolv_conf_written = 0;
+    dns_lock_release(dns); /* apply_resolv_conf takes it again */
+    if (apply_resolv_conf(dns) < 0 && !dns->use_resolvectl) dns->active = 0;
+}
+
+void
 mqvpn_dns_restore(mqvpn_dns_t *dns)
 {
     if (!dns->active) return;
@@ -330,6 +344,15 @@ mqvpn_dns_restore(mqvpn_dns_t *dns)
     if (dns->use_resolvectl) restore_resolvectl(dns);
     if (!dns->resolv_conf_written) return;
     dns->resolv_conf_written = 0;
+
+    /* Another program (NetworkManager after a Wi-Fi change) wrote it since:
+     * that is the newer file, keep it. */
+    if (access(dns->resolv_path, F_OK) == 0 && !resolv_is_leftover(dns)) {
+        dns->restore_failed = 0;
+        dns_backup_discard(dns);
+        dns_lock_release(dns);
+        return;
+    }
 
     /* A failure leaves the backup for the next start to restore from. */
     dns->restore_failed = copy_file(dns->backup_path, dns->resolv_path) < 0;

@@ -87,6 +87,7 @@ int
 netmon_platform_pre_scan(platform_ctx_t *p)
 {
     server_pin_refresh(p, 0); /* a new route sends no event we listen to */
+    mqvpn_dns_refresh(&p->dns); /* NetworkManager rewrites it with the Wi-Fi */
     return 0; /* netlink signals overflow (ENOBUFS); no timer-driven resync */
 }
 

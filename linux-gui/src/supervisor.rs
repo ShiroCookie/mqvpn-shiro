@@ -42,6 +42,8 @@ pub enum Cmd {
 pub enum Event {
     Status { state: State, paths: Vec<String>, msg: String },
     Log { line: String },
+    /// The update's download, a few times a second.
+    UpdateProgress { progress: crate::update::Progress },
     /// Result of Cmd::Update: the installed tag, or why it failed.
     Updated { ok: bool, tag: String, msg: String },
 }
@@ -184,6 +186,7 @@ pub fn line_from_log(line: &str) -> Option<(String, LineNews)> {
 
 enum Msg {
     Cmd(Cmd),
+    UpdateProgress(crate::update::Progress),
     UpdateDone(String, Result<String, String>),
     /// Addresses of this server setting (empty: not found).
     ServerIps(String, Vec<std::net::IpAddr>),
@@ -238,10 +241,10 @@ const BYPASS_CHECK: Duration = Duration::from_secs(5);
 const ROUTE_CHECK: Duration = Duration::from_secs(10);
 
 impl Sup {
-    /// Split tunnel: put the configured networks on the TUN device.
+    /// Put the configured networks (split tunnel, home networks) on the TUN device.
     fn apply_routes(&mut self, why: &str) {
         let Some(s) = self.settings.clone() else { return };
-        let nets = s.split_nets();
+        let nets = s.tunnel_nets();
         if nets.is_empty() {
             return;
         }
@@ -452,7 +455,7 @@ impl Sup {
             Some(p) => {
                 let reason = restart_reason(&s, &list, &p.paths);
                 if self.state == State::Connected && self.routes_checked.elapsed() >= ROUTE_CHECK {
-                    let nets = s.split_nets();
+                    let nets = s.tunnel_nets();
                     self.routes_checked = Instant::now();
                     if !nets.is_empty() && !routes::present(&nets, &s.tun_name) {
                         self.apply_routes("erneuert");
@@ -546,10 +549,13 @@ impl Sup {
                 self.log(format!("[mqvpn-gui] Update auf {} wird geladen und geprüft …", update.tag));
                 let tx = self.tx.clone();
                 std::thread::spawn(move || {
-                    let r = crate::update::install(&update);
+                    let r = crate::update::install(&update, &mut |p| {
+                        let _ = tx.send(Msg::UpdateProgress(p));
+                    });
                     let _ = tx.send(Msg::UpdateDone(update.tag.clone(), r));
                 });
             }
+            Msg::UpdateProgress(progress) => self.send(&Event::UpdateProgress { progress }),
             Msg::UpdateDone(tag, r) => {
                 let ev = match r {
                     Ok(t) => {

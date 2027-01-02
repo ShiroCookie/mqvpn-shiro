@@ -720,6 +720,51 @@ test_apply_creates_marker(void)
     unlink(backup_path);
 }
 
+/* NetworkManager rewrites resolv.conf when the Wi-Fi reconnects: our servers
+ * come back, and a stop leaves its newer file, not the one from the start. */
+static void
+test_refresh_after_foreign_rewrite(void)
+{
+    char resolv_path[] = "/tmp/test_dns_resolv_XXXXXX";
+    char backup_path[] = "/tmp/test_dns_backup_XXXXXX";
+    close(mkstemp(resolv_path));
+    close(mkstemp(backup_path));
+    unlink(backup_path);
+    write_file(resolv_path, "nameserver 192.168.1.1\n");
+
+    mqvpn_dns_t dns;
+    mqvpn_dns_init(&dns);
+    dns.resolv_path = resolv_path;
+    dns.backup_path = backup_path;
+    mqvpn_dns_add_server(&dns, "1.1.1.1");
+    mqvpn_dns_refresh(&dns); /* not applied: no-op */
+    ASSERT_EQ_INT(mqvpn_dns_apply(&dns), 0, "apply");
+    mqvpn_dns_refresh(&dns); /* untouched: no-op */
+
+    char buf[512];
+    read_file(backup_path, buf, sizeof(buf));
+    ASSERT_TRUE(strstr(buf, "192.168.1.1") != NULL, "backup kept by a no-op refresh");
+
+    write_file(resolv_path, "nameserver 192.168.7.7\n");
+    mqvpn_dns_refresh(&dns);
+    ASSERT_TRUE(dns.lock_fd >= 0, "lock held after refresh");
+    read_file(resolv_path, buf, sizeof(buf));
+    ASSERT_TRUE(strstr(buf, "nameserver 1.1.1.1") != NULL, "our server is back");
+    mqvpn_dns_restore(&dns);
+    read_file(resolv_path, buf, sizeof(buf));
+    ASSERT_EQ_STR(buf, "nameserver 192.168.7.7\n", "the newer file is restored");
+
+    ASSERT_EQ_INT(mqvpn_dns_apply(&dns), 0, "apply again");
+    write_file(resolv_path, "nameserver 192.168.8.8\n");
+    mqvpn_dns_restore(&dns); /* rewritten just before the stop */
+    read_file(resolv_path, buf, sizeof(buf));
+    ASSERT_EQ_STR(buf, "nameserver 192.168.8.8\n", "a foreign file is left alone");
+    ASSERT_EQ_INT(dns.lock_fd, -1, "lock released");
+
+    unlink(resolv_path);
+    unlink(backup_path);
+}
+
 static void
 test_init_defaults(void)
 {
@@ -1171,6 +1216,7 @@ main(void)
     test_restore_in_read_only_dir_empties_backup();
     test_restore_stale_noop();
     test_apply_creates_marker();
+    test_refresh_after_foreign_rewrite();
     test_init_defaults();
     test_add_server_content();
     test_resolvectl();

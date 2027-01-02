@@ -61,6 +61,7 @@ pub struct MainView {
     dns: Entity<InputState>,
     mqvpn_path: Entity<InputState>,
     split_routes: Entity<InputState>,
+    home_nets: Entity<InputState>,
     bypass: Entity<InputState>,
     link: Entity<InputState>,
     /// Result of the last link import (text, ok).
@@ -130,6 +131,7 @@ impl MainView {
         let bypass = input(&s.bypass, "z. B. WireGuard-Endpoint: wg.example.de, 203.0.113.50", false, window, cx);
         let link = input("", "mqvpn://… vom Server (sudo mqvpn-server-info) – leer = aus der Zwischenablage", false, window, cx);
         let split_routes = input(&s.split_routes, "leer = gesamter Verkehr · z. B. 192.168.178.0/24, 10.20.0.0/16", false, window, cx);
+        let home_nets = input(&s.home_nets, "z. B. 192.168.178.0/24", false, window, cx);
 
         let mut subs = vec![
             cx.observe(&app, |v, _, cx| {
@@ -144,7 +146,7 @@ impl MainView {
             }),
         ];
         // typing shows or hides the bar with "Übernehmen" at once
-        for e in [&server, &key, &server_name, &pin, &dns, &mqvpn_path, &split_routes, &bypass] {
+        for e in [&server, &key, &server_name, &pin, &dns, &mqvpn_path, &split_routes, &home_nets, &bypass] {
             subs.push(cx.observe(e, |_, _, cx| cx.notify()));
         }
         apply_theme(&s.theme, Some(window), cx);
@@ -158,6 +160,7 @@ impl MainView {
             dns,
             mqvpn_path,
             split_routes,
+            home_nets,
             bypass,
             link,
             link_msg: None,
@@ -213,6 +216,7 @@ impl MainView {
         s.dns = v(&self.dns);
         s.mqvpn_path = v(&self.mqvpn_path);
         s.split_routes = v(&self.split_routes);
+        s.home_nets = v(&self.home_nets);
         s.bypass = v(&self.bypass);
         s
     }
@@ -295,7 +299,11 @@ impl MainView {
     fn render_update(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = cx.theme();
         let (text, button): (String, Option<Button>) = match (&self.update_state, &self.update) {
-            (UpdateState::Installing, _) => ("Update wird geladen, geprüft und installiert …".into(), None),
+            (UpdateState::Installing(None), _) => ("Update wird vorbereitet …".into(), None),
+            (UpdateState::Installing(Some(p)), _) if p.fraction() == Some(1.0) => {
+                ("Update geladen, wird geprüft und installiert …".into(), None)
+            }
+            (UpdateState::Installing(Some(p)), _) => (format!("Update wird geladen: {}", p.text()), None),
             (UpdateState::Installed(tag), _) => (
                 format!("Update auf {tag} installiert – neu starten, um es zu nutzen."),
                 Some(Button::new("upd-restart").primary().label("Neu starten").on_click(cx.listener(|v, _, _, cx| v.restart(cx)))),
@@ -316,6 +324,11 @@ impl MainView {
             (UpdateState::Idle, None) => return None,
         };
         let failed = matches!(self.update_state, UpdateState::Failed(_));
+        let accent: Hsla = rgb(0x6366f1).into();
+        let bar = match &self.update_state {
+            UpdateState::Installing(Some(p)) => p.fraction(),
+            _ => None,
+        };
         Some(
             h_flex()
                 .gap_3()
@@ -325,7 +338,24 @@ impl MainView {
                 .rounded_xl()
                 .bg(if failed { t.warning.opacity(0.12) } else { Hsla::from(rgb(0x6366f1)).opacity(0.1) })
                 .child(Self::icon("icons/download.svg", 16., if failed { t.warning } else { rgb(0x6366f1).into() }))
-                .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(text))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1p5()
+                        .child(div().text_sm().whitespace_normal().child(text))
+                        .when_some(bar, |d, f| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.))
+                                    .rounded_sm()
+                                    .overflow_hidden()
+                                    .bg(accent.opacity(0.2))
+                                    .child(div().h_full().w(relative(f)).bg(accent)),
+                            )
+                        }),
+                )
                 .when_some(button, |d, b| d.child(div().flex_none().child(b))),
         )
     }
@@ -1012,6 +1042,7 @@ impl MainView {
         let t = cx.theme();
         let (hint, hint_col) = self.split_hint(cx);
         let (bhint, bhint_col) = self.bypass_hint(cx);
+        let (hhint, hhint_col) = self.home_hint(cx);
 
         let sched = |id: &'static str, label: &str, value: &'static str, cur: &str| {
             Self::seg(id, None, label, cur == value, cx).on_click(cx.listener(move |v, _, _, cx| {
@@ -1141,6 +1172,12 @@ impl MainView {
                     .gap_1p5()
                     .child(Self::field("Nur diese Netze durch den Tunnel (Split-Tunnel)", &self.split_routes, cx))
                     .child(div().text_xs().text_color(hint_col).whitespace_normal().child(hint)),
+            )
+            .child(
+                v_flex()
+                    .gap_1p5()
+                    .child(Self::field("Heimnetz immer durch den Tunnel", &self.home_nets, cx))
+                    .child(div().text_xs().text_color(hhint_col).whitespace_normal().child(hhint)),
             )
             .child(
                 v_flex()
@@ -1301,6 +1338,28 @@ impl MainView {
             }
         }
         (msg, t.muted_foreground)
+    }
+
+    fn home_hint(&self, cx: &App) -> (String, Hsla) {
+        let t = cx.theme();
+        let nets = match crate::routes::parse_list(&self.home_nets.read(cx).value()) {
+            Err(e) => return (e, t.danger),
+            Ok(n) => n,
+        };
+        if !self.split_routes.read(cx).value().trim().is_empty() {
+            return ("Mit Split-Tunnel ohne Wirkung: dort zählt die Liste darüber".into(), t.muted_foreground);
+        }
+        if nets.is_empty() {
+            return (
+                "Nötig, wenn das fremde WLAN dieselben Adressen hat wie dein Netz zu Hause – sonst landen Zugriffe im fremden Netz".into(),
+                t.muted_foreground,
+            );
+        }
+        let list = nets.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
+        (
+            format!("{list} geht immer in den Tunnel. Geräte mit diesen Adressen im WLAN vor Ort sind dann nicht erreichbar."),
+            t.muted_foreground,
+        )
     }
 
     fn bypass_hint(&self, cx: &App) -> (String, Hsla) {

@@ -38,6 +38,9 @@ pub struct Settings {
     pub tun_name: String,
     /// Split tunnel: networks routed into the tunnel; empty = all traffic.
     pub split_routes: String,
+    /// Home networks that go through the tunnel even when the local network has
+    /// the same addresses (whole traffic mode; split mode lists its own).
+    pub home_nets: String,
     /// Never through the tunnel: IPs, networks, host names (e.g. a WireGuard endpoint).
     pub bypass: String,
     /// "system", "light" or "dark".
@@ -68,6 +71,7 @@ impl Default for Settings {
             mqvpn_path: if crate::embedded::available() { String::new() } else { default_mqvpn_path() },
             tun_name: "mqvpn0".into(),
             split_routes: String::new(),
+            home_nets: String::new(),
             bypass: String::new(),
             theme: "system".into(),
             kill_switch: false,
@@ -161,6 +165,14 @@ impl Settings {
                 }
             }
         }
+        match routes::parse_list(&self.home_nets) {
+            Err(e) => p.push(format!("Heimnetz: {e}")),
+            Ok(nets) => {
+                if let Some(n) = self.server_ip().and_then(|ip| nets.into_iter().find(|n| n.contains(&ip))) {
+                    p.push(format!("Heimnetz: {n} enthält die Server-Adresse – das ergäbe eine Schleife"));
+                }
+            }
+        }
         match crate::bypass::parse_list(&self.bypass) {
             Err(e) => p.push(format!("Ausnahmen: {e}")),
             Ok(list) => {
@@ -183,6 +195,25 @@ impl Settings {
     /// Networks for the split tunnel; empty when the whole traffic goes through.
     pub fn split_nets(&self) -> Vec<routes::Net> {
         routes::parse_list(&self.split_routes).unwrap_or_default()
+    }
+
+    /// Networks the helper routes into the tunnel. Split mode: the listed ones.
+    /// Otherwise mqvpn sets 0.0.0.0/1 + 128.0.0.0/1, but the local network's own
+    /// route is more specific: the home networks need one that beats it, and so
+    /// does a private DNS server (192.168.178.1 is the local router as well).
+    pub fn tunnel_nets(&self) -> Vec<routes::Net> {
+        let split = self.split_nets();
+        if !split.is_empty() {
+            return split;
+        }
+        let mut nets = routes::parse_list(&self.home_nets).unwrap_or_default();
+        for d in self.effective_dns() {
+            let Ok(ip) = d.parse::<std::net::Ipv4Addr>() else { continue };
+            if ip.is_private() && !nets.iter().any(|n| n.contains(&ip.into())) {
+                nets.push(routes::Net { addr: ip.into(), prefix: 32 });
+            }
+        }
+        nets
     }
 
     /// DNS servers to set. In split mode only those inside the routed
@@ -378,6 +409,24 @@ pub fn save(s: &Settings) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_nets_and_private_dns_beat_the_local_network() {
+        let nets = |s: &Settings| s.tunnel_nets().iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let mut s = Settings::default();
+        assert!(nets(&s).is_empty()); // public DNS only: nothing to add
+        s.dns = "192.168.178.1, 1.1.1.1".into();
+        assert_eq!(nets(&s), ["192.168.178.1/32"]);
+        s.home_nets = "192.168.178.0/24".into();
+        assert_eq!(nets(&s), ["192.168.178.0/24"]);
+        assert!(!s.to_ini(&[]).contains("ManageRoutes"));
+        s.split_routes = "10.20.0.0/16".into();
+        assert_eq!(nets(&s), ["10.20.0.0/16"]);
+        s.server = "192.168.178.5:443".into();
+        assert!(s.problems().iter().any(|p| p.starts_with("Heimnetz:")));
+        // settings from before the field
+        assert_eq!(serde_json::from_str::<Settings>(r#"{"server":"a:1"}"#).unwrap().home_nets, "");
+    }
 
     fn s() -> Settings {
         Settings {

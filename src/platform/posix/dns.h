@@ -40,6 +40,9 @@ int mqvpn_dns_apply(mqvpn_dns_t *dns);
 
 /* Restore original resolv.conf from backup. */
 void mqvpn_dns_restore(mqvpn_dns_t *dns);
+/* Linux: put our servers back when another program (NetworkManager) rewrote
+ * resolv.conf; its version becomes the backup. Cheap, for a periodic call. */
+void mqvpn_dns_refresh(mqvpn_dns_t *dns);
 
 /* Whether a backup file exists. On its own this does not mean a crash. */
 int mqvpn_dns_has_stale_backup(const mqvpn_dns_t *dns);

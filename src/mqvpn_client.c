@@ -380,6 +380,7 @@ struct mqvpn_client_s {
     int reconnect_attempts;
     int reconnect_pass_attempts; /* failed since the delay last doubled */
     int reconnect_delay_steps;   /* times the delay has doubled */
+    int dial_at_once;            /* the next retry waits no delay (tick_revive_conn) */
     uint64_t reconnect_scheduled_us;
     /* prepare_connect was called and mqvpn_client_connect_ready() has not
      * answered: the retry waits, even past reconnect_scheduled_us. */
@@ -1272,7 +1273,8 @@ client_next_dial_path(const mqvpn_client_t *c)
 static int
 client_arm_reconnect_timer(mqvpn_client_t *c)
 {
-    int delay = client_reconnect_delay_sec(c);
+    int delay = c->dial_at_once ? 0 : client_reconnect_delay_sec(c);
+    c->dial_at_once = 0;
     c->reconnect_attempts++;
     /* One step per pass over the server's addresses: with one address that
      * is every attempt. A list of another size changes the pass under way
@@ -4544,6 +4546,14 @@ mqvpn_client_add_path(mqvpn_client_t *c, const mqvpn_path_desc_t *desc,
     path_event_ctx_t add_ctx = {.now_us = client_now_us(c)};
     path_on_event(c, p, PATH_EVENT_ADD, &add_ctx);
 
+    /* The retries so far had no path to dial on: do not sit out their delay. */
+    if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us) {
+        int attached = 0;
+        for (int i = 0; i < c->n_paths; i++)
+            attached += c->paths[i].transport_attached;
+        if (attached == 1) c->reconnect_scheduled_us = add_ctx.now_us;
+    }
+
     if (outcome) *outcome = MQVPN_ADD_PATH_OK;
     if (c->multipath_ready && c->config.multipath && c->conn && !c->hold_extra_paths) {
         activate_pending_paths(c);
@@ -5862,6 +5872,35 @@ tick_reconnect(mqvpn_client_t *c)
     }
 }
 
+/* ─── Tick: a connection whose only path went away ─── */
+
+/* Without multipath a connection lives and dies with its first path. When that
+ * one was dropped (Wi-Fi lost its address) and the platform adds it again, the
+ * new path can never join: it stayed PENDING and nothing got through until the
+ * idle timeout. Dial again on it instead. */
+static void
+tick_revive_conn(mqvpn_client_t *c)
+{
+    if (c->shutting_down || c->state != MQVPN_STATE_ESTABLISHED || !c->engine ||
+        !c->conn || c->conn->close_requested || c->conn->closing)
+        return;
+    if (c->multipath_ready && c->config.multipath) return;
+
+    const path_entry_t *fresh = NULL;
+    for (int i = 0; i < c->n_paths; i++) {
+        /* A dropped path still counts as live in xquic, but has no socket. */
+        if (!c->paths[i].transport_attached) continue;
+        if (c->paths[i].xquic_path_live) return;
+        if (c->paths[i].state == PATH_LC_PENDING) fresh = &c->paths[i];
+    }
+    if (!fresh) return;
+
+    LOG_I(c, "the connection lost its only path; reconnecting on %s", fresh->name);
+    c->dial_at_once = 1;
+    c->conn->close_requested = 1;
+    xqc_h3_conn_close(c->engine, &c->conn->cid);
+}
+
 /* ─── Tick: handshake stall watchdog ─── */
 
 static void
@@ -6030,6 +6069,7 @@ mqvpn_client_tick(mqvpn_client_t *c)
     ASSERT_TICK_THREAD(c);
 
     tick_handshake_watchdog(c);
+    tick_revive_conn(c);
     tick_path_id_watchdog(c);
     tick_path_peer(c, client_now_us(c)); /* before xquic resends */
     if (c->wg) wg_gw_tick(c->wg, client_now_us(c));

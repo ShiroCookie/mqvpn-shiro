@@ -104,6 +104,16 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   „im Tunnel“, solange nichts steht; „Der Server antwortet nicht“, wenn noch nie eine Verbindung stand.
   IPv6-Test: der Container hat keins, `lab/ipv6_vm_test.sh` startet dafür eine VM (`virtme-ng`, Ping nur mit `-I <tun>` werten, sonst antwortet
   der Server auch ohne Tunnel).
+- **Linux unterwegs im gleichen Adressbereich wie zu Hause, WLAN-Wechsel, DNS** (02.01.2027, `claude/linux-lan-dns`): Drei Fehler.
+  (1) Mit nur einer Leitung handelt der Client kein Multipath aus; nach kurzem WLAN-Verlust blieb die neu angelegte Leitung `pending`, der
+  Tunnel war tot bis zum Idle-Timeout (1.7.9: über 1 min). `tick_revive_conn` verbindet dann sofort neu, `add_path` zieht einen wartenden
+  Neuversuch vor. Falle: eine verworfene Leitung behält `xquic_path_live=1`, maßgeblich ist `transport_attached`. (2) NetworkManager ohne
+  systemd-resolved überschreibt resolv.conf: `mqvpn_dns_refresh` (alle 3 s) setzt sie neu, `mqvpn_dns_restore` lässt eine fremde, neuere Datei
+  stehen. (3) Voll-Tunnel: die LAN-Route gewinnt gegen `0.0.0.0/1`. GUI-Feld „Heimnetz immer durch den Tunnel“ (`home_nets`, `tunnel_nets()`),
+  privater DNS-Server bekommt automatisch eine /32. Getestet mit echtem NetworkManager + resolved in einem Overlay-Root (Paket-Sandboxing der
+  Units muss dort aus), nicht auf einem Laptop. Bau-Falle: ein Android-Bau überschreibt `xqc_configure.h` im Quellbaum, danach fehlen
+  `XQC_BBR3_*`: `cmake third_party/xquic/build` neu laufen lassen. Dazu: Update-Download der Linux-App mit Balken, Tempo, Restzeit
+  (`update::Progress`).
 - **1.7.7: Linux-Desktop, WLAN/DNS/„Übernehmen“** (31.12.2026): Tabelle 28017 hat je Leitung einen Nexthop (`server_pin_route_all`,
   `server_pin_refresh` alle 3 s und bei Re-add); vorher verwarf `rp_filter=1` die Antworten auf allen Leitungen außer der Default-Route.
   `warn_unusable_paths` loggt `path X unusable: <Grund>`, die GUI liest das (`line_from_log`), Wortlaut nicht ändern. Server-Adresse: Familie,

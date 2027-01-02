@@ -55,6 +55,11 @@ Drei Reiter:
   Die GUI warnt, wenn ein Netz mit dem lokalen Netz eines Interfaces kollidiert, und
   lehnt Netze ab, die die Server-Adresse enthalten. Gebündelt wird nur, was durch den
   Tunnel geht.
+- **Heimnetz immer durch den Tunnel**: für „gesamter Verkehr“, wenn das WLAN unterwegs dieselben
+  Adressen hat wie das Netz zu Hause (`192.168.178.0/24`). Ohne Eintrag gewinnt die Route des
+  WLANs, weil sie genauer ist als mqvpns `0.0.0.0/1`. Die Route auf `mqvpn0` hat Metrik 0 und
+  schlägt die des NetworkManagers. Ein privater DNS-Server (`192.168.178.1`) bekommt so eine
+  Route von selbst. Die Tunnelpakete erreichen den Router vor Ort weiter (Tabelle 28017).
 - **Nie durch den Tunnel** (Ausnahmen): IPs, Netze oder Hostnamen, z. B. der Endpoint
   eines anderen WireGuard-Tunnels. Der Hilfsprozess legt dafür `/32`-Routen über die
   aktuelle echte Default-Route (niedrigste Metrik, nicht `mqvpn0`) – die schlagen

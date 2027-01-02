@@ -114,7 +114,8 @@ pub struct AppState {
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpdateState {
     Idle,
-    Installing,
+    /// None until the download starts.
+    Installing(Option<crate::update::Progress>),
     Installed(String),
     Failed(String),
 }
@@ -213,6 +214,7 @@ impl AppState {
                         }
                         self.log.push_back(line);
                     }
+                    Event::UpdateProgress { progress } => self.update_state = UpdateState::Installing(Some(progress)),
                     Event::Updated { ok, tag, msg } => {
                         self.update_state = if ok { UpdateState::Installed(tag) } else { UpdateState::Failed(msg) };
                     }
@@ -220,7 +222,7 @@ impl AppState {
             }
             if let Some(st) = sup.exited() {
                 self.sup = None;
-                if self.update_state == UpdateState::Installing {
+                if matches!(self.update_state, UpdateState::Installing(_)) {
                     self.update_state = UpdateState::Failed("abgebrochen".into());
                 }
                 self.state = State::Stopped;
@@ -453,7 +455,7 @@ impl AppState {
         }
         if let Some(sup) = self.sup.as_mut() {
             self.update_state = match sup.update(&a) {
-                Ok(()) => UpdateState::Installing,
+                Ok(()) => UpdateState::Installing(None),
                 Err(e) => UpdateState::Failed(format!("Hilfsprozess: {e}")),
             };
         }

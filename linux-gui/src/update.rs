@@ -9,6 +9,7 @@ use std::io::Read;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Release this binary was built for ("" for local builds).
 pub const RELEASE: &str = env!("MQVPN_RELEASE_TAG");
@@ -24,6 +25,39 @@ pub struct Available {
     pub tag: String,
     pub url: String,
     pub sig_url: String,
+}
+
+/// How far the package download is, for the bar in the GUI.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    /// 0 = the server did not say.
+    pub total: u64,
+    /// Bytes per second, smoothed.
+    pub rate: u64,
+}
+
+impl Progress {
+    pub fn fraction(&self) -> Option<f32> {
+        (self.total > 0).then(|| (self.done as f32 / self.total as f32).min(1.0))
+    }
+
+    /// "12,3 MB von 40,0 MB · 5,1 MB/s · noch 6 s"
+    pub fn text(&self) -> String {
+        let mb = |b: u64| format!("{:.1} MB", b as f64 / 1e6).replace('.', ",");
+        let mut s = mb(self.done);
+        if self.total > 0 {
+            s += &format!(" von {}", mb(self.total));
+        }
+        if self.rate > 0 {
+            s += &format!(" · {}/s", mb(self.rate));
+            if self.total > self.done {
+                let left = (self.total - self.done).div_ceil(self.rate);
+                s += &if left < 60 { format!(" · noch {left} s") } else { format!(" · noch {} min", left.div_ceil(60)) };
+            }
+        }
+        s
+    }
 }
 
 /// Auto-update needs a release build with a signing key.
@@ -88,22 +122,52 @@ fn agent() -> ureq::Agent {
 }
 
 fn get(url: &str, limit: u64) -> Result<Vec<u8>, String> {
+    get_with(url, limit, &mut |_| {})
+}
+
+/// Reads `r` to its end, at most `limit` bytes, and reports about 4 times a second.
+fn read_all(r: &mut dyn Read, limit: u64, total: u64, progress: &mut dyn FnMut(Progress)) -> std::io::Result<Option<Vec<u8>>> {
+    const EVERY: Duration = Duration::from_millis(250);
+    let mut buf = Vec::new();
+    let mut chunk = vec![0u8; 64 << 10];
+    let (mut at, mut seen, mut rate) = (Instant::now(), 0u64, 0f64);
+    progress(Progress { done: 0, total, rate: 0 });
+    loop {
+        let n = match r.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        buf.extend_from_slice(&chunk[..n]);
+        let done = buf.len() as u64;
+        if done > limit {
+            return Ok(None);
+        }
+        let dt = at.elapsed();
+        if dt >= EVERY {
+            let now = (done - seen) as f64 / dt.as_secs_f64();
+            rate = if rate == 0.0 { now } else { 0.7 * rate + 0.3 * now };
+            (at, seen) = (Instant::now(), done);
+            progress(Progress { done, total, rate: rate as u64 });
+        }
+    }
+    let done = buf.len() as u64;
+    progress(Progress { done, total: done, rate: 0 });
+    Ok(Some(buf))
+}
+
+fn get_with(url: &str, limit: u64, progress: &mut dyn FnMut(Progress)) -> Result<Vec<u8>, String> {
     let mut resp = agent()
         .get(url)
         .header("User-Agent", "mqvpn-gui")
         .header("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("{url}: {e}"))?;
-    let mut buf = Vec::new();
-    resp.body_mut()
-        .as_reader()
-        .take(limit + 1)
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("{url}: {e}"))?;
-    if buf.len() as u64 > limit {
-        return Err(format!("{url}: zu groß"));
-    }
-    Ok(buf)
+    let total = resp.body().content_length().unwrap_or(0);
+    read_all(&mut resp.body_mut().as_reader(), limit, total, progress)
+        .map_err(|e| format!("{url}: {e}"))?
+        .ok_or_else(|| format!("{url}: zu groß"))
 }
 
 /// GUI side: the newest release, if it is newer than this build and carries
@@ -162,7 +226,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
 }
 
 /// Root only: download, verify and install `a`. Returns the installed tag.
-pub fn install(a: &Available) -> Result<String, String> {
+pub fn install(a: &Available, progress: &mut dyn FnMut(Progress)) -> Result<String, String> {
     if unsafe { libc::geteuid() } != 0 {
         return Err("Update braucht root".into());
     }
@@ -176,7 +240,7 @@ pub fn install(a: &Available) -> Result<String, String> {
     if !a.url.starts_with(&prefix) || !a.sig_url.starts_with(&prefix) {
         return Err("Update-Adresse gehört nicht zu den mqvpn-shiro-Releases".into());
     }
-    let pkg = get(&a.url, MAX_SIZE)?;
+    let pkg = get_with(&a.url, MAX_SIZE, progress)?;
     let sig = get(&a.sig_url, 1024)?;
     verify(&pkg, &sig)?;
 
@@ -223,6 +287,36 @@ mod tests {
         assert!(!is_newer("1.0", "0.24.0-exp37"));
         assert!(!is_newer("1.0.0.1", "0.24.0-exp37"));
         assert!(!is_newer("v1.1.0", "1.0.0"));
+    }
+
+    #[test]
+    fn progress() {
+        let p = |done, total, rate| Progress { done, total, rate }.text();
+        assert_eq!(p(12_300_000, 40_000_000, 5_000_000), "12,3 MB von 40,0 MB · 5,0 MB/s · noch 6 s");
+        assert_eq!(p(0, 40_000_000, 0), "0,0 MB von 40,0 MB");
+        assert_eq!(p(0, 90_000_000, 1_000_000), "0,0 MB von 90,0 MB · 1,0 MB/s · noch 2 min");
+        assert_eq!(p(5_000_000, 0, 1_000_000), "5,0 MB · 1,0 MB/s");
+
+        // 200 KB in slow pieces: reports grow, the last one is complete
+        struct Slow(u32);
+        impl Read for Slow {
+            fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+                if self.0 == 0 {
+                    return Ok(0);
+                }
+                self.0 -= 1;
+                std::thread::sleep(Duration::from_millis(90));
+                b[..20_000].fill(7);
+                Ok(20_000)
+            }
+        }
+        let mut seen = Vec::new();
+        let data = read_all(&mut Slow(10), 1 << 20, 200_000, &mut |p| seen.push(p)).unwrap().unwrap();
+        assert_eq!(data.len(), 200_000);
+        assert!(seen.len() >= 4 && seen.windows(2).all(|w| w[0].done <= w[1].done));
+        assert!(seen[1].rate > 50_000 && seen[1].rate < 400_000, "{seen:?}");
+        assert_eq!(seen.last().unwrap().fraction(), Some(1.0));
+        assert!(read_all(&mut Slow(10), 50_000, 0, &mut |_| {}).unwrap().is_none()); // over the limit
     }
 
     #[test]
