@@ -32,9 +32,6 @@
 #define MQVPN_SERVER_STATS_MAX \
     (MQVPN_SERVER_STATS_HDR + 4 + 8 * (4 + 10 * MQVPN_MAX_PATHS) + 48)
 
-/* Whole capsule for the request. Returns its length. */
-size_t mqvpn_server_stats_request(uint8_t out[MQVPN_SERVER_STATS_HDR]);
-
 /* Whole capsule for the answer (paths[].path_id is sent, .handle is not).
  * Returns its length, 0 if cap is too small. */
 size_t mqvpn_server_stats_encode(const mqvpn_server_stats_t *s, uint8_t *out, size_t cap);

@@ -143,7 +143,10 @@ The drop contract, end to end:
    xqc_path_id==0`. Two independent async completions each check the gate:
    the release above, and the `PATH_ABANDON` landing as
    `PATH_EVENT_XQUIC_REMOVED` (which clears the xquic-side fields). Whichever
-   lands last moves the slot to `CLOSED_FREE`.
+   lands last moves the slot to `CLOSED_FREE`. Between connections xquic holds
+   no path and no removal will come, so the drop or remove clears those fields
+   itself and the release alone frees the slot: a platform can then replace
+   every socket of a full table before the retry.
 
 `remove_path()` uses the same close-then-dispatch pattern. Both drop and
 remove send `PATH_ABANDON`, which frees the CID/path_id slot for reuse
@@ -274,6 +277,40 @@ semantics. The draft-21 wire codepoints use the label `XQC_MULTIPATH_3E`.
 draft-21 path management is dynamic (a `PATHS_BLOCKED` ↔ `MAX_PATH_ID`
 loop), so there is no fixed path cap to raise. The only limit,
 `XQC_PATH_HARD_CAP`, is a safety bound, not a negotiated one.
+
+The library carries the inner TTL / hop limit unchanged and sends no Time
+Exceeded. RFC 9484 §7.2 has an endpoint that forwards between links decrement
+on encapsulation, never on decapsulation, and exempts the packets the endpoint
+generates itself. Every platform feeds the library from an OS TUN device, so
+the OS IP stack is that forwarder: it has decremented a packet it routed from
+another link onto the TUN, it answers an expiring one with Time Exceeded, and
+it leaves its own packets alone. A second decrement in the library would
+count the tunnel as more than one hop and expire the TTL 1 packets a directly
+connected eBGP session sends between the two tunnel addresses. The
+library cannot tell a forwarded packet from a local one, so it does not try;
+an embedder that feeds it unrouted packets decrements them first
+(`libmqvpn.h`, "Inner TTL").
+
+Tunnel addresses are signalled with the full-list semantics of RFC 9484 §4.7
+when both ends declare it: the client sends the request header
+`mqvpn-addr-list: 1` and the server echoes it on the 200. On such a stream
+one ADDRESS_ASSIGN carries every address assigned to the receiver and one
+ROUTE_ADVERTISEMENT every route (§4.7.1, §4.7.3), the client asks for its
+address with ADDRESS_REQUEST, each side answers every request under its
+Request ID (§4.7.2), and a malformed capsule ends the tunnel: the server ends
+the stream, the client the connection. A capsule cut short by the end of the
+stream counts as malformed (RFC 9297 §3.3). Neither side reads a request while
+an answer of its own waits for the stream, so a peer that writes requests
+faster than it reads answers is held back by flow control, not disconnected.
+The server closes the connection instead when a handled capsule is over the
+reader's limit or when the failure is its own (no memory, a capsule it cannot
+send), because an mqvpn client does not recover from a tunnel stream that ends
+under a live connection. The client applies a list whole; a later list that
+differs from the one in use ends the connection, and the new list arrives with
+the reconnect. The header is needed because the other procedure sends one
+ADDRESS_ASSIGN per address family, which a full-list reader takes as the
+withdrawal of the first family. Those per-family capsules remain only for a
+peer that does not declare the header.
 
 ## §10 Build, test and small decisions (2026-04 – 2026-07)
 

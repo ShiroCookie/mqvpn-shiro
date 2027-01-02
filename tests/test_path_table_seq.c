@@ -946,6 +946,45 @@ seq_bootstrap_backup_mark_standby_fails(void)
     bootstrap_backup_marked_standby(0);
 }
 
+/* RFC 9297 §3.2: a capsule of a type the client does not handle is dropped
+ * whatever its size, so a large one before ADDRESS_ASSIGN does not fail the
+ * tunnel. */
+static void
+seq_large_unknown_capsule_skipped(void)
+{
+    mqvpn_client_t *c = start_client(MQVPN_SCHED_WLB, 1, NULL);
+    fake_xqc_script_unknown_capsule(3 * 65536);
+    bring_up(c);
+    mqvpn_client_destroy(c);
+    g_c = NULL;
+}
+
+/* With the connection gone a removed or dropped path is free as soon as its
+ * transport is released: a platform that replaces the sockets of a full table before the
+ * retry gets every slot back. */
+static void
+seq_replace_full_table_while_reconnecting(void)
+{
+    mqvpn_client_t *c = start_client(MQVPN_SCHED_WLB, MQVPN_MAX_PATHS, NULL);
+    bring_up(c);
+    fake_xqc_fire_peer_close();
+    assert(mqvpn_client_get_state(c) == MQVPN_STATE_RECONNECTING);
+
+    g_ntr = 0; /* the transports are replaced one by one */
+    for (int i = 0; i < MQVPN_MAX_PATHS; i++) {
+        const mqvpn_path_handle_t old = mbt_slot_view(c, i).handle;
+        assert((i % 2 ? mqvpn_client_drop_path(c, old)
+                      : mqvpn_client_remove_path(c, old)) == MQVPN_OK);
+        assert(mqvpn_client_on_platform_path_released(c, old) == MQVPN_OK);
+        const mqvpn_path_handle_t h = add_path(c, 0);
+        TCHK("replaced", "handle", i, mbt_slot_view(c, i).handle, h);
+    }
+    assert(mbt_n_paths(c) == MQVPN_MAX_PATHS);
+
+    mqvpn_client_destroy(c);
+    g_c = NULL;
+}
+
 int
 main(void)
 {
@@ -978,6 +1017,9 @@ main(void)
          seq_path_id_watchdog_retries_both_passes},
         {"seq_path_id_watchdog_pending_refusal_skips_waiting",
          seq_path_id_watchdog_pending_refusal_skips_waiting},
+        {"seq_large_unknown_capsule_skipped", seq_large_unknown_capsule_skipped},
+        {"seq_replace_full_table_while_reconnecting",
+         seq_replace_full_table_while_reconnecting},
     };
     for (size_t i = 0; i < sizeof(seqs) / sizeof(seqs[0]); i++) {
         seqs[i].fn();

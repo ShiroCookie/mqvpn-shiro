@@ -48,13 +48,6 @@ put_header(uint8_t *p, size_t payload_len)
 }
 
 size_t
-mqvpn_server_stats_request(uint8_t out[MQVPN_SERVER_STATS_HDR])
-{
-    put_header(out, 0);
-    return MQVPN_SERVER_STATS_HDR;
-}
-
-size_t
 mqvpn_server_stats_encode(const mqvpn_server_stats_t *s, uint8_t *out, size_t cap)
 {
     int n = s->n_paths < 0                 ? 0

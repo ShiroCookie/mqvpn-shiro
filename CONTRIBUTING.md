@@ -53,7 +53,8 @@ Changes to the control API or the connection lifecycle also need the netns
 e2e suite in `scripts/ci_e2e/`. It needs Linux and root, plus the packages
 the `netns-tests` job in `.github/workflows/ci.yml` installs. For the
 control API run `run_control_api_test.sh`; for the connection lifecycle,
-`run_reconnect_test.sh`, `run_dellink_test.sh`, `run_8paths_dellink_test.sh`,
+`run_reconnect_test.sh`, `run_server_reresolve_test.sh`,
+`run_dellink_test.sh`, `run_8paths_dellink_test.sh`,
 `run_carrier_flap_test.sh`, `run_addr_del_failover_test.sh`,
 `run_admin_down_test.sh`, `run_validation_blackhole_test.sh` and
 `run_route_gate_test.sh`. If you cannot run them, say so under Validation
@@ -124,8 +125,9 @@ in step 5, ends in the platform code that uses it instead of a setter call.
    (`tests/test_cli_cfg.c` pins it; a key only one side uses goes in its
    `client_only` or `server_only` list), a flag in `parse_args()` and its
    override in `merge_settings()` if the key has one, and the setter call
-   in `src/platform/client_config_bridge.c` (client; `tests/test_config_bridge.c`
-   pins it) and/or `linux_platform_run_server()` (server).
+   in `src/platform/client_config_bridge.c` (client) and/or
+   `src/platform/server_config_bridge.c` (server); `tests/test_config_bridge.c`
+   pins both.
 6. If the mobile apps expose it: Android `MqvpnConfig.kt`, `MqvpnTunnel.kt`,
    `NativeBridge.kt` and `mqvpn_jni.c`; iOS `MqvpnEngine.swift` and a settings
    section in `ios/app/Shared/`.

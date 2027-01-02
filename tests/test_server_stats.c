@@ -21,10 +21,6 @@ int
 main(void)
 {
     uint8_t buf[MQVPN_SERVER_STATS_MAX];
-    CHECK(mqvpn_server_stats_request(buf) == MQVPN_SERVER_STATS_HDR);
-    CHECK(buf[0] == 0xad && buf[1] == 0x71 && buf[2] == 0x76 && buf[3] == 0x31);
-    CHECK(buf[4] == 0x40 && buf[5] == 0);
-
     mqvpn_server_stats_t s = {
         .now_us = 1ULL << 40, .cpu_us = 77, .cc = 5, .scheduler = 1};
     s.n_paths = MQVPN_MAX_PATHS;

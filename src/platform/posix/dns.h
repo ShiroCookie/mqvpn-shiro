@@ -55,41 +55,26 @@ int mqvpn_dns_backup_format_line(char *buf, size_t buflen, const char *service,
 int mqvpn_dns_backup_parse_line(const char *line, char *service, size_t svc_len,
                                 char *servers, size_t srv_len);
 
-/* Resolve a hostname or IP literal to a sockaddr_storage.
- * Tries IPv4 literal, then IPv6 literal, then getaddrinfo(AF_UNSPEC).
- * On success: *out is filled as sockaddr_in or sockaddr_in6,
- *             *out_len is set to the correct sockaddr size.
- * Returns 0 on success, -1 on failure. */
-int mqvpn_resolve_host(const char *host, struct sockaddr_storage *out,
-                       socklen_t *out_len);
+/* Of the n addresses a name has, put the one to contact first: the first IPv4
+ * one if any of `ifaces` can send from IPv4 (no ifaces: if the host has a
+ * route), else the first other one that is usable, else no change. Every path
+ * must be able to fall back to it, and more networks have IPv4.
+ * has_ip: netmon_iface_has_usable_ip(). */
+void mqvpn_prefer_server_addr(struct sockaddr_storage *addrs, int n,
+                              const char *const *ifaces, int n_ifaces,
+                              int (*has_ip)(const char *ifname, sa_family_t af));
 
-/* As above, but of the addresses a name has, take the first IPv4 one if any
- * of `ifaces` can send from IPv4 (no ifaces: if the host has a route), else the
- * first other one that is usable. Every path must be able to fall back to this
- * address, and more networks have IPv4. has_ip: netmon_iface_has_usable_ip().
- * v6 (may be NULL): when *out is IPv4 and the name also has an IPv6 address of
- * its own, that one, for the paths that can use it; else *v6_len = 0. */
-int mqvpn_resolve_host_for(const char *host, const char *const *ifaces, int n_ifaces,
-                           int (*has_ip)(const char *ifname, sa_family_t af),
-                           struct sockaddr_storage *out, socklen_t *out_len,
-                           struct sockaddr_storage *v6, socklen_t *v6_len);
-
-struct addrinfo;
-/* The first IPv6 address in list that is the server's own: global or ULA, not
- * made up by DNS64. NULL = none. */
-const struct addrinfo *mqvpn_native_v6(const struct addrinfo *list);
-const struct addrinfo *mqvpn_pick_server_addr(const struct addrinfo *list,
-                                              const char *const *ifaces, int n_ifaces,
-                                              int (*has_ip)(const char *ifname,
-                                                            sa_family_t af));
-
-/* Set port on a sockaddr_storage (works for AF_INET and AF_INET6). */
-void mqvpn_sa_set_port(struct sockaddr_storage *ss, uint16_t port);
+/* The first IPv6 address among them that is the server's own: global or ULA,
+ * not made up by DNS64. NULL = none. */
+const struct sockaddr_storage *mqvpn_native_v6(const struct sockaddr_storage *addrs, int n);
 
 /* Format address from sockaddr_storage into buf. Returns buf, or NULL on error. */
 const char *mqvpn_sa_ntop(const struct sockaddr_storage *ss, char *buf, size_t buflen);
 
 /* Return host prefix length: 32 for IPv4, 128 for IPv6, 0 for unknown. */
 int mqvpn_sa_host_prefix(const struct sockaddr_storage *ss);
+
+/* Whether both hold the same IPv4 or IPv6 address; ports are not compared. */
+int mqvpn_sa_same_ip(const struct sockaddr_storage *a, const struct sockaddr_storage *b);
 
 #endif /* MQVPN_DNS_H */

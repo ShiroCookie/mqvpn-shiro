@@ -38,6 +38,7 @@
 #include "libmqvpn.h"
 #include "log.h"
 #include "mqvpn_internal.h"
+#include "platform/common/server_resolve.h"
 #include "platform/mobile/reactor.h"
 #include "reorder.h"
 
@@ -1253,25 +1254,20 @@ JNI_FN(clientSetServerAddr)(JNIEnv *env, jobject thiz, jlong client, jstring hos
 {
     (void)thiz;
     mqvpn_client_t *c = (mqvpn_client_t *)(intptr_t)client;
-    if (!c) return MQVPN_ERR_INVALID_ARG;
+    if (!c || port < 0 || port > 65535) return MQVPN_ERR_INVALID_ARG;
 
     const char *h = (*env)->GetStringUTFChars(env, host, NULL);
     if (!h) return MQVPN_ERR_NO_MEMORY;
 
-    char port_str[8];
-    snprintf(port_str, sizeof(port_str), "%d", (int)port);
-
-    struct addrinfo hints, *res = NULL;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_DGRAM;
-
-    int gai_rc = getaddrinfo(h, port_str, &hints, &res);
+    struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
+    socklen_t lens[MQVPN_SERVER_ADDRS_MAX];
+    int gai_rc = 0;
+    int n = mqvpn_server_resolve(h, (uint16_t)port, addrs, lens,
+                                 MQVPN_SERVER_ADDRS_MAX, &gai_rc);
     (*env)->ReleaseStringUTFChars(env, host, h);
 
-    if (gai_rc != 0 || !res) {
-        LOGE("getaddrinfo failed: %s", gai_strerror(gai_rc));
-        if (res) freeaddrinfo(res);
+    if (n < 0) {
+        LOGE("getaddrinfo failed: %s", gai_rc ? gai_strerror(gai_rc) : "empty host");
         return MQVPN_ERR_INVALID_ARG;
     }
 
@@ -1281,18 +1277,12 @@ JNI_FN(clientSetServerAddr)(JNIEnv *env, jobject thiz, jlong client, jstring hos
      * AAAA record) would strand an IPv4-only Wi-Fi joining later in PENDING,
      * while IPv4 also works over cellular (464XLAT/CLAT). PathBinder picks
      * the same family per network. */
-    const struct addrinfo *pick = res;
-    for (const struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        if (ai->ai_family == AF_INET) {
-            pick = ai;
-            break;
-        }
-    }
-    LOGI("server address: %s (%s)", pick->ai_family == AF_INET ? "IPv4" : "IPv6",
-         pick == res ? "first answer" : "IPv4 preferred");
-    int rc = mqvpn_client_set_server_addr(c, pick->ai_addr, (socklen_t)pick->ai_addrlen);
-    freeaddrinfo(res);
-    return rc;
+    int pick = 0;
+    for (int i = n - 1; i >= 0; i--)
+        if (addrs[i].ss_family == AF_INET) pick = i;
+    LOGI("server address: %s (%s)", addrs[pick].ss_family == AF_INET ? "IPv4" : "IPv6",
+         pick == 0 ? "first answer" : "IPv4 preferred");
+    return mqvpn_client_set_server_addr(c, (const struct sockaddr *)&addrs[pick], lens[pick]);
 }
 
 /* clientTick(client) → int */

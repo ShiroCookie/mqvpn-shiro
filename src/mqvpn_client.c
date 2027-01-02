@@ -43,6 +43,9 @@
 #include <xquic/xquic.h>
 #include <xquic/xqc_http3.h>
 
+#include "addr_list.h"
+#include "capsule_reader.h"
+#include "capsule_writer.h"
 #include "dgram_ctx.h"
 #include "dgram_frame.h"
 #include "flow_sched.h"
@@ -64,17 +67,19 @@
 #include "reorder_rx.h"
 #include "reorder_tx.h"
 #include "redundant_tx.h"
+#include "server_addrs.h"
 #include "dgram_fq.h"
 #include "dgram_tx.h"
 
 /* ─── Constants ─── */
 
-#define MAX_CAPSULE_BUF           65536
 #define RECONNECT_BACKOFF_MAX_SEC 60
 /* Force-close the QUIC handshake if it doesn't progress past CONNECTING within
  * this window, so a dead first-listed path triggers reconnect (and primary_path_idx
  * rotation, issue #46) rather than waiting for xquic's idle_time_out (120s). */
 #define HANDSHAKE_STALL_TIMEOUT_MS 5000
+/* next_timer_ms while the platform prepares a retry (it has no "none") */
+#define PREPARE_WAIT_WAKE_MS 60000
 /* How long path creation may keep failing for want of a path ID before the
  * client takes it that the server grants no more on this connection (see
  * tick_path_id_watchdog): as long as the second retry of a path on its retry
@@ -99,6 +104,7 @@ static void cli_notify_conn_closed(mqvpn_client_t *c, cli_conn_t *conn);
 static void cli_connect_ip_scan_headers(cli_conn_t *conn,
                                         const xqc_http_headers_t *headers);
 static void cli_connect_ip_on_request_close(cli_conn_t *conn);
+static void cli_fail_conn(cli_conn_t *conn, mqvpn_error_t reason);
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
 static void cli_connect_tcp_note_status(mqvpn_client_t *c, cli_conn_t *conn, int status);
 #endif
@@ -128,6 +134,7 @@ struct cli_conn_s {
     mqvpn_client_t *client;
     xqc_cid_t cid;
     xqc_h3_request_t *masque_request;
+    struct cli_stream_s *tunnel_stream; /* its stream; NULL once closed */
     int tunnel_ok;
     int closing; /* cb_conn_closing fired: xquic now refuses every send */
     /* xquic refused a datagram: stop reading the TUN until this connection's
@@ -142,6 +149,9 @@ struct cli_conn_s {
     int addr6_assigned;
     uint8_t assigned_ip6[16];
     uint8_t assigned_prefix6;
+    /* the deciding 200 echoed mqvpn-addr-list (addr_list.h) */
+    int addr_list_agreed;
+    mqvpn_addr_list_t addr_list; /* valid once addr_list_agreed and addr_assigned */
     uint64_t dgram_lost_cnt;
     uint64_t dgram_acked_cnt;
 
@@ -163,10 +173,7 @@ struct cli_conn_s {
     int has_peer_sched;
     int peer_sched;
 
-    /* server_stats.h: the part of a request xquic has not taken yet, and the
-     * latest answer (struct_size 0 = none) */
-    uint8_t stats_req[MQVPN_SERVER_STATS_HDR];
-    size_t stats_req_left;
+    /* server_stats.h: the latest answer (struct_size 0 = none) */
     mqvpn_server_stats_t server_stats;
 
     /* Path IDs (draft-21 §3.2.1), for tick_path_id_watchdog (path_id_*):
@@ -214,9 +221,8 @@ struct cli_stream_s {
     cli_conn_t *conn;
     xqc_h3_request_t *h3_request;
     cli_stream_role_t role;
-    uint8_t *capsule_buf;
-    size_t capsule_len;
-    size_t capsule_cap;
+    mqvpn_capsule_reader_t capsules;
+    mqvpn_capsule_writer_t cap_tx; /* CONNECT-IP: capsules the stream has not taken */
     void *sock_flow; /* CLI_STREAM_ROLE_SOCK: the cli_sock_flow_t, NULL once detached */
 };
 #ifdef MQVPN_SOCK_LANE
@@ -258,7 +264,9 @@ struct mqvpn_client_s {
     /* Connection (Level 2, NULL when disconnected) */
     cli_conn_t *conn;
 
-    /* Server address */
+    /* Every address the server may be dialed on, and the one in use: what
+     * the live connection sends to, or what the next attempt will. */
+    mqvpn_server_addrs_t server_addrs;
     struct sockaddr_storage server_addr;
     socklen_t server_addrlen;
 
@@ -365,7 +373,12 @@ struct mqvpn_client_s {
 
     /* Reconnect */
     int reconnect_attempts;
+    int reconnect_pass_attempts; /* failed since the delay last doubled */
+    int reconnect_delay_steps;   /* times the delay has doubled */
     uint64_t reconnect_scheduled_us;
+    /* prepare_connect was called and mqvpn_client_connect_ready() has not
+     * answered: the retry waits, even past reconnect_scheduled_us. */
+    int prepare_pending;
     int shutting_down;
     /* Set while a connect resets the slots and runs cli_start_connection,
      * which fire path_event with slots and conn mid-change; connect() and
@@ -392,10 +405,8 @@ struct mqvpn_client_s {
     int handshake_timed_out;
     mqvpn_path_handle_t handshake_stalled_path;
 
-    /* ICMP rate limits: Packet Too Big has its own bucket, so packets that
-     * expire here (err_bucket) cannot starve path MTU discovery */
+    /* ICMP rate limit of Packet Too Big */
     mqvpn_ptb_bucket_t ptb_bucket;
-    mqvpn_ptb_bucket_t err_bucket;
 
     /* Socket stream lane flows (cli_sock_flow_t list; see MQVPN_SOCK_LANE). */
     void *sock_flows;
@@ -469,7 +480,7 @@ wg_gateway_takes(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
 }
 
 /* lwIP's own packets (SYN-ACK, ACKs, downlink data) originate here, not in the
- * tunnel, so they skip forward_inner_ip's TTL decrement and dgram stats. */
+ * tunnel, so they skip forward_inner_ip's dgram stats. */
 static void
 cli_lwip_output_wrapper(const uint8_t *pkt, size_t len, void *output_ctx)
 {
@@ -890,6 +901,35 @@ mqvpn_client_test_conn_peer_sched(mqvpn_client_t *c, int *out_sched)
 }
 
 MQVPN_INTERNAL
+int
+mqvpn_client_test_conn_addr_list_agreed(const mqvpn_client_t *c)
+{
+    return c && c->conn ? c->conn->addr_list_agreed : 0;
+}
+
+MQVPN_INTERNAL
+int
+mqvpn_client_test_conn_addr_list(const mqvpn_client_t *c, mqvpn_addr_list_t *out)
+{
+    if (!c || !c->conn || !c->conn->addr_list_agreed || !c->conn->addr_assigned)
+        return -1;
+    *out = c->conn->addr_list;
+    return 0;
+}
+
+MQVPN_INTERNAL
+int
+mqvpn_client_test_conn_has_lane(const mqvpn_client_t *c)
+{
+#ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
+    return c && c->conn && c->conn->tcp_lane ? 1 : 0;
+#else
+    (void)c;
+    return 0;
+#endif
+}
+
+MQVPN_INTERNAL
 void
 mqvpn_client_test_set_hold_extra_paths(mqvpn_client_t *c, int v)
 {
@@ -1052,7 +1092,6 @@ client_init_handle(mqvpn_client_t *c, const mqvpn_config_t *cfg,
     c->state = MQVPN_STATE_IDLE;
     c->next_path_handle = 1;
     mqvpn_ptb_bucket_init(&c->ptb_bucket);
-    mqvpn_ptb_bucket_init(&c->err_bucket);
 }
 
 static void
@@ -1147,6 +1186,14 @@ path_peer_recheck(mqvpn_client_t *c, int i)
     c->path_peer[i].since_us = 0;
 }
 
+/* After a drop or remove between connections: xquic holds no path then, and
+ * no removal will come to let the released slot be reused before the retry. */
+static void
+client_forget_dead_conn_path(mqvpn_client_t *c, path_entry_t *p)
+{
+    if (!c->conn) client_reset_path_runtime(c, p);
+}
+
 static void
 client_reset_paths_for_reconnect(mqvpn_client_t *c)
 {
@@ -1173,19 +1220,87 @@ client_reconnect_delay_sec(const mqvpn_client_t *c)
     if (!mqvpn_reconnect_interval_ok(base)) base = MQVPN_RECONNECT_INTERVAL_SEC_DEFAULT;
 
     int delay = base;
-    for (int i = 0; i < c->reconnect_attempts && delay < RECONNECT_BACKOFF_MAX_SEC; i++)
+    for (int i = 0; i < c->reconnect_delay_steps && delay < RECONNECT_BACKOFF_MAX_SEC;
+         i++)
         delay *= 2;
     if (delay > RECONNECT_BACKOFF_MAX_SEC) delay = RECONNECT_BACKOFF_MAX_SEC;
     return delay;
 }
 
+/* Make the list's current address the one the client dials. The hybrid
+ * classifier keeps TCP to it RAW (client_server_addr in classifier.h). */
+static void
+client_apply_server_addr(mqvpn_client_t *c)
+{
+    const struct sockaddr_storage *cur = mqvpn_server_addrs_current(&c->server_addrs);
+    if (!cur) return;
+    c->server_addr = *cur;
+    c->server_addrlen = mqvpn_server_addr_len(cur);
+
+    if (cur->ss_family == AF_INET) {
+        mqvpn_dialed_server_learn(
+            4, (const uint8_t *)&((const struct sockaddr_in *)cur)->sin_addr,
+            c->config.hybrid.client_server_addr);
+    } else {
+        mqvpn_dialed_server_learn(
+            6, (const uint8_t *)&((const struct sockaddr_in6 *)cur)->sin6_addr,
+            c->config.hybrid.client_server_addr);
+    }
+}
+
+/* The path the next retry starts its handshake on. A closed one counts: the
+ * reset before a retry returns each attached path to PENDING. */
+static int
+client_next_dial_path(const mqvpn_client_t *c)
+{
+    for (int k = 1; k <= c->n_paths; k++) {
+        int i = (c->primary_path_idx + k) % c->n_paths;
+        if (c->paths[i].transport_attached) return i;
+    }
+    return -1;
+}
+
+/* The connection attempt (or the tunnel) ended: the next one goes to the
+ * next server address, after the delay returned. */
 static int
 client_arm_reconnect_timer(mqvpn_client_t *c)
 {
     int delay = client_reconnect_delay_sec(c);
     c->reconnect_attempts++;
+    /* One step per pass over the server's addresses: with one address that
+     * is every attempt. A list of another size changes the pass under way
+     * only. */
+    if (++c->reconnect_pass_attempts >= c->server_addrs.n) {
+        c->reconnect_pass_attempts = 0;
+        c->reconnect_delay_steps++;
+    }
     c->reconnect_scheduled_us = client_now_us(c) + (uint64_t)delay * 1000000;
+    mqvpn_server_addrs_next(&c->server_addrs, client_next_dial_path(c));
+    client_apply_server_addr(c);
+    if (c->server_addrs.n > 1) {
+        char ip[INET6_ADDRSTRLEN] = "?";
+        if (c->server_addr.ss_family == AF_INET)
+            inet_ntop(AF_INET, &((struct sockaddr_in *)&c->server_addr)->sin_addr, ip,
+                      sizeof(ip));
+        else
+            inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&c->server_addr)->sin6_addr, ip,
+                      sizeof(ip));
+        LOG_I(c, "next attempt goes to server address %s (of %d)", ip, c->server_addrs.n);
+    }
     return delay;
+}
+
+/* Ask the platform to get ready for the armed retry, which then waits for
+ * mqvpn_client_connect_ready(). Call it last: the callback may answer, or
+ * disconnect, before it returns. */
+static void
+client_request_prepare(mqvpn_client_t *c)
+{
+    if (!c->cbs.prepare_connect) return;
+    /* a reconnect_scheduled callback may have disconnected */
+    if (c->state != MQVPN_STATE_RECONNECTING || c->reconnect_scheduled_us == 0) return;
+    c->prepare_pending = 1;
+    c->cbs.prepare_connect(c->user_ctx);
 }
 
 /* ================================================================
@@ -1632,6 +1747,7 @@ cb_h3_conn_close(xqc_h3_conn_t *h3_conn, const xqc_cid_t *cid, void *user_data)
               c->reconnect_attempts);
         client_set_state(c, MQVPN_STATE_RECONNECTING);
         if (c->cbs.reconnect_scheduled) c->cbs.reconnect_scheduled(delay, c->user_ctx);
+        client_request_prepare(c);
         return 0;
     }
 
@@ -1675,6 +1791,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
     }
     stream->h3_request = req;
     conn->masque_request = req;
+    conn->tunnel_stream = stream;
 
     char authority[280];
     snprintf(authority, sizeof(authority), "%s:%d", c->config.server_host,
@@ -1682,7 +1799,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
 
     char auth_value[300];
 
-    xqc_http_header_t hdrs[11] = {
+    xqc_http_header_t hdrs[12] = {
         {.name = {.iov_base = ":method", .iov_len = 7},
          .value = {.iov_base = "CONNECT", .iov_len = 7},
          .flags = 0},
@@ -1702,6 +1819,7 @@ cli_masque_start_tunnel(cli_conn_t *conn)
          .value = {.iov_base = "?1", .iov_len = 2},
          .flags = 0},
     };
+    const int hdr_cap = sizeof(hdrs) / sizeof(hdrs[0]);
     int hdr_count = 6;
     hdr_count =
         cli_append_auth_header(c, hdrs, hdr_count, auth_value, sizeof(auth_value));
@@ -1750,7 +1868,23 @@ cli_masque_start_tunnel(cli_conn_t *conn)
         hdrs[hdr_count].flags = 0;
         hdr_count++;
     }
-    xqc_http_headers_t headers = {.headers = hdrs, .count = hdr_count, .capacity = 11};
+    if (hdr_count >= hdr_cap) {
+        LOG_E(c, "Extended CONNECT: more than %d headers", hdr_cap);
+        conn->masque_request = NULL;
+        xqc_h3_request_close(req);
+        return -1;
+    }
+    /* Ask for the full address list (addr_list.h); the 200 echoes it. */
+    hdrs[hdr_count].name =
+        (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_NAME,
+                       .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_NAME) - 1};
+    hdrs[hdr_count].value =
+        (struct iovec){.iov_base = MQVPN_ADDR_LIST_HDR_VALUE,
+                       .iov_len = sizeof(MQVPN_ADDR_LIST_HDR_VALUE) - 1};
+    hdrs[hdr_count].flags = 0;
+    hdr_count++;
+    xqc_http_headers_t headers = {
+        .headers = hdrs, .count = hdr_count, .capacity = hdr_cap};
 
     ssize_t ret = xqc_h3_request_send_headers(req, &headers, 0);
     if (ret < 0) {
@@ -1900,31 +2034,6 @@ cli_tcp_lane_h3_close(void *h3_request)
 
 /* ─── Capsule parsing ─── */
 
-static int
-stream_append_capsules(cli_stream_t *s, const uint8_t *buf, size_t len)
-{
-    if (len == 0) return 0;
-    size_t need = s->capsule_len + len;
-    if (need > MAX_CAPSULE_BUF) return -1;
-    if (need > s->capsule_cap) {
-        size_t cap = s->capsule_cap ? s->capsule_cap * 2 : 4096;
-        while (cap < need) {
-            if (cap > SIZE_MAX / 2) {
-                cap = need;
-                break;
-            }
-            cap *= 2;
-        }
-        uint8_t *nb = realloc(s->capsule_buf, cap);
-        if (!nb) return -1;
-        s->capsule_buf = nb;
-        s->capsule_cap = cap;
-    }
-    memcpy(s->capsule_buf + s->capsule_len, buf, len);
-    s->capsule_len += len;
-    return 0;
-}
-
 /* Whether an ADDRESS_ASSIGN capsule payload is well formed (RFC 9484
  * §4.7.1): every Assigned Address parses to the end of the payload and has a
  * well-formed prefix (the platforms size the TUN netmask from it). 0 if well
@@ -1947,94 +2056,185 @@ mqvpn_address_assign_validate(const uint8_t *payload, size_t len)
     return 0;
 }
 
-/* Send what is left of a server stats request; the write notify goes on. */
-static void
-cli_stats_req_flush(cli_conn_t *conn)
-{
-    if (conn->stats_req_left == 0 || !conn->tunnel_ok || !conn->masque_request) return;
-    ssize_t n = xqc_h3_request_send_body(conn->masque_request,
-                                         conn->stats_req + sizeof(conn->stats_req) -
-                                             conn->stats_req_left,
-                                         conn->stats_req_left, 0);
-    if (n > 0) conn->stats_req_left -= (size_t)n;
-}
-
-/* Returns -1 on a malformed capsule (RFC 9484 §4.7.1 and §4.7.3); the caller
- * fails the connection. */
+/* One capsule of a handled type. Returns -1 on a malformed one (RFC 9484
+ * §4.7.1 and §4.7.3); the caller fails the connection. */
 static int
-process_capsules(cli_stream_t *stream)
+cli_on_capsule(void *ctx, uint64_t cap_type, const uint8_t *payload, size_t cap_len)
 {
-    cli_conn_t *conn = stream->conn;
+    cli_conn_t *conn = ((cli_stream_t *)ctx)->conn;
     mqvpn_client_t *c = conn->client;
+    xqc_int_t xret;
 
-    while (stream->capsule_len > 0) {
-        uint64_t cap_type;
-        const uint8_t *payload;
-        size_t cap_len, consumed;
-
-        xqc_int_t xret =
-            xqc_h3_ext_capsule_decode(stream->capsule_buf, stream->capsule_len, &cap_type,
-                                      &payload, &cap_len, &consumed);
-        if (xret != XQC_OK) break;
-
-        if (cap_type == XQC_H3_CAPSULE_ADDRESS_ASSIGN) {
-            if (mqvpn_address_assign_validate(payload, cap_len) != 0) {
-                LOG_E(c, "ADDRESS_ASSIGN validation failed");
-                return -1;
-            }
-            const uint8_t *ap = payload;
-            size_t aremain = cap_len;
-            while (aremain > 0) {
-                uint64_t req_id;
-                uint8_t ip_ver, ip_addr[16], prefix;
-                size_t ip_len = 16, aa_consumed;
-                xret = xqc_h3_ext_connectip_parse_address_assign(
-                    ap, aremain, &req_id, &ip_ver, ip_addr, &ip_len, &prefix,
-                    &aa_consumed);
-                if (xret != XQC_OK) break;
-
-                if (ip_ver == 4 && !conn->addr_assigned) {
-                    memcpy(conn->assigned_ip, ip_addr, 4);
-                    conn->assigned_prefix = prefix;
-                    conn->addr_assigned = 1;
-                    memcpy(c->assigned_ip, ip_addr, 4);
-                    c->assigned_prefix = prefix;
-                    LOG_I(c, "ADDRESS_ASSIGN: IPv4 %d.%d.%d.%d/%d", ip_addr[0],
-                          ip_addr[1], ip_addr[2], ip_addr[3], prefix);
-                } else if (ip_ver == 6 && !conn->addr6_assigned) {
-                    memcpy(conn->assigned_ip6, ip_addr, 16);
-                    conn->assigned_prefix6 = prefix;
-                    conn->addr6_assigned = 1;
-                    memcpy(c->assigned_ip6, ip_addr, 16);
-                    c->assigned_prefix6 = prefix;
-                    c->has_v6 = 1;
-                    char v6s[INET6_ADDRSTRLEN];
-                    inet_ntop(AF_INET6, ip_addr, v6s, sizeof(v6s));
-                    LOG_I(c, "ADDRESS_ASSIGN: IPv6 %s/%d", v6s, prefix);
-                }
-                ap += aa_consumed;
-                aremain -= aa_consumed;
-            }
-        } else if (cap_type == XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT) {
-            xret = xqc_h3_ext_connectip_validate_route_advertisement(payload, cap_len);
-            if (xret != XQC_OK) {
-                LOG_E(c, "ROUTE_ADVERTISEMENT validation failed");
-                return -1;
-            }
-            /* routes are validated, not used */
-        } else if (cap_type == MQVPN_CAPSULE_SERVER_STATS && cap_len > 0) {
-            mqvpn_server_stats_t st;
-            if (mqvpn_server_stats_parse(payload, cap_len, &st) == 0)
-                conn->server_stats = st;
+    if (cap_type == XQC_H3_CAPSULE_ADDRESS_ASSIGN) {
+        if (mqvpn_address_assign_validate(payload, cap_len) != 0) {
+            LOG_E(c, "ADDRESS_ASSIGN validation failed");
+            return -1;
         }
+        const uint8_t *ap = payload;
+        size_t aremain = cap_len;
+        while (aremain > 0) {
+            uint64_t req_id;
+            uint8_t ip_ver, ip_addr[16], prefix;
+            size_t ip_len = 16, aa_consumed;
+            xret = xqc_h3_ext_connectip_parse_address_assign(
+                ap, aremain, &req_id, &ip_ver, ip_addr, &ip_len, &prefix, &aa_consumed);
+            if (xret != XQC_OK) break;
 
-        if (consumed < stream->capsule_len)
-            memmove(stream->capsule_buf, stream->capsule_buf + consumed,
-                    stream->capsule_len - consumed);
-        stream->capsule_len -= consumed;
+            if (ip_ver == 4 && !conn->addr_assigned) {
+                memcpy(conn->assigned_ip, ip_addr, 4);
+                conn->assigned_prefix = prefix;
+                conn->addr_assigned = 1;
+                memcpy(c->assigned_ip, ip_addr, 4);
+                c->assigned_prefix = prefix;
+                LOG_I(c, "ADDRESS_ASSIGN: IPv4 %d.%d.%d.%d/%d", ip_addr[0], ip_addr[1],
+                      ip_addr[2], ip_addr[3], prefix);
+            } else if (ip_ver == 6 && !conn->addr6_assigned) {
+                memcpy(conn->assigned_ip6, ip_addr, 16);
+                conn->assigned_prefix6 = prefix;
+                conn->addr6_assigned = 1;
+                memcpy(c->assigned_ip6, ip_addr, 16);
+                c->assigned_prefix6 = prefix;
+                c->has_v6 = 1;
+                char v6s[INET6_ADDRSTRLEN];
+                inet_ntop(AF_INET6, ip_addr, v6s, sizeof(v6s));
+                LOG_I(c, "ADDRESS_ASSIGN: IPv6 %s/%d", v6s, prefix);
+            }
+            ap += aa_consumed;
+            aremain -= aa_consumed;
+        }
+    } else if (cap_type == XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT) {
+        xret = xqc_h3_ext_connectip_validate_route_advertisement(payload, cap_len);
+        if (xret != XQC_OK) {
+            LOG_E(c, "ROUTE_ADVERTISEMENT validation failed");
+            return -1;
+        }
+        /* routes are validated, not used */
+    } else if (cap_type == MQVPN_CAPSULE_SERVER_STATS && cap_len > 0) {
+        mqvpn_server_stats_t st;
+        if (mqvpn_server_stats_parse(payload, cap_len, &st) == 0) conn->server_stats = st;
     }
     return 0;
 }
+
+static const uint64_t cli_capsule_types[] = {XQC_H3_CAPSULE_ADDRESS_ASSIGN,
+                                             XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT,
+                                             MQVPN_CAPSULE_SERVER_STATS};
+static const mqvpn_capsule_handler_t cli_capsule_handler = {
+    .types = cli_capsule_types,
+    .n_types = sizeof(cli_capsule_types) / sizeof(cli_capsule_types[0]),
+    .on_capsule = cli_on_capsule,
+};
+
+/* mqvpn_capsule_send_fn over the tunnel stream's request body. */
+static ssize_t
+cli_cap_send(void *ctx, const uint8_t *data, size_t len)
+{
+    ssize_t n = xqc_h3_request_send_body(ctx, (unsigned char *)data, len, 0);
+    return n == -XQC_EAGAIN ? MQVPN_CAPSULE_SEND_AGAIN : n;
+}
+
+/* Send one capsule behind what the tunnel stream has not taken yet. After -1
+ * the writer is released and the caller fails the connection. */
+static int
+cli_send_capsule(cli_stream_t *stream, uint64_t type, const uint8_t *payload, size_t len,
+                 const char *what)
+{
+    if (len > 0 && mqvpn_capsule_writer_send(&stream->cap_tx, cli_cap_send,
+                                             stream->h3_request, type, payload, len) == 0)
+        return 0;
+    LOG_E(stream->conn->client, "send %s failed", what);
+    mqvpn_capsule_writer_free(&stream->cap_tx);
+    return -1;
+}
+
+/* The first full list of an agreed stream (RFC 9484 §4.7.1). */
+static int
+cli_apply_first_addr_list(cli_conn_t *conn, const mqvpn_addr_list_t *l)
+{
+    mqvpn_client_t *c = conn->client;
+    if (!l->has_v4) {
+        LOG_E(c, "ADDRESS_ASSIGN carries no IPv4 host address");
+        return -1;
+    }
+    conn->addr_list = *l;
+    memcpy(conn->assigned_ip, l->v4, 4);
+    conn->assigned_prefix = 32;
+    conn->addr_assigned = 1;
+    memcpy(c->assigned_ip, l->v4, 4);
+    c->assigned_prefix = 32;
+    LOG_I(c, "ADDRESS_ASSIGN: IPv4 %d.%d.%d.%d/%d", l->v4[0], l->v4[1], l->v4[2],
+          l->v4[3], 32);
+    if (l->has_v6) {
+        memcpy(conn->assigned_ip6, l->v6, 16);
+        conn->assigned_prefix6 = 128;
+        conn->addr6_assigned = 1;
+        memcpy(c->assigned_ip6, l->v6, 16);
+        c->assigned_prefix6 = 128;
+        c->has_v6 = 1;
+        char v6s[INET6_ADDRSTRLEN];
+        inet_ntop(AF_INET6, l->v6, v6s, sizeof(v6s));
+        LOG_I(c, "ADDRESS_ASSIGN: IPv6 %s/%d", v6s, 128);
+    }
+    return 0;
+}
+
+/* Answer the server's ADDRESS_REQUEST (RFC 9484 §4.7.2): the client assigns
+ * the server nothing, so every request is denied. */
+static int
+cli_answer_address_request(cli_stream_t *stream, const uint8_t *payload, size_t len)
+{
+    mqvpn_client_t *c = stream->conn->client;
+    static const mqvpn_addr_list_t none;
+    uint8_t *answer;
+    size_t alen;
+    int rc = mqvpn_addr_request_answer(&none, payload, len, &answer, &alen, NULL);
+    if (rc == MQVPN_ADDR_REQ_NOMEM)
+        LOG_E(c, "no memory to answer ADDRESS_REQUEST");
+    else if (rc != 0)
+        LOG_E(c, "ADDRESS_REQUEST validation failed");
+    else
+        rc = cli_send_capsule(stream, XQC_H3_CAPSULE_ADDRESS_ASSIGN, answer, alen,
+                              "ADDRESS_ASSIGN (answer)");
+    free(answer);
+    return rc ? -1 : 0;
+}
+
+/* One capsule on a stream that agreed the address list. -1: malformed, an
+ * answer not sent, or a list that is no longer the one in use. */
+static int
+cli_on_agreed_capsule(void *ctx, uint64_t cap_type, const uint8_t *payload,
+                      size_t cap_len)
+{
+    cli_stream_t *stream = ctx;
+    cli_conn_t *conn = stream->conn;
+    mqvpn_client_t *c = conn->client;
+
+    if (cap_type == XQC_H3_CAPSULE_ADDRESS_REQUEST)
+        return cli_answer_address_request(stream, payload, cap_len);
+    if (cap_type != XQC_H3_CAPSULE_ADDRESS_ASSIGN)
+        return cli_on_capsule(ctx, cap_type, payload, cap_len);
+
+    mqvpn_addr_list_t l;
+    if (mqvpn_addr_list_decode(payload, cap_len, &l) != 0) {
+        LOG_E(c, "ADDRESS_ASSIGN validation failed");
+        return -1;
+    }
+    if (!conn->addr_assigned) return cli_apply_first_addr_list(conn, &l);
+    if (mqvpn_addr_list_equal(&l, &conn->addr_list)) return 0;
+    /* a list is applied whole or not at all: the new one needs a new connection */
+    LOG_W(c, "address list changed; reconnecting");
+    return -1;
+}
+
+static const uint64_t cli_agreed_capsule_types[] = {XQC_H3_CAPSULE_ADDRESS_ASSIGN,
+                                                    XQC_H3_CAPSULE_ROUTE_ADVERTISEMENT,
+                                                    XQC_H3_CAPSULE_ADDRESS_REQUEST,
+                                                    MQVPN_CAPSULE_SERVER_STATS};
+static const mqvpn_capsule_handler_t cli_agreed_capsule_handler = {
+    .types = cli_agreed_capsule_types,
+    .n_types = sizeof(cli_agreed_capsule_types) / sizeof(cli_agreed_capsule_types[0]),
+    .on_capsule = cli_on_agreed_capsule,
+};
 
 /* ─── H3 request callbacks ─── */
 
@@ -2093,7 +2293,10 @@ cb_request_close(xqc_h3_request_t *h3_request, void *user_data)
 #ifdef MQVPN_SOCK_LANE
         if (stream->role == CLI_STREAM_ROLE_SOCK) cli_sock_on_stream_gone(stream);
 #endif
-        free(stream->capsule_buf);
+        if (stream->conn && stream->conn->tunnel_stream == stream)
+            stream->conn->tunnel_stream = NULL;
+        mqvpn_capsule_reader_free(&stream->capsules);
+        mqvpn_capsule_writer_free(&stream->cap_tx);
         free(stream);
     }
     return 0;
@@ -2116,8 +2319,8 @@ apply_mtu_cap(int cfg_mtu, int negotiated, mqvpn_client_t *c)
 }
 
 /* Scan one CONNECT-IP response header section: :status and the mqvpn-reorder,
- * mqvpn-dedup and mqvpn-scheduler echoes. Split out so tests can pass a
- * fabricated xqc_http_headers_t. */
+ * mqvpn-dedup, mqvpn-scheduler and mqvpn-addr-list echoes. Split out so tests
+ * can pass a fabricated xqc_http_headers_t. */
 static void
 cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
 {
@@ -2129,6 +2332,8 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
     int reorder_echo = 0; /* THIS section carried the mqvpn-reorder echo */
     int dedup_echo = 0;   /* THIS section carried the mqvpn-dedup echo */
     int sched_echo = -1;  /* THIS section's mqvpn-scheduler value, -1 = none/invalid */
+    /* THIS section's mqvpn-addr-list headers; whether the last value is "1" */
+    int addr_list_hdrs = 0, addr_list_ok = 0;
 
     for (int i = 0; i < (int)headers->count; i++) {
         xqc_http_header_t *h = &headers->headers[i];
@@ -2174,6 +2379,11 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
             memcmp(h->name.iov_base, MQVPN_SCHED_HDR_NAME, h->name.iov_len) == 0) {
             sched_echo = mqvpn_sched_from_name_n(h->value.iov_base, h->value.iov_len);
         }
+        if (mqvpn_addr_list_header_name(h->name.iov_base, h->name.iov_len)) {
+            addr_list_hdrs++;
+            addr_list_ok =
+                mqvpn_addr_list_header_value_ok(h->value.iov_base, h->value.iov_len);
+        }
     }
 
     /* Echoes count only from the section that carried the deciding 200, so
@@ -2204,6 +2414,11 @@ cli_connect_ip_scan_headers(cli_conn_t *conn, const xqc_http_headers_t *headers)
         conn->has_peer_sched = 1;
         conn->peer_sched = sched_echo;
     }
+    /* same rule for the address list echo, which counts only when sent once */
+    if (decided_200 && addr_list_hdrs == 1 && addr_list_ok) {
+        conn->addr_list_agreed = 1;
+        LOG_I(c, "server sends the full address list");
+    }
 }
 
 /* CONNECT-IP tunnel stream: response headers arrived. */
@@ -2212,8 +2427,21 @@ cli_connect_ip_on_headers(cli_stream_t *stream, xqc_h3_request_t *h3_request)
 {
     unsigned char fin = 0;
 
+    cli_conn_t *conn = stream->conn;
+    const int was_agreed = conn->addr_list_agreed;
+
     xqc_http_headers_t *headers = xqc_h3_request_recv_headers(h3_request, &fin);
-    if (headers) cli_connect_ip_scan_headers(stream->conn, headers);
+    if (headers) cli_connect_ip_scan_headers(conn, headers);
+
+    /* An endpoint that expects an address assignment asks for it (RFC 9484
+     * §4.7.1); the agreement is made once per connection, so this is too. */
+    if (conn->addr_list_agreed && !was_agreed) {
+        uint8_t req[16];
+        size_t n = mqvpn_addr_request_encode_v4_any(1, req, sizeof(req));
+        if (cli_send_capsule(stream, XQC_H3_CAPSULE_ADDRESS_REQUEST, req, n,
+                             "ADDRESS_REQUEST") < 0)
+            cli_fail_conn(conn, MQVPN_ERR_PROTOCOL);
+    }
 }
 
 /* Decide whether redundant copies carry a sequence number, from the datagram
@@ -2324,13 +2552,23 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
     mqvpn_client_t *c = conn->client;
     unsigned char fin = 0;
 
+    /* a connection we failed must not apply a list from the rest of the response */
+    if (conn->close_requested) return 0;
+
+    const mqvpn_capsule_handler_t *handler =
+        conn->addr_list_agreed ? &cli_agreed_capsule_handler : &cli_capsule_handler;
     unsigned char buf[4096];
     ssize_t n;
     do {
+        /* Read no request while an answer waits for the stream: flow control
+         * then holds the peer back, and cb_request_write comes back here. */
+        if (mqvpn_capsule_writer_pending(&stream->cap_tx)) break;
         n = xqc_h3_request_recv_body(h3_request, buf, sizeof(buf), &fin);
         if (n <= 0) break;
-        if (stream_append_capsules(stream, buf, (size_t)n) < 0) return -1;
-        if (process_capsules(stream) < 0) {
+        mqvpn_capsule_status_t st =
+            mqvpn_capsule_reader_feed(&stream->capsules, handler, stream, buf, (size_t)n);
+        if (st == MQVPN_CAPSULE_TOO_LARGE || st == MQVPN_CAPSULE_NOMEM) return -1;
+        if (st == MQVPN_CAPSULE_REJECTED) {
             /* A malformed message is a stream error (RFC 9297 §3.3), and the
              * tunnel is this stream: fail the connection, which reconnects
              * or stops like any other close. */
@@ -2338,6 +2576,14 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
             return 0;
         }
     } while (!fin);
+
+    /* a capsule cut short by the stream's end is malformed too (RFC 9297 §3.3) */
+    if (fin && conn->addr_list_agreed &&
+        mqvpn_capsule_reader_mid_capsule(&stream->capsules)) {
+        LOG_E(c, "capsule cut short by the end of the tunnel stream");
+        cli_fail_conn(conn, MQVPN_ERR_PROTOCOL);
+        return 0;
+    }
 
     if (conn->tunnel_notified) return 0;
 
@@ -2378,14 +2624,20 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
                 LOG_W(c, "invalid [Hybrid] %s; using default", bad_fields[i]);
         }
         /* Bring up lwIP now that the inner MTU is known (it sets each pcb's
-         * MSS). Same gate as the classifier's TCP-lane rule; on allocation
-         * failure the lane stays off (RAW). */
+         * MSS). Without it there is no lane: the classifier still answers TCP
+         * and the packet goes RAW. */
         if (!conn->lwip_ctx && c->config.hybrid.enabled &&
             c->config.hybrid.tcp_mode != MQVPN_HYBRID_TCP_RAW) {
-            conn->lwip_ctx = mqvpn_lwip_ctx_new(cli_lwip_clock_wrapper, c,
-                                                cli_lwip_output_wrapper, c, tun_mtu);
-            if (!conn->lwip_ctx)
-                LOG_W(c, "lwIP ctx create failed; TCP lane disabled (RAW fallback)");
+            /* A connection with LANs forwards other hosts' TCP: no lane. */
+            if (conn->addr_list_agreed && conn->addr_list.n_lan > 0) {
+                LOG_I(c,
+                      "this connection carries LAN prefixes; TCP is sent unterminated");
+            } else {
+                conn->lwip_ctx = mqvpn_lwip_ctx_new(cli_lwip_clock_wrapper, c,
+                                                    cli_lwip_output_wrapper, c, tun_mtu);
+                if (!conn->lwip_ctx)
+                    LOG_W(c, "lwIP ctx create failed; TCP lane disabled (RAW fallback)");
+            }
         }
         /* tcp_lane exists only with lwip_ctx (see the field); seeded like the
          * reorder engines, clock ^ conn_id. */
@@ -2460,6 +2712,9 @@ cli_connect_ip_on_body(cli_stream_t *stream, xqc_h3_request_t *h3_request)
         LOG_D(c, "firing tunnel_config_ready callback");
         c->cbs.tunnel_config_ready(&info, c->user_ctx);
         c->reconnect_attempts = 0;
+        c->reconnect_pass_attempts = 0;
+        c->reconnect_delay_steps = 0;
+        mqvpn_server_addrs_connected(&c->server_addrs, &c->server_addr);
         if (c->config.request_server_scheduler) {
             const char *req = mqvpn_sched_to_name(c->config.scheduler);
             if (info.has_server_scheduler)
@@ -2998,7 +3253,8 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
     case CLI_STREAM_ROLE_CONNECT_IP:
         if (flag & XQC_REQ_NOTIFY_READ_HEADER)
             cli_connect_ip_on_headers(stream, h3_request);
-        if (flag & XQC_REQ_NOTIFY_READ_BODY)
+        /* READ_EMPTY_FIN: the tunnel's end can cut a capsule short */
+        if (flag & (XQC_REQ_NOTIFY_READ_BODY | XQC_REQ_NOTIFY_READ_EMPTY_FIN))
             return cli_connect_ip_on_body(stream, h3_request);
         return 0;
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
@@ -3028,12 +3284,18 @@ cb_request_read(xqc_h3_request_t *h3_request, xqc_request_notify_flag_t flag,
 static int
 cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
 {
-    (void)h3_request;
     cli_stream_t *stream = (cli_stream_t *)user_data;
     switch (stream->role) {
     case CLI_STREAM_ROLE_CONNECT_IP:
-        if (stream->conn) cli_stats_req_flush(stream->conn);
-        return 0;
+        /* the rest of a capsule the stream did not take at once */
+        if (mqvpn_capsule_writer_flush(&stream->cap_tx, cli_cap_send, h3_request) < 0) {
+            LOG_E(stream->conn->client, "send queued capsules failed");
+            mqvpn_capsule_writer_free(&stream->cap_tx);
+            cli_fail_conn(stream->conn, MQVPN_ERR_PROTOCOL);
+            return 0;
+        }
+        /* the capsules left unread while the answers waited */
+        return cli_connect_ip_on_body(stream, h3_request);
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
     case CLI_STREAM_ROLE_CONNECT_TCP:
         /* flush the flow's retry queue and reopen its lwIP receive window */
@@ -3050,9 +3312,10 @@ cb_request_write(xqc_h3_request_t *h3_request, void *user_data)
 
 /* ─── Datagram callbacks ─── */
 
-/* Hand one inner IP packet (no reorder header) to the TUN with the TTL /
- * hop-limit and ICMP handling. Both cb_dgram_read and the reorder RX deliver
- * through here, so the two treat packets the same. */
+/* Hand one inner IP packet (no reorder header) to the TUN. Both cb_dgram_read
+ * and the reorder RX deliver through here, so the two treat packets the same.
+ * The TTL / hop limit is the TUN's IP stack's to check and decrement
+ * (libmqvpn.h, "Inner TTL"). */
 static void
 forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
 {
@@ -3067,23 +3330,9 @@ forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
             LOG_D(c, "dgram: IPv4 too short (%zu bytes)", len);
             return;
         }
-        if (pkt[8] <= 1) {
-            if (c->conn && c->conn->addr_assigned)
-                mqvpn_icmp_send_v4(c->cbs.tun_output, c->user_ctx, &c->err_bucket,
-                                   mqvpn_clock_mono_ms(), c->conn->assigned_ip, 11, 0, 0,
-                                   pkt, len);
-            return;
-        }
     } else if (ip_ver == 6) {
         if (len < IPV6_MIN_HDR || !conn->addr6_assigned) {
             LOG_D(c, "dgram: IPv6 too short or no addr6 (%zu bytes)", len);
-            return;
-        }
-        if (pkt[7] <= 1) {
-            if (c->conn && c->conn->addr6_assigned)
-                mqvpn_icmp_send_v6(c->cbs.tun_output, c->user_ctx, &c->err_bucket,
-                                   mqvpn_clock_mono_ms(), c->conn->assigned_ip6, 3, 0, 0,
-                                   pkt, len);
             return;
         }
     } else {
@@ -3091,17 +3340,9 @@ forward_inner_ip(cli_conn_t *conn, const uint8_t *pkt, size_t len)
         return;
     }
 
-    /* The TTL / hop limit is decremented in a copy: pkt is xquic's buffer. */
-    uint8_t stack_buf[MQVPN_DGRAM_STACK_BUF];
-    uint8_t *fwd_pkt = len <= sizeof(stack_buf) ? stack_buf : malloc(len);
-    if (!fwd_pkt) return;
-    memcpy(fwd_pkt, pkt, len);
-    mqvpn_ip_dec_ttl(fwd_pkt, ip_ver);
-
     c->dgram_recv++;
     /* bytes_rx is counted at the socket since upstream #593 */
-    if (!wg_gateway_takes(c, fwd_pkt, len)) c->cbs.tun_output(fwd_pkt, len, c->user_ctx);
-    if (fwd_pkt != stack_buf) free(fwd_pkt);
+    if (!wg_gateway_takes(c, pkt, len)) c->cbs.tun_output(pkt, len, c->user_ctx);
 }
 
 /* Reorder RX deliver(): in-order packets go through forward_inner_ip. */
@@ -3803,6 +4044,7 @@ cli_start_connection(mqvpn_client_t *c)
 
     const char *sni = cli_effective_sni(&c->config);
 
+    mqvpn_server_addrs_started(&c->server_addrs, c->primary_path_idx);
     const xqc_cid_t *cid =
         xqc_h3_connect(c->engine, &cs, NULL, 0, sni, 0, &ssl_cfg,
                        (struct sockaddr *)&c->server_addr, c->server_addrlen, conn);
@@ -3883,7 +4125,7 @@ init_xquic_engine(mqvpn_client_t *c)
     xqc_engine_ssl_config_t engine_ssl;
     memset(&engine_ssl, 0, sizeof(engine_ssl));
     engine_ssl.ciphers = XQC_TLS_CIPHERS;
-    engine_ssl.groups = XQC_TLS_GROUPS;
+    engine_ssl.groups = MQVPN_TLS_GROUPS;
 
     xqc_engine_callback_t engine_cbs = {
         .set_event_timer = cb_set_event_timer,
@@ -4103,6 +4345,7 @@ mqvpn_client_connect(mqvpn_client_t *c)
     int from_reconnecting = (c->state == MQVPN_STATE_RECONNECTING);
     if (from_reconnecting) {
         c->reconnect_scheduled_us = 0;
+        c->prepare_pending = 0; /* the caller says it is ready */
         client_reset_paths_for_reconnect(c);
     }
 
@@ -4136,6 +4379,7 @@ mqvpn_client_connect(mqvpn_client_t *c)
                   c->reconnect_attempts);
             if (c->cbs.reconnect_scheduled)
                 c->cbs.reconnect_scheduled(delay, c->user_ctx);
+            client_request_prepare(c);
         }
         return MQVPN_ERR_ENGINE;
     }
@@ -4326,6 +4570,7 @@ mqvpn_client_remove_path(mqvpn_client_t *c, mqvpn_path_handle_t path)
 
     path_event_ctx_t ctx = {.now_us = client_now_us(c)};
     path_on_event(c, p, PATH_EVENT_REMOVE_API, &ctx);
+    client_forget_dead_conn_path(c, p);
     return MQVPN_OK;
 }
 
@@ -4362,6 +4607,7 @@ mqvpn_client_on_platform_path_dropped(mqvpn_client_t *c, mqvpn_path_handle_t han
     p->drop_reason = info ? info->reason : MQVPN_PLATFORM_REASON_UNKNOWN;
     path_event_ctx_t ctx = {.now_us = client_now_us(c)};
     path_on_event(c, p, PATH_EVENT_PLATFORM_DROP, &ctx);
+    client_forget_dead_conn_path(c, p);
     return MQVPN_OK;
 }
 
@@ -4480,7 +4726,9 @@ tun_validate_src(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t
                  uint8_t ip_ver)
 {
     if (ip_ver == 4) {
-        if (conn->addr_assigned && memcmp(pkt + 12, conn->assigned_ip, 4) != 0) {
+        if (conn->addr_assigned && memcmp(pkt + 12, conn->assigned_ip, 4) != 0 &&
+            !(conn->addr_list_agreed &&
+              mqvpn_addr_list_src_allowed_v4(&conn->addr_list, pkt + 12))) {
             LOG_D(c, "tun drop: IPv4 src mismatch (len=%zu)", len);
             return TUN_INGRESS_DROP; /* silently drop: src mismatch */
         }
@@ -4498,6 +4746,14 @@ tun_validate_src(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t
         return TUN_INGRESS_DROP;
     }
     return TUN_INGRESS_PROCEED;
+}
+
+MQVPN_INTERNAL
+int
+mqvpn_client_test_validate_src(mqvpn_client_t *c, const uint8_t *pkt, size_t len)
+{
+    if (!c || !c->conn || len < IPV4_MIN_HDR) return 0;
+    return tun_validate_src(c, c->conn, pkt, len, pkt[0] >> 4) == TUN_INGRESS_PROCEED;
 }
 
 #ifdef MQVPN_HYBRID_TCP_LANE_ENABLED
@@ -4622,7 +4878,7 @@ cli_conn_init_tx(cli_conn_t *conn)
 {
     mqvpn_client_t *c = conn->client;
     mqvpn_dgram_tx_init(&conn->tx, &cli_tx_ops, conn, &c->dgram_sent, c->config.scheduler,
-                        c->config.reorder.mode, /*dec_ttl=*/0);
+                        c->config.reorder.mode);
 }
 
 /* Lane decision: hybrid classification, then the reorder STAMP/RAW/DROP_MTU
@@ -4711,7 +4967,7 @@ tun_decide_lane(mqvpn_client_t *c, cli_conn_t *conn, const uint8_t *pkt, size_t 
                 return TUN_INGRESS_DROP;
             }
 #endif
-            /* no tcp_lane (build flag off or alloc failed): RAW */
+            /* no tcp_lane (build flag off, alloc failed, LAN connection): RAW */
             break;
         case MQVPN_LANE_DGRAM: c->pkts_lane_dgram++; break;
         case MQVPN_LANE_RAW: c->pkts_lane_raw++; break;
@@ -5528,6 +5784,7 @@ static void
 tick_reconnect(mqvpn_client_t *c)
 {
     if (c->state != MQVPN_STATE_RECONNECTING || c->reconnect_scheduled_us == 0) return;
+    if (c->prepare_pending) return;
 
     uint64_t t = client_now_us(c);
     if (t < c->reconnect_scheduled_us) return;
@@ -5549,6 +5806,7 @@ tick_reconnect(mqvpn_client_t *c)
         LOG_I(c, "reconnect failed, retrying in %ds (attempt %d)", delay,
               c->reconnect_attempts);
         if (c->cbs.reconnect_scheduled) c->cbs.reconnect_scheduled(delay, c->user_ctx);
+        client_request_prepare(c);
     } else {
         client_set_state(c, MQVPN_STATE_CONNECTING);
         xqc_engine_main_logic(c->engine);
@@ -5595,6 +5853,7 @@ tick_handshake_watchdog(mqvpn_client_t *c)
         /* no connection (cli_start_connection failed): reconnect directly */
         client_arm_reconnect_timer(c);
         client_set_state(c, MQVPN_STATE_RECONNECTING);
+        client_request_prepare(c);
     }
 }
 
@@ -5904,12 +6163,18 @@ mqvpn_client_request_server_stats(mqvpn_client_t *c)
     if (!c) return MQVPN_ERR_INVALID_ARG;
     ASSERT_TICK_THREAD(c);
     cli_conn_t *conn = c->conn;
-    if (!conn || !conn->tunnel_ok || !conn->masque_request || conn->closing)
+    if (!conn || !conn->tunnel_ok || !conn->tunnel_stream || conn->closing)
         return MQVPN_ERR_INVALID_STATE;
-    /* one at a time: half a capsule must not be followed by another */
-    if (conn->stats_req_left == 0)
-        conn->stats_req_left = mqvpn_server_stats_request(conn->stats_req);
-    cli_stats_req_flush(conn);
+    cli_stream_t *stream = conn->tunnel_stream;
+    /* the last request is still on its way: one answer is enough */
+    if (mqvpn_capsule_writer_pending(&stream->cap_tx)) return MQVPN_OK;
+    if (mqvpn_capsule_writer_send(&stream->cap_tx, cli_cap_send, stream->h3_request,
+                                  MQVPN_CAPSULE_SERVER_STATS, NULL, 0) < 0) {
+        LOG_E(c, "send stats request failed");
+        mqvpn_capsule_writer_free(&stream->cap_tx);
+        cli_fail_conn(conn, MQVPN_ERR_PROTOCOL);
+        return MQVPN_ERR_INVALID_STATE;
+    }
     return MQVPN_OK;
 }
 
@@ -5939,6 +6204,11 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
 
     int ms = (int)(c->next_wake_us / 1000);
 
+    /* Waiting for connect_ready(): no connection, so nothing is due and
+     * next_wake_us is what the closed one left behind. */
+    if (c->state == MQVPN_STATE_RECONNECTING && c->prepare_pending && !c->conn)
+        ms = PREPARE_WAIT_WAKE_MS;
+
     /* The RECONNECTING / CONNECTING blocks may extend `ms`: no tunnel, no
      * pacing, and the FSM needs its deadline. The later blocks only shorten
      * it: the tunnel is live and a longer sleep starves BBR pacing. ms <= 0
@@ -5956,7 +6226,9 @@ mqvpn_client_get_interest(const mqvpn_client_t *c, mqvpn_interest_t *out)
     }
 
     /* During reconnect, wake up for the reconnect timer */
-    if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0) {
+    /* (not while the platform prepares: its connect_ready() call is the wake) */
+    if (c->state == MQVPN_STATE_RECONNECTING && c->reconnect_scheduled_us > 0 &&
+        !c->prepare_pending) {
         uint64_t t = client_now_us(c);
         if (c->reconnect_scheduled_us > t) {
             int rms = (int)((c->reconnect_scheduled_us - t) / 1000);
@@ -6063,22 +6335,44 @@ mqvpn_client_set_server_addr(mqvpn_client_t *c, const struct sockaddr *addr,
      * address. */
     if (addrlen > sizeof(struct sockaddr_in6) || addrlen < sizeof(struct sockaddr_in))
         return MQVPN_ERR_INVALID_ARG;
-    memcpy(&c->server_addr, addr, addrlen);
-    c->server_addrlen = addrlen;
+    socklen_t need = addr->sa_family == AF_INET6 ? sizeof(struct sockaddr_in6)
+                                                 : sizeof(struct sockaddr_in);
+    if (addrlen < need) return MQVPN_ERR_INVALID_ARG;
+    struct sockaddr_storage ss;
+    memset(&ss, 0, sizeof(ss));
+    memcpy(&ss, addr, need);
+    return mqvpn_client_set_server_addrs(c, &ss, 1);
+}
 
-    /* The classifier keeps TCP to the dialed address RAW (client_server_addr
-     * in classifier.h); learned here so every platform and re-resolve keeps
-     * it current. */
-    const uint8_t *bytes = NULL;
-    uint8_t family = 0;
-    if (addr->sa_family == AF_INET) {
-        family = 4;
-        bytes = (const uint8_t *)&((const struct sockaddr_in *)addr)->sin_addr;
-    } else if (addrlen >= sizeof(struct sockaddr_in6) && addr->sa_family == AF_INET6) {
-        family = 6;
-        bytes = (const uint8_t *)&((const struct sockaddr_in6 *)addr)->sin6_addr;
-    }
-    mqvpn_dialed_server_learn(family, bytes, c->config.hybrid.client_server_addr);
+int
+mqvpn_client_set_server_addrs(mqvpn_client_t *c, const struct sockaddr_storage *addrs,
+                              int n)
+{
+    if (!c || !addrs) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    if (mqvpn_server_addrs_set(&c->server_addrs, addrs, n) < 0)
+        return MQVPN_ERR_INVALID_ARG;
+    /* a live connection keeps the address it was made to */
+    if (!c->conn) client_apply_server_addr(c);
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_get_server_addr(const mqvpn_client_t *c, struct sockaddr_storage *out,
+                             socklen_t *out_len)
+{
+    if (!c || !out || !out_len || c->server_addrlen == 0) return MQVPN_ERR_INVALID_ARG;
+    *out = c->server_addr;
+    *out_len = c->server_addrlen;
+    return MQVPN_OK;
+}
+
+int
+mqvpn_client_connect_ready(mqvpn_client_t *c)
+{
+    if (!c) return MQVPN_ERR_INVALID_ARG;
+    ASSERT_TICK_THREAD(c);
+    c->prepare_pending = 0;
     return MQVPN_OK;
 }
 

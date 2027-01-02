@@ -299,8 +299,8 @@ platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
         } else {
             int step = 0;
             s->v6_peer = netmon_iface_wants_v6(p, iface);
-            s->fd = path_socket_open(
-                p, s->v6_peer ? AF_INET6 : p->server_addr.ss_family, &step);
+            s->af = s->v6_peer ? AF_INET6 : p->server_addr.ss_family;
+            s->fd = path_socket_open(p, s->af, &step);
             if (s->fd < 0) {
                 if (step == PLATFORM_PATH_STEP_DONTFRAG)
                     LOG_ERR("path_mgr: cannot set DF, which PMTUD needs: %s",
@@ -328,7 +328,8 @@ platform_paths_open(platform_ctx_t *p, int n_ifaces, const char *const *ifaces,
 }
 
 /* Open the slot's replacement socket, commit it to the slot and pin it to
- * ifname (after bind, as at startup). 0, or -1 (logged; the socket is closed
+ * ifname (after bind, as at startup; an "any" slot has nothing to pin to, and
+ * ifname is only its name in the log). 0, or -1 (logged; the socket is closed
  * again). The caller builds the transport ctx. */
 static int
 readd_open_socket(platform_ctx_t *p, platform_path_t *s, const char *ifname)
@@ -353,8 +354,9 @@ readd_open_socket(platform_ctx_t *p, platform_path_t *s, const char *ifname)
         return -1;
     }
     s->fd = fd; /* committed: from here only platform_path_close_socket() closes it */
+    s->af = af;
 
-    if (netmon_platform_pin_socket(fd, ifname, af) < 0) {
+    if (s->iface[0] && netmon_platform_pin_socket(fd, ifname, af) < 0) {
         LOG_WRN("%s: iface pin for re-add %s failed", netmon_log_tag, ifname);
         platform_path_close_socket(s);
         return -1;
@@ -418,6 +420,48 @@ recovery_rollback(platform_ctx_t *p, platform_path_t *s, mqvpn_add_path_outcome_
     }
 }
 
+/* Give a slot without a socket a new one and register it. 1, or 0 with the
+ * slot without a socket again (logged). */
+static int
+readd_slot(platform_ctx_t *p, platform_path_t *s, const char *ifname)
+{
+    if (readd_open_socket(p, s, ifname) < 0) return 0;
+
+    void *tctx = netmon_platform_transport_create(p, s->fd, ifname);
+    if (!tctx) {
+        platform_path_close_socket(s);
+        return 0;
+    }
+
+    mqvpn_add_path_outcome_t outcome = MQVPN_ADD_PATH_OK;
+    mqvpn_path_handle_t new_h = recovery_register_with_lib(p, s, tctx, ifname, &outcome);
+    if (new_h < 0) {
+        mqvpn_bind_posix_path_free(tctx); /* add failed: still ours */
+        platform_path_close_socket(s);
+        return 0;
+    }
+
+    if (outcome != MQVPN_ADD_PATH_OK) {
+        recovery_rollback(p, s, outcome);
+        return 0;
+    }
+
+    /* Without a read event the path would have no RX: give it back. */
+    if (platform_path_arm(s) < 0) {
+        LOG_WRN("%s: read event setup failed on %s; path rolled back", netmon_log_tag,
+                ifname);
+        mqvpn_client_remove_path(p->client, s->handle);
+        release_transport(p, s);
+        s->recover_failures++;
+        return 0;
+    }
+
+    s->recover_failures = 0; /* success resets the budget */
+    LOG_INF("%s: path %s re-added (handle=%lld)", netmon_log_tag, ifname,
+            (long long)new_h);
+    return 1;
+}
+
 /* Re-add the slots on ifname that path_readd_candidate() accepts. add_path
  * takes the first CLOSED_FREE library slot or appends one, so under rapid
  * flapping the library's slot count grows until drained slots free up; the
@@ -447,45 +491,31 @@ netmon_try_readd_removed_path(platform_ctx_t *p, const char *ifname)
         if (netmon_iface_has_route(p, ifname) == 0) return 0;
 
         netmon_platform_pre_readd(p, ifname);
-
-        if (readd_open_socket(p, s, ifname) < 0) return 0;
-
-        void *tctx = netmon_platform_transport_create(p, s->fd, ifname);
-        if (!tctx) {
-            platform_path_close_socket(s);
-            return 0;
-        }
-
-        mqvpn_add_path_outcome_t outcome = MQVPN_ADD_PATH_OK;
-        mqvpn_path_handle_t new_h =
-            recovery_register_with_lib(p, s, tctx, ifname, &outcome);
-        if (new_h < 0) {
-            mqvpn_bind_posix_path_free(tctx); /* add failed: still ours */
-            platform_path_close_socket(s);
-            return 0;
-        }
-
-        if (outcome != MQVPN_ADD_PATH_OK) {
-            recovery_rollback(p, s, outcome);
-            return 0;
-        }
-
-        /* Without a read event the path would have no RX: give it back. */
-        if (platform_path_arm(s) < 0) {
-            LOG_WRN("%s: read event setup failed on %s; path rolled back", netmon_log_tag,
-                    ifname);
-            mqvpn_client_remove_path(p->client, s->handle);
-            release_transport(p, s);
-            s->recover_failures++;
-            return 0;
-        }
-
-        s->recover_failures = 0; /* success resets the budget */
-        LOG_INF("%s: path %s re-added (handle=%lld)", netmon_log_tag, ifname,
-                (long long)new_h);
-        return 1;
+        return readd_slot(p, s, ifname);
     }
     return 0;
+}
+
+/* Contract in netmon_common.h. */
+void
+netmon_paths_follow_family(platform_ctx_t *p)
+{
+    for (int i = 0; i < p->n_paths; i++) {
+        platform_path_t *s = &p->paths[i];
+        if (s->fd >= 0 && s->v6_peer && p->server_addr6_len > 0) {
+            /* its socket carries both families */
+            if (p->path_peers_stale) netmon_set_v6_peer(p, s);
+        } else if (s->fd >= 0 && (s->v6_peer || s->af != p->server_addr.ss_family)) {
+            mqvpn_client_remove_path(p->client, s->handle);
+            release_transport(p, s);
+            /* as at startup, whatever addresses the interface has now */
+            readd_slot(p, s, s->iface[0] ? s->iface : "(any)");
+        } else if (s->fd < 0 && !s->iface[0]) {
+            readd_slot(p, s, "(any)"); /* failed before; no link event brings it back */
+        } else if (s->fd < 0) {
+            netmon_try_readd_removed_path(p, s->iface);
+        }
+    }
 }
 
 /* Contract in netmon_common.h. */

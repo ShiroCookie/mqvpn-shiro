@@ -18,6 +18,7 @@
 #include "control_socket.h"
 #include "mgmt_runtime.h"
 #include "session_ctl.h"
+#include "server_resolve.h"
 #include "mgmt_provider_common.h"
 #include "log.h"
 #include "compat/socket_compat.h"
@@ -306,6 +307,13 @@ cb_reconnect_scheduled(int delay_sec, void *user_ctx)
     platform_ctx_t *p = (platform_ctx_t *)user_ctx;
     session_ctl_on_reconnect_scheduled(p->sctl, delay_sec);
     LOG_INF("reconnect scheduled in %d seconds", delay_sec);
+}
+
+static void
+cb_prepare_connect(void *user_ctx)
+{
+    platform_ctx_t *p = user_ctx;
+    server_follow_prepare(&p->follow, p->client);
 }
 
 static void
@@ -645,15 +653,13 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     killswitch_remove_stale();
 
     /* Resolve server address */
-    if (mqvpn_resolve_host_for(cfg->server_addr, cfg->path_ifaces, cfg->n_paths,
-                               netmon_iface_has_usable_ip, &ctx->server_addr,
-                               &ctx->server_addrlen, &ctx->server_addr6,
-                               &ctx->server_addr6_len) < 0) {
-        LOG_ERR("could not resolve server address: %s", cfg->server_addr);
-        return SESSION_START_E_RESOLVE;
-    }
-    mqvpn_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
-    mqvpn_sa_set_port(&ctx->server_addr6, (uint16_t)cfg->server_port);
+    ctx->pick_ifaces = cfg->path_ifaces;
+    ctx->n_pick_ifaces = cfg->n_paths;
+    struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
+    int n_addrs =
+        server_follow_start(&ctx->follow, ctx->eb, &platform_server_follow_ops, ctx,
+                            cfg->server_addr, (uint16_t)cfg->server_port, addrs);
+    if (n_addrs < 0) return SESSION_START_E_RESOLVE;
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();
@@ -683,6 +689,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     cbs.log = cb_log;
     cbs.reconnect_scheduled = cb_reconnect_scheduled;
     cbs.redundant_copies = cb_redundant_copies;
+    cbs.prepare_connect = cb_prepare_connect;
 
     /* Create client */
     ctx->client = mqvpn_client_new(lib_cfg, &cbs, ctx);
@@ -692,9 +699,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
         return SESSION_START_E_SETUP;
     }
 
-    /* Set server address on client */
-    mqvpn_client_set_server_addr(ctx->client, (struct sockaddr *)&ctx->server_addr,
-                                 ctx->server_addrlen);
+    mqvpn_client_set_server_addrs(ctx->client, addrs, n_addrs);
 
     /* Create UDP sockets: one slot per configured interface, or one "any" slot */
     if (platform_paths_open(ctx, cfg->n_paths, cfg->path_ifaces, cfg->path_backup) < 0)
@@ -837,6 +842,7 @@ client_session_stop(platform_ctx_t *ctx)
      * destroy-time flush can fire cb_state_changed. */
     if (ctx->client) mqvpn_client_destroy(ctx->client);
     ctx->client = NULL;
+    server_follow_stop(&ctx->follow);
     for (int i = 0; i < ctx->n_paths; i++)
         ctx->paths[i].bind_ctx = NULL; /* finalised by destroy */
 
@@ -1118,9 +1124,10 @@ svr_cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
     snprintf(base_ip, sizeof(base_ip), "%d.%d.%d.%d", info->server_ip[0],
              info->server_ip[1], info->server_ip[2], info->server_ip[3]);
 
-    if (mqvpn_tun_set_addr(&sp->tun, srv_ip, base_ip, info->assigned_prefix) < 0) return;
-    if (mqvpn_tun_set_mtu(&sp->tun, info->mtu) < 0) return;
-    if (mqvpn_tun_up(&sp->tun) < 0) return;
+    if (mqvpn_tun_set_addr(&sp->tun, srv_ip, base_ip, info->assigned_prefix) < 0)
+        goto fail;
+    if (mqvpn_tun_set_mtu(&sp->tun, info->mtu) < 0) goto fail;
+    if (mqvpn_tun_up(&sp->tun) < 0) goto fail;
 
     /* IPv6 if available */
     if (info->has_v6) {
@@ -1134,10 +1141,13 @@ svr_cb_tunnel_config_ready(const mqvpn_tunnel_info_t *info, void *user_ctx)
 
     /* Register TUN read event */
     sp->ev_tun = event_new(sp->eb, sp->tun.fd, EV_READ | EV_PERSIST, svr_on_tun_read, sp);
-    if (sp->ev_tun) {
-        event_add(sp->ev_tun, NULL);
-        sp->tun_up = 1;
-    }
+    if (!sp->ev_tun) goto fail;
+    event_add(sp->ev_tun, NULL);
+    sp->tun_up = 1;
+    return;
+
+fail:
+    mqvpn_tun_destroy(&sp->tun);
 }
 
 static void
@@ -1422,45 +1432,14 @@ linux_platform_run_server(const mqvpn_server_cfg_t *cfg)
         return 1;
     }
 
-    mqvpn_config_set_listen(lib_cfg, cfg->listen_addr, cfg->listen_port);
-    mqvpn_config_set_subnet(lib_cfg, cfg->subnet);
-    if (cfg->subnet6) mqvpn_config_set_subnet6(lib_cfg, cfg->subnet6);
-    if (cfg->cert_file && cfg->key_file)
-        mqvpn_config_set_tls_cert(lib_cfg, cfg->cert_file, cfg->key_file);
-    if (cfg->auth_key) mqvpn_config_set_auth_key(lib_cfg, cfg->auth_key);
-    for (int i = 0; i < cfg->n_users; i++) {
-        const mqvpn_user_spec_t *u = &cfg->users[i];
-        const char *uip = u->ip[0] ? u->ip : NULL;
-        if (mqvpn_config_add_user_ip(lib_cfg, u->name, u->key, uip) != MQVPN_OK) {
-            LOG_ERR("invalid user '%s' (fixed IP %s)", u->name, uip ? uip : "none");
-            mqvpn_config_free(lib_cfg);
-            return 1;
-        }
+    if (mqvpn_platform_apply_server_config(lib_cfg, cfg) != MQVPN_OK) {
+        /* the bridge has said which setting the library refused */
+        mqvpn_config_free(lib_cfg);
+        return 1;
     }
-    mqvpn_config_set_max_clients(lib_cfg, cfg->max_clients);
-    /* main.c fills scheduler from the name table; the setter rejects others. */
-    mqvpn_config_set_scheduler(lib_cfg, (mqvpn_scheduler_t)cfg->scheduler);
-    mqvpn_config_set_allow_client_scheduler(lib_cfg, cfg->allow_client_scheduler);
-    mqvpn_config_set_cc(lib_cfg, (mqvpn_cc_t)cfg->cc);
-    mqvpn_config_set_reinjection(lib_cfg, (mqvpn_reinjection_t)cfg->reinjection);
-    mqvpn_config_set_reinjection_deadline_params(lib_cfg, cfg->reinj_srtt_factor_pct,
-                                                 cfg->reinj_hard_deadline_ms,
-                                                 cfg->reinj_deadline_lower_bound_ms);
-    mqvpn_config_set_redundant_dedup(lib_cfg, cfg->redundant_dedup);
-    mqvpn_config_set_init_max_path_id(lib_cfg, cfg->init_max_path_id);
-    mqvpn_config_set_bbr2_fast_convergence(lib_cfg, cfg->bbr2_fast_convergence);
-    mqvpn_config_set_adaptive_backlog(lib_cfg, cfg->adaptive_backlog);
-    mqvpn_config_set_bbr2_rttvar_compensation(lib_cfg, cfg->bbr2_rttvar_compensation);
-    mqvpn_config_set_tun_mtu(lib_cfg, cfg->tun_mtu);
-    mqvpn_config_set_path_mtu(lib_cfg, cfg->path_mtu);
-    mqvpn_config_set_pmtud(lib_cfg, cfg->pmtud);
-    mqvpn_config_apply_reorder(lib_cfg,
-                               &cfg->reorder); /* INI [Reorder]/[ReorderRule] bridge */
-    mqvpn_config_apply_hybrid(lib_cfg, &cfg->hybrid); /* INI [Hybrid] bridge */
-    /* Unconditional: 0 is a meaningful explicit-disable, not "unset". */
+    /* Linux-only knob, deliberately outside the shared bridge (vpn_server.h).
+     * Unconditional: 0 is a meaningful explicit-disable, not "unset". */
     mqvpn_config_set_udp_gso(lib_cfg, cfg->udp_gso);
-
-    mqvpn_config_set_log_level(lib_cfg, (mqvpn_log_level_t)cfg->log_level);
 
     /* Create server callbacks */
     mqvpn_server_callbacks_t cbs = MQVPN_SERVER_CALLBACKS_INIT;

@@ -16,6 +16,7 @@
 #  include "mqvpn_bind_winsock.h"
 #  include "tun_wintun.h"
 #  include "../common/mgmt_obs.h"
+#  include "../common/server_follow.h"
 #  include "mgmt_win_charset.h"
 
 #  include <winsock2.h>
@@ -56,6 +57,7 @@ typedef struct platform_path {
     char iface[MQVPN_WIN_IFNAME_MAX];
     int backup;                 /* MQVPN_PATH_FLAG_BACKUP; kept across drops */
     SOCKET sock;                /* INVALID_SOCKET = the platform holds no open socket */
+    ADDRESS_FAMILY af;          /* the family sock was opened in */
     struct event *ev;           /* read event; non-NULL implies a socket */
     mqvpn_path_handle_t handle; /* last successfully registered incarnation */
     void *bind_ctx;             /* current transport ctx; NULL once finalised */
@@ -92,8 +94,9 @@ struct platform_win_ctx {
     int tun_up;
 
     /* Server address */
-    struct sockaddr_storage server_addr;
+    struct sockaddr_storage server_addr; /* in use, or the next attempt's */
     socklen_t server_addrlen;
+    server_follow_t follow;
 
     /* Split tunneling state */
     int manage_routes; /* 1=run win_setup_routes/win_cleanup_routes */
@@ -116,6 +119,8 @@ struct platform_win_ctx {
     GUID wfp_sublayer_key;
     int n_wfp_filters;
     UINT64 wfp_tun_filter_ids[2]; /* the TUN permits, replaced on reconnect */
+    UINT64 wfp_server_filter_id;  /* the server permit, and the address it permits */
+    struct sockaddr_storage ks_server;
     int killswitch_active;
     int killswitch_enabled;
     /* FwpmEngineClose0 failed: the dynamic session may still hold its
@@ -164,6 +169,14 @@ void win_cleanup_routes(platform_win_ctx_t *p);
 /* firewall.c */
 int win_setup_killswitch(platform_win_ctx_t *p);
 void win_cleanup_killswitch(platform_win_ctx_t *p);
+
+/* Let p->server_addr through in place of the address let through so far; the
+ * block stays up meanwhile. 0 when done or nothing to do, else -1. */
+int win_killswitch_follow_server(platform_win_ctx_t *p);
+
+/* server_addr.c — the platform side of common/server_follow.h; pctx is the
+ * platform_win_ctx_t. */
+extern const server_follow_ops_t win_server_follow_ops;
 
 /* dns.c */
 int win_setup_dns(platform_win_ctx_t *p);

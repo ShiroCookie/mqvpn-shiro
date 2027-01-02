@@ -1,8 +1,8 @@
 diff --git a/src/transport/scheduler/xqc_scheduler_wlb.c b/src/transport/scheduler/xqc_scheduler_wlb.c
-index 33d84bb3..a2db26e3 100644
+index 06f3f41..f778abd 100644
 --- a/src/transport/scheduler/xqc_scheduler_wlb.c
 +++ b/src/transport/scheduler/xqc_scheduler_wlb.c
-@@ -1181,6 +1181,12 @@ wlb_minrtt_fallback(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
+@@ -1205,6 +1205,12 @@ wlb_minrtt_fallback(xqc_connection_t *conn, xqc_packet_out_t *packet_out,
          }
  
          uint64_t srtt = xqc_send_ctl_get_srtt(path->path_send_ctl);

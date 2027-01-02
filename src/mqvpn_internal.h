@@ -15,6 +15,7 @@
 #include "hybrid/classifier.h" /* mqvpn_hybrid_config_t embedded in the builder config */
 #include "mqvpn_negotiated.h" /* mqvpn_negotiated_t, shared with the iOS bridging header */
 #include "mqvpn_path_fail.h"  /* mqvpn_path_fail_t, shared with path_entry_internal.h */
+#include "addr_list.h"        /* mqvpn_addr_list_t in a client test hook */
 #include <stdbool.h>
 
 /* ─── Constants ─── */
@@ -367,6 +368,15 @@ MQVPN_INTERNAL int mqvpn_client_test_conn_peer_dedup(const mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_set_dedup_advertised(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_request_close_connect_ip(mqvpn_client_t *c);
 MQVPN_INTERNAL int mqvpn_client_test_conn_peer_sched(mqvpn_client_t *c, int *out_sched);
+/* The live connection's address list: agreed or not; 0 and a copy, else -1. */
+MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list_agreed(const mqvpn_client_t *c);
+MQVPN_INTERNAL int mqvpn_client_test_conn_addr_list(const mqvpn_client_t *c,
+                                                    mqvpn_addr_list_t *out);
+/* The TUN source check on one packet: 1 proceed, 0 drop or no connection. */
+MQVPN_INTERNAL int mqvpn_client_test_validate_src(mqvpn_client_t *c, const uint8_t *pkt,
+                                                  size_t len);
+/* 1 when the connection has a TCP lane; 0 otherwise and in lane-less builds. */
+MQVPN_INTERNAL int mqvpn_client_test_conn_has_lane(const mqvpn_client_t *c);
 MQVPN_INTERNAL void mqvpn_client_test_set_hold_extra_paths(mqvpn_client_t *c, int v);
 MQVPN_INTERNAL int mqvpn_client_test_hold_extra_paths(mqvpn_client_t *c);
 MQVPN_INTERNAL void mqvpn_client_test_reset_paths_for_reconnect(mqvpn_client_t *c);
@@ -469,53 +479,23 @@ MQVPN_INTERNAL int mqvpn_client_get_path_fail(const mqvpn_client_t *c,
                                               mqvpn_platform_reason_t *reason,
                                               mqvpn_path_status_t *status);
 
-/* Per-path reinjection TX bytes of one client. A side channel because the
- * public mqvpn_path_stats_t cannot grow (fixed array stride). */
+/* One tunnel-established client, for get_status: the public info plus the
+ * values mqvpn_client_info_t cannot carry (its array stride is ABI-frozen).
+ * vpn_ip / vpn_ip6 are "" when absent. */
 typedef struct {
-    int n_paths;
-    struct {
-        uint64_t path_id;
-        uint64_t reinject_tx_bytes;
-    } paths[MQVPN_MAX_PATHS];
-} mqvpn_internal_client_reinject_t;
-
-/* Same session order and tunnel_established guard as
- * mqvpn_server_get_client_info(), so out[i] matches its i-th client within one
- * control-command handler. Returns the count filled (at most max); match paths
- * by path_id, not by index. */
-MQVPN_INTERNAL int mqvpn_server_get_client_reinject(const mqvpn_server_t *s,
-                                                    mqvpn_internal_client_reinject_t *out,
-                                                    int max);
-
-/* Per-client values that are not in the public mqvpn_client_info_t, for
- * get_status. Side channel like the reinject snapshot. vpn_ip / vpn_ip6 are
- * "" when absent. */
-typedef struct {
+    mqvpn_client_info_t info;
     char scheduler[16];
     char vpn_ip[16];
     char vpn_ip6[46];
-} mqvpn_internal_client_sched_t;
-
-/* Same session-iteration order and tunnel_established guard as
- * mqvpn_server_get_client_info() (index-aligned within one control-command
- * handler). Returns the number of entries filled, or -1 on bad arguments. */
-MQVPN_INTERNAL int mqvpn_server_get_client_sched(const mqvpn_server_t *s,
-                                                 mqvpn_internal_client_sched_t *out,
-                                                 int max);
-
-/* Per-client duplicate-copy counters of the receive-side dedup (the server
- * drops redundant copies on Context ID 4). Side channel: the public
- * mqvpn_client_info_t cannot grow (fixed array stride). */
-typedef struct {
-    uint64_t dedup_dropped; /* duplicate copies dropped */
+    uint64_t dedup_dropped; /* duplicate copies dropped (Context ID 4) */
     uint64_t dedup_too_old; /* packets behind the window, dropped unchecked */
-} mqvpn_internal_client_dedup_t;
+    uint64_t reinject_tx_bytes[MQVPN_MAX_PATHS]; /* of info.paths[k] */
+} mqvpn_internal_client_row_t;
 
-/* Same session-iteration order and tunnel_established guard as
- * mqvpn_server_get_client_info() (index-aligned within one control-command
- * handler). Fills out[0..*n); returns 0, or -1 on bad arguments. */
-MQVPN_INTERNAL int mqvpn_server_get_client_dedup(const mqvpn_server_t *s,
-                                                 mqvpn_internal_client_dedup_t *out,
-                                                 int max, int *n);
+/* The clients mqvpn_server_get_client_info() reports, in its order. Returns
+ * the count filled (at most max), or -1 on bad arguments. */
+MQVPN_INTERNAL int mqvpn_server_get_client_rows(const mqvpn_server_t *s,
+                                                mqvpn_internal_client_row_t *out,
+                                                int max);
 
 #endif /* MQVPN_INTERNAL_H */

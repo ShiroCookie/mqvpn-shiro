@@ -24,6 +24,7 @@
 #  include "log.h"
 #  include "mgmt_runtime.h"
 #  include "session_ctl.h"
+#  include "server_resolve.h"
 #  include "mgmt_provider_common.h"
 #  include "mgmt_listen.h"
 #  include "cmp_endpoint.h"
@@ -466,6 +467,13 @@ cb_reconnect_scheduled(int delay_sec, void *user_ctx)
 }
 
 static void
+cb_prepare_connect(void *user_ctx)
+{
+    platform_win_ctx_t *p = user_ctx;
+    server_follow_prepare(&p->follow, p->client);
+}
+
+static void
 cb_redundant_copies(int paused, void *user_ctx)
 {
     platform_win_ctx_t *p = (platform_win_ctx_t *)user_ctx;
@@ -596,52 +604,6 @@ console_ctrl_handler(DWORD ctrl_type)
 }
 
 /* ================================================================
- *  Name resolution
- * ================================================================ */
-
-static int
-win_resolve_host(const char *host, struct sockaddr_storage *out, socklen_t *out_len)
-{
-    struct in_addr a4;
-    struct in6_addr a6;
-
-    if (inet_pton(AF_INET, host, &a4) == 1) {
-        struct sockaddr_in *sin = (struct sockaddr_in *)out;
-        memset(sin, 0, sizeof(*sin));
-        sin->sin_family = AF_INET;
-        sin->sin_addr = a4;
-        *out_len = sizeof(struct sockaddr_in);
-        return 0;
-    }
-    if (inet_pton(AF_INET6, host, &a6) == 1) {
-        struct sockaddr_in6 *sin6 = (struct sockaddr_in6 *)out;
-        memset(sin6, 0, sizeof(*sin6));
-        sin6->sin6_family = AF_INET6;
-        sin6->sin6_addr = a6;
-        *out_len = sizeof(struct sockaddr_in6);
-        return 0;
-    }
-
-    struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM};
-    struct addrinfo *res = NULL;
-    if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return -1;
-
-    memcpy(out, res->ai_addr, res->ai_addrlen);
-    *out_len = (socklen_t)res->ai_addrlen;
-    freeaddrinfo(res);
-    return 0;
-}
-
-static void
-win_sa_set_port(struct sockaddr_storage *ss, uint16_t port)
-{
-    if (ss->ss_family == AF_INET)
-        ((struct sockaddr_in *)ss)->sin_port = htons(port);
-    else if (ss->ss_family == AF_INET6)
-        ((struct sockaddr_in6 *)ss)->sin6_port = htons(port);
-}
-
-/* ================================================================
  *  Main entry point: win_platform_run_client
  * ================================================================ */
 
@@ -698,20 +660,11 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     }
 
     /* Resolve server address */
-    if (win_resolve_host(cfg->server_addr, &ctx->server_addr, &ctx->server_addrlen) < 0) {
-        LOG_ERR("could not resolve server address: %s", cfg->server_addr);
-        return SESSION_START_E_RESOLVE;
-    }
-    win_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
-
-    /* Store server IP string for routing */
-    if (ctx->server_addr.ss_family == AF_INET) {
-        inet_ntop(AF_INET, &((struct sockaddr_in *)&ctx->server_addr)->sin_addr,
-                  ctx->server_ip_str, sizeof(ctx->server_ip_str));
-    } else {
-        inet_ntop(AF_INET6, &((struct sockaddr_in6 *)&ctx->server_addr)->sin6_addr,
-                  ctx->server_ip_str, sizeof(ctx->server_ip_str));
-    }
+    struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
+    int n_addrs =
+        server_follow_start(&ctx->follow, ctx->eb, &win_server_follow_ops, ctx,
+                            cfg->server_addr, (uint16_t)cfg->server_port, addrs);
+    if (n_addrs < 0) return SESSION_START_E_RESOLVE;
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();
@@ -739,6 +692,7 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     cbs.log = cb_log;
     cbs.reconnect_scheduled = cb_reconnect_scheduled;
     cbs.redundant_copies = cb_redundant_copies;
+    cbs.prepare_connect = cb_prepare_connect;
 
     /* Platform certificate verifier: the Windows stores decide trust and the
      * shared rule decides identity. Not installed when the operator supplied
@@ -773,8 +727,7 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
         return SESSION_START_E_SETUP;
     }
 
-    mqvpn_client_set_server_addr(ctx->client, (struct sockaddr *)&ctx->server_addr,
-                                 ctx->server_addrlen);
+    mqvpn_client_set_server_addrs(ctx->client, addrs, n_addrs);
 
     /* Create UDP sockets: one slot per configured adapter, or one "any"
      * slot. The "path_mgr:" lines keep the label of the module these slots
@@ -789,7 +742,8 @@ client_session_start(platform_win_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
                 LOG_ERR("path_mgr: max paths (%d) reached", MQVPN_MAX_PATHS);
             } else {
                 int step = 0;
-                s->sock = platform_path_socket_open(ctx->server_addr.ss_family, &step);
+                s->af = ctx->server_addr.ss_family;
+                s->sock = platform_path_socket_open(s->af, &step);
                 if (s->sock == INVALID_SOCKET) {
                     if (step == PLATFORM_PATH_STEP_SOCKET)
                         LOG_ERR("path_mgr: socket: %s", mqvpn_socket_strerror());
@@ -899,6 +853,7 @@ client_session_stop(platform_win_ctx_t *ctx)
      * after it. */
     mqvpn_client_destroy(ctx->client);
     ctx->client = NULL;
+    server_follow_stop(&ctx->follow);
     for (int i = 0; i < ctx->n_paths; i++)
         ctx->paths[i].bind_ctx = NULL; /* finalised by destroy */
 

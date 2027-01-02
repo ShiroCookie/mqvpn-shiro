@@ -27,6 +27,7 @@
 #  include "log.h"
 #  include "mgmt_runtime.h"
 #  include "session_ctl.h"
+#  include "server_resolve.h"
 #  include "mgmt_provider_common.h"
 #  include "platform/path_line.h"
 #  include "mqvpn_internal.h" /* mqvpn_config_apply_reorder (INI reorder bridge) */
@@ -321,6 +322,13 @@ cb_reconnect_scheduled(int delay_sec, void *user_ctx)
 }
 
 static void
+cb_prepare_connect(void *user_ctx)
+{
+    platform_ctx_t *p = user_ctx;
+    server_follow_prepare(&p->follow, p->client);
+}
+
+static void
 cb_redundant_copies(int paused, void *user_ctx)
 {
     platform_ctx_t *p = (platform_ctx_t *)user_ctx;
@@ -560,16 +568,11 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     restore_stale_host_state();
 
     /* Resolve server address */
-    if (mqvpn_resolve_host(cfg->server_addr, &ctx->server_addr, &ctx->server_addrlen) <
-        0) {
-        LOG_ERR("could not resolve server address: %s", cfg->server_addr);
-        return SESSION_START_E_RESOLVE;
-    }
-    mqvpn_sa_set_port(&ctx->server_addr, (uint16_t)cfg->server_port);
-
-    /* Here, not only in setup_routes() (skipped with --no-manage-routes):
-     * the kill switch's server pass rule needs it. */
-    mqvpn_sa_ntop(&ctx->server_addr, ctx->server_ip_str, sizeof(ctx->server_ip_str));
+    struct sockaddr_storage addrs[MQVPN_SERVER_ADDRS_MAX];
+    int n_addrs =
+        server_follow_start(&ctx->follow, ctx->eb, &platform_server_follow_ops, ctx,
+                            cfg->server_addr, (uint16_t)cfg->server_port, addrs);
+    if (n_addrs < 0) return SESSION_START_E_RESOLVE;
 
     /* Create libmqvpn config */
     mqvpn_config_t *lib_cfg = mqvpn_config_new();
@@ -597,6 +600,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
     cbs.log = cb_log;
     cbs.reconnect_scheduled = cb_reconnect_scheduled;
     cbs.redundant_copies = cb_redundant_copies;
+    cbs.prepare_connect = cb_prepare_connect;
 
     /* Create client */
     ctx->client = mqvpn_client_new(lib_cfg, &cbs, ctx);
@@ -606,9 +610,7 @@ client_session_start(platform_ctx_t *ctx, const mqvpn_client_cfg_t *cfg)
         return SESSION_START_E_SETUP;
     }
 
-    /* Set server address on client */
-    mqvpn_client_set_server_addr(ctx->client, (struct sockaddr *)&ctx->server_addr,
-                                 ctx->server_addrlen);
+    mqvpn_client_set_server_addrs(ctx->client, addrs, n_addrs);
 
     /* Create UDP sockets: one slot per configured interface, or one "any" slot */
     if (platform_paths_open(ctx, cfg->n_paths, cfg->path_ifaces, cfg->path_backup) < 0)
@@ -703,6 +705,7 @@ client_session_stop(platform_ctx_t *ctx)
      * every transport ctx: never call on_platform_path_released after it. */
     mqvpn_client_destroy(ctx->client);
     ctx->client = NULL;
+    server_follow_stop(&ctx->follow);
     for (int i = 0; i < ctx->n_paths; i++)
         ctx->paths[i].bind_ctx = NULL; /* finalised by destroy */
 

@@ -1,8 +1,8 @@
 diff --git a/include/xquic/xquic.h b/include/xquic/xquic.h
-index 1cadf700..de4c380b 100644
+index d3e5b7a..2705d6b 100644
 --- a/include/xquic/xquic.h
 +++ b/include/xquic/xquic.h
-@@ -1110,6 +1110,8 @@ XQC_EXPORT_PUBLIC_API XQC_EXTERN const xqc_cong_ctrl_callback_t xqc_reno_cb;
+@@ -1101,6 +1101,8 @@ XQC_EXPORT_PUBLIC_API XQC_EXTERN const xqc_cong_ctrl_callback_t xqc_reno_cb;
  #define XQC_BBR3_FLAG_DELAY_STARTUP 0x2000u
  #define XQC_BBR3_FLAG_DELAY_UP      0x4000u
  #define XQC_BBR3_FLAG_RAPID         0x8000u
@@ -11,7 +11,7 @@ index 1cadf700..de4c380b 100644
  XQC_EXPORT_PUBLIC_API XQC_EXTERN const xqc_cong_ctrl_callback_t xqc_bbr3_cb;
  #endif
  #ifdef XQC_ENABLE_BBR2
-@@ -1192,6 +1194,11 @@ void xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash);
+@@ -1179,6 +1181,11 @@ void xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash);
  
  /** Field bits for xqc_conn_reapply_settings(). */
  #define XQC_CONN_REAPPLY_SCHEDULER (1u << 0)
@@ -24,7 +24,7 @@ index 1cadf700..de4c380b 100644
  /**
   * @brief Re-apply selected settings on a live connection.
 diff --git a/src/congestion_control/xqc_bbr3.c b/src/congestion_control/xqc_bbr3.c
-index f72250c7..7da904e5 100644
+index f72250c..7da904e 100644
 --- a/src/congestion_control/xqc_bbr3.c
 +++ b/src/congestion_control/xqc_bbr3.c
 @@ -40,6 +40,14 @@ headroom(xqc_bbr3_t *b)
@@ -104,7 +104,7 @@ index f72250c7..7da904e5 100644
      b->mss = mss;
      b->cwnd = 2 * mss;
 diff --git a/src/congestion_control/xqc_bbr3.h b/src/congestion_control/xqc_bbr3.h
-index 33115263..505f2870 100644
+index 3311526..505f287 100644
 --- a/src/congestion_control/xqc_bbr3.h
 +++ b/src/congestion_control/xqc_bbr3.h
 @@ -32,6 +32,7 @@ typedef struct {
@@ -116,10 +116,10 @@ index 33115263..505f2870 100644
      uint8_t delay_exit, delay_up, cursor, excess;
      uint8_t full, round_start, idle, stopping, check_loss, risky;
 diff --git a/src/transport/xqc_conn.c b/src/transport/xqc_conn.c
-index a37fd68b..ef7dfdbe 100644
+index 2571aa5..b482c9e 100644
 --- a/src/transport/xqc_conn.c
 +++ b/src/transport/xqc_conn.c
-@@ -4710,10 +4710,63 @@ xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash)
+@@ -4239,10 +4239,63 @@ xqc_conn_set_dgram_flow_hash(xqc_connection_t *conn, uint32_t flow_hash)
      conn->next_dgram_flow_hash = flow_hash;
  }
  

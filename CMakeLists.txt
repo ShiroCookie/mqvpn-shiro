@@ -261,6 +261,10 @@ set(MQVPN_LIB_SOURCES
     src/mqvpn_clock.c
     src/mqvpn_client.c
     src/mqvpn_server.c
+    src/server_addrs.c
+    src/capsule_reader.c
+    src/addr_list.c
+    src/capsule_writer.c
     src/mqvpn_conn_settings.c
     src/mqvpn_engine_keys.c
     src/mqvpn_pin.c
@@ -619,6 +623,7 @@ add_executable(mqvpn
     src/platform/windows/firewall.c
     src/platform/windows/dns.c
     src/platform/windows/net_mon.c
+    src/platform/windows/server_addr.c
     src/platform/windows/cert_identity.c
     src/platform/windows/cert_verify.c
     src/platform/windows/mgmt_listen.c
@@ -628,6 +633,9 @@ add_executable(mqvpn
     src/platform/common/mgmt_obs.c
     src/platform/common/mgmt_provider_common.c
     src/platform/common/session_ctl.c
+    src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
+    src/platform/common/server_follow.c
     src/platform/common/log_file.c
     src/config.c
     src/compat/getopt.c
@@ -877,6 +885,7 @@ add_executable(mqvpn
     src/platform/darwin/platform_darwin.c
     src/platform/darwin/route_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_addr.c
     src/platform/posix/path_table.c
     src/platform/darwin/tun_utun.c
     src/platform/darwin/routing.c
@@ -884,6 +893,9 @@ add_executable(mqvpn
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
+    src/platform/common/server_follow.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -920,6 +932,7 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/darwin/platform_darwin.c
     src/platform/darwin/route_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_addr.c
     src/platform/posix/path_table.c
     src/platform/darwin/tun_utun.c
     src/platform/darwin/routing.c
@@ -927,6 +940,9 @@ add_library(mqvpn_darwin_platform OBJECT
     src/platform/darwin/killswitch.c
     src/platform/posix/status.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
+    src/platform/common/server_follow.c
     ${MQVPN_MGMT_POSIX_SRCS}
 )
 
@@ -1006,12 +1022,13 @@ if(BUILD_TESTING)
         src/platform/posix/dns_common.c src/log.c)
     add_executable(test_routing_seq_darwin
         tests/test_routing_seq_darwin.c src/platform/darwin/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     # killswitch.c's build_pf_rules() is static, so this TU #includes
     # killswitch.c directly (test_status.c's idiom) rather than linking it —
     # only log.c is needed alongside.
     add_executable(test_killswitch_rules_darwin
-        tests/test_killswitch_rules_darwin.c src/log.c)
+        tests/test_killswitch_rules_darwin.c src/platform/posix/dns_common.c src/log.c)
     # Path status log line (header only + the status-name helper).
     add_executable(test_path_line tests/test_path_line.c src/mqvpn_util.c)
 
@@ -1145,9 +1162,11 @@ add_executable(mqvpn
     src/main.c
     src/cli_connect.c
     src/platform/client_config_bridge.c
+    src/platform/server_config_bridge.c
     src/platform/linux/platform_linux.c
     src/platform/linux/netlink_mon.c
     src/platform/posix/netmon_common.c
+    src/platform/posix/server_addr.c
     src/platform/posix/path_table.c
     src/platform/linux/route_check.c
     src/platform/linux/control_socket.c
@@ -1158,6 +1177,9 @@ add_executable(mqvpn
     src/platform/linux/tun_offload.c
     src/platform/linux/dns.c
     src/platform/posix/dns_common.c
+    src/platform/common/server_resolve.c
+    src/platform/common/server_reresolve.c
+    src/platform/common/server_follow.c
     ${MQVPN_MGMT_POSIX_SRCS}
     src/platform/common/log_file.c
     src/config.c
@@ -1249,13 +1271,19 @@ if(BUILD_TESTING)
     add_executable(test_config  tests/test_config.c  src/config.c  src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_auth    tests/test_auth.c    src/auth.c    src/log.c)
     add_executable(test_session tests/test_session.c src/addr_pool.c src/log.c)
-    add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/log.c)
+    add_executable(test_dns     tests/test_dns.c     src/platform/linux/dns.c     src/platform/posix/dns_common.c     src/platform/common/server_resolve.c src/log.c)
+    add_executable(test_server_reresolve tests/test_server_reresolve.c src/platform/common/server_reresolve.c)
+    target_include_directories(test_server_reresolve PRIVATE ${EVENT_INCLUDE_DIR})
+    target_link_libraries(test_server_reresolve ${EVENT_LIB} pthread)
+    add_executable(test_server_follow tests/test_server_follow.c src/platform/common/server_follow.c src/log.c)
     add_executable(test_route_check tests/test_route_check.c src/platform/linux/route_check.c src/log.c)
     add_executable(test_helper_proc tests/test_helper_proc.c)
     target_include_directories(test_helper_proc PRIVATE src/platform/linux)
     add_executable(test_flow_sched tests/test_flow_sched.c src/flow_sched.c src/log.c)
+    add_executable(test_server_addrs tests/test_server_addrs.c src/server_addrs.c)
     add_executable(test_redundant_tx tests/test_redundant_tx.c src/redundant_tx.c)
     add_executable(test_dedup_rx tests/test_dedup_rx.c src/dedup_rx.c)
+    add_executable(test_capsule_reader tests/test_capsule_reader.c src/capsule_reader.c)
     add_executable(test_dgram_fq tests/test_dgram_fq.c src/dgram_fq.c)
     add_executable(test_socks_udp tests/test_socks_udp.c src/bind/socks_udp.c)
     add_executable(test_nat_gw tests/test_nat_gw.c src/bind/nat_gw.c)
@@ -1285,10 +1313,10 @@ if(BUILD_TESTING)
     # mqvpn_config.c is linked (separate TU) for the composed-builder bridge test.
     add_executable(test_reorder_rx tests/test_reorder_rx.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     add_executable(test_reorder_config tests/test_reorder_config.c src/mqvpn_config.c src/config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
-    # Parity test for the shared CLI→library config bridge: pins every field
-    # forwarded by mqvpn_platform_apply_client_config so a new knob cannot be
+    # Parity test for the CLI→library config bridges: pins every field
+    # forwarded by mqvpn_platform_apply_{client,server}_config so a new knob cannot be
     # bridged on one platform and dropped on another (see the bridge TU).
-    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
+    add_executable(test_config_bridge tests/test_config_bridge.c src/platform/client_config_bridge.c src/platform/server_config_bridge.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # The config file table and the library setters must accept the same values.
     add_executable(test_config_parity tests/test_config_parity.c src/config.c src/mqvpn_config.c src/redundant_tx.c src/log.c third_party/yyjson/yyjson.c)
     # CLI link handling: the unit test needs only cli_connect.c.
@@ -1315,7 +1343,7 @@ if(BUILD_TESTING)
     # Sizes of the structs the getters fill in, per soname (compile-time only).
     add_executable(test_abi_sizes tests/test_abi_sizes.c)
     target_compile_definitions(test_abi_sizes PRIVATE MQVPN_SOVERSION=${MQVPN_SOVERSION})
-    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_route_check test_helper_proc test_flow_sched test_redundant_tx test_dedup_rx test_dgram_fq test_socks_udp test_nat_gw test_wg_gateway test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes)
+    set(MQVPN_UNIT_TESTS test_config test_auth test_session test_dns test_server_reresolve test_server_follow test_route_check test_helper_proc test_flow_sched test_server_addrs test_redundant_tx test_dedup_rx test_capsule_reader test_dgram_fq test_status test_path_state_machine test_path_slot_oracle test_reorder_common test_reorder_tx test_reorder_rx test_reorder_config test_config_bridge test_config_parity test_cli_connect test_qr_term test_classifier test_icmp test_reorder_gate test_path_readd test_path_line test_clock_source test_abi_sizes test_socks_udp test_nat_gw test_wg_gateway)
 
     # test_tcp_lane #include's BOTH src/hybrid/tcp_lane.c AND
     # src/hybrid/tcp_lane_uplink.c (Task 12 split the uplink relay out of
@@ -1459,10 +1487,11 @@ if(BUILD_TESTING)
 
     add_executable(test_routing_seq_darwin
         tests/test_routing_seq_darwin.c src/platform/darwin/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
 
     add_executable(test_killswitch_rules_darwin
-        tests/test_killswitch_rules_darwin.c src/log.c)
+        tests/test_killswitch_rules_darwin.c src/platform/posix/dns_common.c src/log.c)
     target_compile_definitions(test_killswitch_rules_darwin PRIVATE F_SETNOSIGPIPE=2)
 
     foreach(t test_dns_state_darwin test_routing_seq_darwin test_killswitch_rules_darwin)
@@ -1483,10 +1512,12 @@ if(BUILD_TESTING)
     # sudo+netns e2e suite.
     add_executable(test_routing_linux
         tests/test_routing_linux.c src/platform/linux/routing.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     add_executable(test_killswitch_rules_linux
         tests/test_killswitch_rules_linux.c src/platform/linux/killswitch.c
-        src/platform/posix/dns_common.c src/log.c)
+        src/platform/posix/dns_common.c src/platform/common/server_resolve.c
+        src/log.c)
     foreach(t test_routing_linux test_killswitch_rules_linux)
         target_include_directories(${t} PRIVATE
             ${EVENT_INCLUDE_DIR}   # platform_internal.h includes <event2/event.h>
@@ -1532,6 +1563,20 @@ if(BUILD_TESTING)
     set_target_properties(test_api PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_api COMMAND test_api)
 
+    # CONNECT-IP address list codec (links libmqvpn + xquic)
+    add_executable(test_addr_list tests/test_addr_list.c)
+    target_link_libraries(test_addr_list mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_addr_list PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    set_target_properties(test_addr_list PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_addr_list COMMAND test_addr_list)
+
+    # Capsule writer (links libmqvpn + xquic)
+    add_executable(test_capsule_writer tests/test_capsule_writer.c)
+    target_link_libraries(test_capsule_writer mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_capsule_writer PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    set_target_properties(test_capsule_writer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_capsule_writer COMMAND test_capsule_writer)
+
     # Model-based test of the client's path-slot glue: its own copies of
     # mqvpn_client.c (via tests/mbt_client_tu.c, against the scripted fake
     # xquic) and path_state_machine.c, both with asserts on; never mqvpn_lib's.
@@ -1572,6 +1617,24 @@ if(BUILD_TESTING)
     target_compile_options(test_path_table_seq PRIVATE -UNDEBUG)
     set_target_properties(test_path_table_seq PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_path_table_seq COMMAND test_path_table_seq)
+
+    # The client's CONNECT-IP address list procedure, against the same private
+    # copy of mqvpn_client.c and the same scripted fake xquic.
+    add_executable(test_client_addr_list tests/test_client_addr_list.c tests/mbt_client_tu.c
+        tests/mbt_dgram_tx_tu.c
+        tests/fake_xquic.c tests/fake_transport.c src/path_state_machine.c
+        ${MBT_LIB_SOURCES} ${MQVPN_BIND_SOURCES})
+    target_include_directories(test_client_addr_list PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_link_libraries(test_client_addr_list ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB}
+        pthread dl m stdc++)
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_link_libraries(test_client_addr_list lwip_core)
+        target_compile_definitions(test_client_addr_list PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
+    target_compile_options(test_client_addr_list PRIVATE -UNDEBUG)
+    set_target_properties(test_client_addr_list PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_client_addr_list COMMAND test_client_addr_list)
 
     # Server API test (links libmqvpn + xquic)
     add_executable(test_server tests/test_server.c tests/fake_transport.c)
@@ -1669,9 +1732,9 @@ if(BUILD_TESTING)
     set_target_properties(test_server_double_connectip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_server_double_connectip COMMAND test_server_double_connectip)
     # A full QUIC handshake + two H3 requests is slower than the pre-accept
-    # probe above; 60s matches that test's budget and is generous for a
-    # loopback exchange bounded by this test's own pump-loop iteration caps.
-    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 60)
+    # probe above, and the MSan job runs this test about nine times slower
+    # than ASan does (13 s for what ASan ran in under 2 s).
+    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 180)
 
     # CONNECT-IP capsule overflow regression: same raw-client plumbing as the
     # test above; an oversized capsule must close the connection and release
