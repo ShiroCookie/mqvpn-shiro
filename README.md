@@ -30,7 +30,7 @@ Details: [ANDROID-EXPERIMENTAL.md](ANDROID-EXPERIMENTAL.md), [lab/README.md](lab
 
 Android builds install as a separate app (**mqvpn-shiro**, `org.mqvpn.app.exp`) next to the
 official one. Releases on this repo contain the APK and a Linux server binary
-(`mqvpn --version` names the release, e.g. `mqvpn 1.7.10+shiro (upstream 0.25.0, …)`); they can be tracked with Obtainium. The client stays
+(`mqvpn --version` names the release, e.g. `mqvpn 1.7.11+shiro (upstream 0.25.0, …)`); they can be tracked with Obtainium. The client stays
 compatible with an official mqvpn server; some features (adaptive backlog downlink) need the
 server from this fork.
 
