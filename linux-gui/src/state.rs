@@ -109,6 +109,8 @@ pub struct AppState {
     pub update_state: UpdateState,
     update_rx: Option<std::sync::mpsc::Receiver<Result<Option<crate::update::Available>, String>>>,
     next_update_check: Instant,
+    /// Outcome of the last check for updates, as text for the settings.
+    pub update_note: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +120,13 @@ pub enum UpdateState {
     Installing(Option<crate::update::Progress>),
     Installed(String),
     Failed(String),
+}
+
+fn check_note(found: &Option<crate::update::Available>) -> String {
+    match found {
+        Some(a) => format!("Neue Version {} gefunden, siehe oben", a.tag),
+        None => "Du hast die neueste Version".into(),
+    }
 }
 
 impl AppState {
@@ -151,6 +160,7 @@ impl AppState {
             update_state: UpdateState::Idle,
             update_rx: None,
             next_update_check: Instant::now() + Duration::from_secs(10),
+            update_note: String::new(),
         };
         // a session the last run could not close (crash, power off)
         if let Some(o) = history::take_ongoing() {
@@ -417,15 +427,20 @@ impl AppState {
         if let Some(rx) = &self.update_rx {
             match rx.try_recv() {
                 Ok(Ok(found)) => {
+                    self.update_note = check_note(&found);
                     self.update = found;
                     self.update_rx = None;
                 }
                 Ok(Err(e)) => {
                     eprintln!("mqvpn-gui: Update-Prüfung: {e}");
+                    self.update_note = format!("Prüfung fehlgeschlagen: {e}");
                     self.update_rx = None;
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                Err(_) => self.update_rx = None,
+                Err(_) => {
+                    self.update_rx = None;
+                    self.update_note = "Prüfung fehlgeschlagen".into();
+                }
             }
             return;
         }
@@ -438,6 +453,23 @@ impl AppState {
             let _ = tx.send(crate::update::check());
         });
         self.update_rx = Some(rx);
+    }
+
+    /// A check is running, or an install that one must not disturb.
+    pub fn update_busy(&self) -> bool {
+        self.update_rx.is_some() || matches!(self.update_state, UpdateState::Installing(_) | UpdateState::Installed(_))
+    }
+
+    /// "Nach Updates suchen": the 6 h check, now.
+    pub fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_busy() {
+            return;
+        }
+        self.update_state = UpdateState::Idle; // also away from a failed install
+        self.next_update_check = Instant::now();
+        self.update_note = "Suche nach Updates …".into();
+        self.poll_update();
+        cx.notify();
     }
 
     /// Lets the root supervisor download, verify and install the update.
