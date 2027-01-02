@@ -86,9 +86,18 @@ impl Default for Settings {
 /// The browser address of the server's web UI from what was typed; HTTPS only.
 pub fn web_ui_url(typed: &str) -> Option<String> {
     let t = typed.trim().trim_start_matches("https://").trim_end_matches('/');
-    let ok = !t.is_empty() && t.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
-    // just a name or an IPv4 address: the usual port
-    ok.then(|| if t.contains(':') { format!("https://{t}/") } else { format!("https://{t}:8444/") })
+    let v6 = |a: &str| a.parse::<std::net::Ipv6Addr>().ok();
+    let (host, port) = if let Some(a) = v6(t) {
+        (format!("[{a}]"), "8444")
+    } else if let Some((a, rest)) = t.strip_prefix('[').and_then(|r| r.split_once(']')) {
+        (format!("[{}]", v6(a)?), if rest.is_empty() { "8444" } else { rest.strip_prefix(':')? })
+    } else {
+        let (h, p) = t.split_once(':').unwrap_or((t, "8444"));
+        (h.to_string(), p)
+    };
+    let name = host.starts_with('[') || !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-".contains(c));
+    let port: u16 = port.parse().ok().filter(|p| *p > 0)?;
+    name.then(|| format!("https://{host}:{port}/"))
 }
 
 pub fn default_mqvpn_path() -> String {
@@ -426,7 +435,9 @@ mod tests {
         let u = |s| web_ui_url(s).unwrap_or_default();
         assert_eq!(u("192.168.178.5"), "https://192.168.178.5:8444/");
         assert_eq!(u(" https://vpn.local:9000/ "), "https://vpn.local:9000/");
-        assert_eq!(["", "http://x", "a b", "file:///etc", "x/y"].map(u), [""; 5]);
+        assert_eq!(["[fd00::5]", "fd00::5"].map(u), ["https://[fd00::5]:8444/"; 2]);
+        assert_eq!(u("[fd00::5]:9000"), "https://[fd00::5]:9000/");
+        assert_eq!(["", "http://x", "a b", "file:///etc", "x/y", "x:", "x:99999", "[x]", "[::1]9", "a:b:c"].map(u), [""; 10]);
     }
 
     #[test]

@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 const IDLE: Duration = Duration::from_secs(60);
 const SERVER_ASSET: &str = "mqvpn-linux-x86_64";
 const WEBUI_ASSET: &str = "mqvpn-webui-linux-x86_64";
+/// Swaps the server's program and puts the old one back if the new one does not
+/// start. Built in, so the release signature covers it.
+pub const SCRIPT: &str = include_str!("../../homelab/mqvpn-server-update.sh");
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,7 +45,6 @@ pub enum Req {
 pub struct Env {
     pub conf: PathBuf,
     pub mqvpn: PathBuf,
-    pub script: PathBuf,
     /// This program as installed; replaced by an update.
     pub webui: PathBuf,
     pub work: PathBuf,
@@ -149,6 +151,7 @@ impl Helper {
                 let ini = Ini::parse(Conf::read(&self.env.conf)?.text)?;
                 Ok(json!({
                     "control": ini.control(),
+                    "tunnel_ip": ini.tunnel_ip(),
                     "version": version_of(&self.env.mqvpn, "mqvpn"),
                     "update_enabled": update::enabled(),
                     "rollback": self.previous().is_file(),
@@ -177,7 +180,7 @@ impl Helper {
             Req::Renew { name } => {
                 let c = Conf::read(&self.env.conf)?;
                 let mut ini = Ini::parse(&c.text)?;
-                let old = ini.users().into_iter().rev().find(|u| u.name == name).ok_or("diesen Client gibt es nicht")?;
+                let old = ini.users().into_iter().find(|u| u.name == name).ok_or("diesen Client gibt es nicht")?;
                 let u = User { key: new_key()?, ..old.clone() };
                 ini.set_user(&u)?;
                 // The server first, so a failure leaves everything as it was. add_user
@@ -227,6 +230,11 @@ impl Helper {
 
     fn put_user(&self, c: &Conf, ini: &mut Ini, u: User) -> Result<Value, String> {
         ini.set_user(&u)?;
+        // no key for a stranger on that port
+        let who = self.ask_server(ini, &json!({"cmd": "get_build_info"}))?;
+        if who.is_some_and(|v| !v["version"].is_string()) {
+            return Err("auf der Adresse der Control-API antwortet nicht der mqvpn-Server".into());
+        }
         c.write(&ini.bytes())?;
         match self.tell(ini, &add_cmd(&u), None) {
             Ok(live) => Ok(json!({"live": live})),
@@ -237,6 +245,14 @@ impl Helper {
                 let _ = self.tell(ini, &remove_cmd(&u.name), Some("user not found"));
                 Err(e)
             }
+        }
+    }
+
+    /// None = not reachable.
+    fn ask_server(&self, ini: &Ini, cmd: &Value) -> Result<Option<Value>, String> {
+        match ini.control().map(|at| control::call(at, cmd)) {
+            None | Some(Err(Error::Down)) => Ok(None),
+            Some(r) => r.map(Some).map_err(|e| e.to_string()),
         }
     }
 
@@ -346,11 +362,14 @@ impl Helper {
         let ui = self.fetch(&ui, WEBUI_ASSET, &mut |_| {});
         self.upd.lock().unwrap().phase = "installing";
 
-        if version_of(&self.env.mqvpn, "mqvpn").as_deref() != Some(&a.tag) {
+        // the release may be new for the WebUI only
+        let now = version_of(&self.env.mqvpn, "mqvpn").ok_or("installierte Version unbekannt")?;
+        let newer = update::is_newer(&a.tag, &now);
+        if newer {
             self.script(&["--no-config", &server.to_string_lossy()])?;
         }
         self.upd.lock().unwrap().available = None;
-        let mut note = format!("Version {} läuft", a.tag);
+        let mut note = if newer { format!("Version {} läuft", a.tag) } else { format!("WebUI {} ist da, der Server bleibt bei {now}", a.tag) };
         // The server counts; an old WebUI works on with it.
         match ui.and_then(|f| self.replace_webui(&f)) {
             Ok(()) => {}
@@ -370,7 +389,10 @@ impl Helper {
     }
 
     fn script(&self, args: &[&str]) -> Result<(), String> {
-        let o = Command::new("bash").arg(&self.env.script).args(args).output().map_err(|e| e.to_string())?;
+        fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.env.work).map_err(|e| e.to_string())?;
+        let file = self.env.work.join("update.sh");
+        fs::write(&file, SCRIPT).map_err(|e| e.to_string())?;
+        let o = Command::new("bash").arg(&file).args(args).output().map_err(|e| e.to_string())?;
         if o.status.success() {
             return Ok(());
         }
@@ -488,7 +510,7 @@ mod tests {
         let c = d.join("server.conf");
         fs::write(&c, conf).unwrap();
         fs::set_permissions(&c, fs::Permissions::from_mode(0o640)).unwrap();
-        let env = Env { conf: c.clone(), mqvpn: "/bin/false".into(), script: "/bin/false".into(), webui: d.join("ui"), work: d.join("work") };
+        let env = Env { conf: c.clone(), mqvpn: "/bin/false".into(), webui: d.join("ui"), work: d.join("work") };
         (Helper::new(env), c)
     }
 
@@ -541,14 +563,28 @@ mod tests {
 
     #[test]
     fn refusal_restores_the_file() {
-        let (port, t) = server(&["{\"ok\":false,\"error\":\"add_user failed (-1)\"}\n", "{\"ok\":false,\"error\":\"user not found\"}\n"]);
+        let (port, t) = server(&[INFO, "{\"ok\":false,\"error\":\"add_user failed (-1)\"}\n", "{\"ok\":false,\"error\":\"user not found\"}\n"]);
         let conf = format!("[Auth]\nKey = a\n[Control]\nListen = 127.0.0.1:{port}\n");
         let (h, c) = setup("no", &conf);
         let e = h.handle(Req::Add { name: "x".into(), ip: Some("10.0.0.9".parse().unwrap()) }).unwrap_err();
         assert!(e.contains("add_user failed"));
         assert_eq!(fs::read_to_string(&c).unwrap(), conf);
         let asked = t.join().unwrap();
-        assert_eq!((&asked[0]["cmd"], &asked[0]["ip"], &asked[1]["cmd"]), (&json!("add_user"), &json!("10.0.0.9"), &json!("remove_user")));
+        assert_eq!((&asked[1]["cmd"], &asked[1]["ip"], &asked[2]["cmd"]), (&json!("add_user"), &json!("10.0.0.9"), &json!("remove_user")));
+    }
+
+    const INFO: &str = "{\"ok\":true,\"version\":\"1\"}\n";
+
+    #[test]
+    fn no_key_for_a_stranger() {
+        for reply in ["HTTP/1.1 400 Bad Request\r\n\r\n", "{\"ok\":true}\n"] {
+            let (port, t) = server(Box::leak(Box::new([reply])));
+            let conf = format!("[Auth]\nKey = a\n[Control]\nListen = 127.0.0.1:{port}\n");
+            let (h, c) = setup("stranger", &conf);
+            assert!(add(&h, "x").is_err());
+            assert_eq!(fs::read_to_string(&c).unwrap(), conf);
+            assert!(t.join().unwrap().iter().all(|v| v["key"].is_null()));
+        }
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! Who may connect at all: only machines on a network this server is directly
-//! attached to, and the tunnel's clients unless that is switched off. Checked
-//! before TLS, so an open port on the router leads nowhere.
+//! attached to, and mqvpn's own clients unless that is switched off. Other tunnels
+//! of this machine (a VPN provider) are full of strangers. Checked before TLS, so an
+//! open port on the router leads nowhere.
 
 use std::ffi::CStr;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -39,6 +40,12 @@ impl From<SocketAddr> for Peer {
     }
 }
 
+impl From<IpAddr> for Peer {
+    fn from(ip: IpAddr) -> Peer {
+        Peer { ip, scope: 0 }
+    }
+}
+
 /// What counts as one sender for limits: a machine can take any address of its
 /// IPv6 /64.
 pub fn sender(ip: IpAddr) -> IpAddr {
@@ -63,21 +70,32 @@ fn private(ip: IpAddr) -> bool {
     }
 }
 
-pub fn allowed(from: Peer, nets: &[Net], tunnel: bool) -> bool {
+/// With TCP boost the server itself opens the connection for a client in the
+/// tunnel (EgressAllow), from one of its own addresses.
+pub fn own(from: Peer, nets: &[Net]) -> bool {
+    !from.ip.is_loopback() && nets.iter().any(|n| n.addr == from.ip && n.scope == from.scope)
+}
+
+/// Could it come through some tunnel? Then `allowed` needs the right one.
+pub fn maybe_tunnel(from: Peer, nets: &[Net]) -> bool {
+    own(from, nets) || nets.iter().any(|n| n.tun && n.scope == from.scope && same_net(from.ip, n.addr, n.mask))
+}
+
+/// `tunnel`: the server's address in mqvpn's tunnel, None = nobody from there.
+pub fn allowed(from: Peer, nets: &[Net], tunnel: Option<Ipv4Addr>) -> bool {
     let peer = from.ip;
     if peer.is_loopback() {
         return true;
     }
-    // From one of this machine's own addresses: with TCP boost the server itself
-    // opens the connection for a client in the tunnel (EgressAllow).
-    if nets.iter().any(|n| n.addr == peer && n.scope == from.scope) {
-        return tunnel;
+    let ours = tunnel.and_then(|t| nets.iter().find(|n| n.tun && n.addr == IpAddr::V4(t))).map(|n| &n.dev);
+    if own(from, nets) {
+        return ours.is_some();
     }
     nets.iter().any(|n| {
         // Public IPv6 and link-local are a LAN only beside a private address; on a
         // rented server the neighbours there are strangers.
         let lan = || private(n.addr) || n.addr.is_ipv6() && nets.iter().any(|o| o.dev == n.dev && private(o.addr));
-        n.scope == from.scope && same_net(peer, n.addr, n.mask) && if n.tun { tunnel } else { lan() }
+        n.scope == from.scope && same_net(peer, n.addr, n.mask) && if n.tun { ours == Some(&n.dev) } else { lan() }
     })
 }
 
@@ -148,8 +166,11 @@ mod tests {
             n("eth0", "fe80::5", "ffff:ffff:ffff:ffff::", false),
             n("mqvpn0", "10.0.0.1", "255.255.255.0", true),
             n("mqvpn0", "fe80::1", "ffff:ffff:ffff:ffff::", true),
+            n("tun0", "10.8.0.5", "255.255.0.0", true), // a VPN provider
         ];
-        let ok = |p: &str, t| allowed(peer(p), &home, t);
+        let ip = Some(Ipv4Addr::new(10, 0, 0, 1));
+        let ok = |p: &str, t: bool| allowed(peer(p), &home, ip.filter(|_| t));
+        assert!(!ok("10.8.3.9", true) && maybe_tunnel(peer("10.8.3.9"), &home) && !maybe_tunnel(peer("203.0.113.9"), &home));
         for p in ["127.0.0.1", "::1", "192.168.178.20", "::ffff:192.168.178.20", "2001:db8:1::77"] {
             assert!(ok(p, false), "{p}");
         }
@@ -168,7 +189,7 @@ mod tests {
             n("mqvpn0", "fe80::1", "ffff:ffff:ffff:ffff::", true),
         ];
         for p in ["203.0.113.9", "2001:db8:1::77", "fe80::9%2"] {
-            assert!(!allowed(peer(p), &rented, true), "{p}");
+            assert!(!allowed(peer(p), &rented, ip), "{p}");
         }
         assert!(nets().iter().any(|n| n.addr.is_loopback()));
     }

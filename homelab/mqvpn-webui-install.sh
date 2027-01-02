@@ -21,7 +21,6 @@ ETC=/etc/$NAME
 STATE=/var/lib/$NAME
 UNITS=/etc/systemd/system
 CONF=/etc/mqvpn/server.conf
-SCRIPT=/usr/local/sbin/mqvpn-server-update.sh
 SERVER=mqvpn-server
 # Öffentlicher Schlüssel (Ed25519) der Releases, derselbe wie im Update-Knopf und in der Linux-App.
 # Mit einem neuen UPDATE_SIGNING_KEY auch hier ändern ("Update public key" im Release-Lauf).
@@ -76,7 +75,9 @@ case $DO in
 esac
 
 [ -f $CONF ] || die "$CONF fehlt: erst den Server einrichten (mqvpn-lxc-install.sh)"
-! grep -q '^[[:space:]]*{' $CONF || die "$CONF ist JSON, die WebUI kann nur INI"
+# wie der Server: ein BOM am Anfang (Windows-Editor) zählt nicht
+conf() { LC_ALL=C sed '1s/^\xef\xbb\xbf//' $CONF; }
+! conf | grep '^[[:space:]]*{' >/dev/null || die "$CONF ist JSON, die WebUI kann nur INI"
 for c in curl openssl; do command -v $c >/dev/null || die "$c fehlt (apt-get install curl openssl)"; done
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
@@ -99,28 +100,22 @@ $BIN.new --version >/dev/null 2>&1 || { rm -f $BIN.new; die "das Programm starte
 mv -f $BIN.new $BIN
 info "$($BIN --version)"
 
-# Das Update im Browser läuft über das vorhandene Skript
-HERE=$(dirname "$(readlink -f "$0")")
-if [ -f "$HERE/mqvpn-server-update.sh" ] && [ "$HERE" != "$(dirname $SCRIPT)" ]; then
-    install -m 755 "$HERE/mqvpn-server-update.sh" $SCRIPT
-elif [ ! -x $SCRIPT ]; then
-    curl -fsSL -o "$TMP/u.sh" "https://raw.githubusercontent.com/$REPO/main/homelab/mqvpn-server-update.sh" || die "Update-Skript nicht geladen"
-    bash -n "$TMP/u.sh" && install -m 755 "$TMP/u.sh" $SCRIPT
-fi
-
 # ---- Benutzer, Zertifikat, Passwort ----
 id $NAME >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir $STATE --shell /usr/sbin/nologin $NAME
 install -d -m 750 -o root -g $NAME $ETC
 install -d -m 700 -o $NAME -g $NAME $STATE
-if [ ! -f $ETC/cert.pem ]; then
+# cert.pem kommt als letztes: gibt es sie, ist beides vollständig
+if [ ! -s $ETC/cert.pem ] || [ ! -s $ETC/key.pem ]; then
     SAN="DNS:$(hostname)"
     for a in $(hostname -I 2>/dev/null); do SAN+=",IP:$a"; done
     (umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 3650 -subj "/CN=mqvpn WebUI" \
-        -addext "subjectAltName=$SAN" -keyout $ETC/key.pem -out $ETC/cert.pem 2>/dev/null) || die "Zertifikat nicht erstellt"
-    chgrp $NAME $ETC/*.pem; chmod 640 $ETC/*.pem
+        -addext "subjectAltName=$SAN" -keyout "$TMP/key.pem" -out "$TMP/cert.pem" 2>/dev/null) || die "Zertifikat nicht erstellt"
+    install -m 640 -g $NAME "$TMP/key.pem" $ETC/key.pem
+    install -m 640 -g $NAME "$TMP/cert.pem" $ETC/cert.pem
 fi
+chgrp $NAME $ETC/cert.pem $ETC/key.pem; chmod 640 $ETC/cert.pem $ETC/key.pem
 PASS=""
-if [ ! -f $STATE/settings.json ]; then
+if ! as_user grep -Eqs '"password": *"[^"]' $STATE/settings.json; then
     [ -z "$LINK_HOST" ] || printf '{"link_host":"%s"}\n' "$LINK_HOST" | as_user sh -c "umask 077; cat > $STATE/settings.json"
     set_password
 elif [ -n "$LINK_HOST" ]; then
@@ -188,7 +183,7 @@ Description=mqvpn WebUI: Helfer (Server-Konfig, Links, Update)
 Requires=$SOCK
 
 [Service]
-ExecStart=$BIN helper --user $NAME --config $CONF --mqvpn $MQVPN --script $SCRIPT
+ExecStart=$BIN helper --user $NAME --config $CONF --mqvpn $MQVPN
 NoNewPrivileges=yes
 ProtectHome=yes
 PrivateTmp=yes
@@ -200,11 +195,27 @@ EOF
 
 # ---- Stats: Control-API des Servers, nur auf diesem Rechner ----
 RESTART=""
-if ! awk '{ l = tolower($0) } l ~ /^[ \t]*\[/ { c = l ~ /^[ \t]*\[[ \t]*control[ \t]*\]/ }
-          c && l ~ /^[ \t]*listen[ \t]*=[ \t]*[^ \t]/ { f = 1 } END { exit !f }' $CONF; then
+# Antwortet auf HOST:PORT der mqvpn-Server?
+answers() {
+    local h=${1%:*} r=""
+    h=${h#[}; h=${h%]}
+    { exec 3<>"/dev/tcp/$h/${1##*:}"; } 2>/dev/null || return 1
+    echo '{"cmd":"get_build_info"}' >&3
+    read -r -t 3 r <&3 || true
+    exec 3>&-
+    [[ $r == *'"ok":true'*'"version"'* ]]
+}
+CONTROL=$(conf | awk '{ l = tolower($0) } l ~ /^[ \t]*\[/ { c = l ~ /^[ \t]*\[[ \t]*control[ \t]*\]/ }
+          c && l ~ /^[ \t]*listen[ \t]*=[ \t]*[^ \t]/ { v = $0; sub(/^[^=]*=[ \t]*/, "", v); sub(/[ \t\r]*$/, "", v) } END { print v }')
+if [ -z "$CONTROL" ]; then
+    # 9090 nehmen auch Cockpit und Prometheus
+    for p in $(seq 9090 9109); do
+        (exec 3<>/dev/tcp/127.0.0.1/"$p") 2>/dev/null || { CONTROL=127.0.0.1:$p; break; }
+    done
+    [ -n "$CONTROL" ] || die "kein freier Port für die Control-API (9090 bis 9109)"
     cp -p $CONF $CONF.webui.bak
-    printf '\n[Control]\nListen = 127.0.0.1:9090\n' >> $CONF
-    info "$CONF: [Control] Listen = 127.0.0.1:9090 ergänzt (Sicherung: $CONF.webui.bak)"
+    printf '\n[Control]\nListen = %s\n' "$CONTROL" >> $CONF
+    info "$CONF: [Control] Listen = $CONTROL ergänzt (Sicherung: $CONF.webui.bak)"
     RESTART=1
 fi
 
@@ -234,11 +245,14 @@ if [ -n "$RESTART" ]; then
     if [ $YES = 1 ]; then A=j
     elif [ -t 0 ]; then read -r -p "Der Server muss einmal neu starten, alle sind kurz getrennt. Jetzt? [j/N] " A; fi
     case $A in
-        [jJyY]*) systemctl restart $SERVER || true; sleep 2
-            systemctl is-active --quiet $SERVER || { cp -p $CONF.webui.bak $CONF; systemctl restart $SERVER; die "der Server startete damit nicht, die alte Konfig ist zurück"; } ;;
-        *) warn "Stats gehen erst nach: systemctl restart $SERVER" ;;
+        [jJyY]*) up $SERVER || {
+            cp -p $CONF.webui.bak $CONF
+            if up $SERVER; then die "der Server startete damit nicht, die alte Konfig ist zurück und er läuft wieder"; fi
+            die "der Server startet nicht, auch nicht mit der alten Konfig: journalctl -u $SERVER"; } ;;
     esac
 fi
+answers "$CONTROL" || warn "Auf $CONTROL antwortet der Server noch nicht, Stats und Clients gehen so nicht.
+    Erst: systemctl restart $SERVER   Hilft das nicht, ist der Port belegt: [Control] Listen in $CONF ändern"
 
 echo
 ok "WebUI läuft:"

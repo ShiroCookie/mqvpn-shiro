@@ -115,7 +115,8 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   Adresse; `local.rs` zählt eigene Adressen deshalb als Tunnel. Im Labor `Tcp = stream`, `auto` braucht zwei Leitungen. Löschen/neuer Schlüssel: erst der Server, dann die INI.
   Die INI bleibt byteweise erhalten, der letzte Zugang und falsche feste Adressen werden abgelehnt (der Server startet sonst nicht). Falle: rustls
   `complete_io` meldet bei `WouldBlock` Erfolg, ein Zeitablauf muss `TimedOut` sein. Der Installer hat den öffentlichen Update-Schlüssel fest
-  drin: bei neuem `UPDATE_SIGNING_KEY` mit ändern. Später: dieselbe Oberfläche für mqvpn als Client-Dienst (Grundlage `mqvpnctl`).
+  drin: bei neuem `UPDATE_SIGNING_KEY` mit ändern. Als Tunnel zählt nur das Gerät mit der ersten Adresse aus `Subnet` (fremde VPNs nicht);
+  `mqvpn-server-update.sh` ist in `mqvpn-webui` eingebaut und damit mitsigniert, Änderungen daran wirken im Update-Knopf erst mit neuer WebUI. Später: dieselbe Oberfläche für mqvpn als Client-Dienst (Grundlage `mqvpnctl`).
 - **Linux unterwegs im gleichen Adressbereich wie zu Hause, WLAN-Wechsel, DNS** (02.01.2027, `claude/linux-lan-dns`): Drei Fehler.
   (1) Mit nur einer Leitung handelt der Client kein Multipath aus; nach kurzem WLAN-Verlust blieb die neu angelegte Leitung `pending`, der
   Tunnel war tot bis zum Idle-Timeout (1.7.9: über 1 min). `tick_revive_conn` verbindet dann sofort neu, `add_path` zieht einen wartenden

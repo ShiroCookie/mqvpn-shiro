@@ -24,7 +24,9 @@ struct Line {
 
 impl Line {
     fn new(raw: &[u8]) -> Line {
-        Line { raw: raw.to_vec(), text: String::from_utf8_lossy(raw).into_owned() }
+        // the server skips a byte order mark too
+        let text = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+        Line { raw: raw.to_vec(), text: String::from_utf8_lossy(text).into_owned() }
     }
 }
 
@@ -61,7 +63,7 @@ fn parse_user(v: &str) -> Option<User> {
 impl Ini {
     pub fn parse(data: impl AsRef<[u8]>) -> Result<Ini, String> {
         let data = data.as_ref();
-        if data.trim_ascii_start().starts_with(b"{") {
+        if data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data).trim_ascii_start().starts_with(b"{") {
             return Err("die Server-Konfig ist JSON, die WebUI ändert nur INI-Dateien".into());
         }
         Ok(Ini { lines: data.split_inclusive(|b| *b == b'\n').map(Line::new).collect() })
@@ -95,8 +97,17 @@ impl Ini {
             .collect()
     }
 
+    /// As the server sees them: a repeated name has its last key and the last
+    /// address given.
     pub fn users(&self) -> Vec<User> {
-        self.user_lines().into_iter().map(|(_, u)| u).collect()
+        let mut out: Vec<User> = Vec::new();
+        for (_, u) in self.user_lines() {
+            match out.iter_mut().find(|x| x.name == u.name) {
+                Some(x) => *x = User { ip: u.ip.or(x.ip), ..u },
+                None => out.push(u),
+            }
+        }
+        out
     }
 
     pub fn has_global_key(&self) -> bool {
@@ -127,6 +138,17 @@ impl Ini {
         self.lines.insert(at, Line::new((line + eol).as_bytes()));
     }
 
+    /// Network address and prefix of the tunnel.
+    fn subnet(&self) -> Option<(Ipv4Addr, u32)> {
+        let (base, len) = self.get("Interface", "Subnet").unwrap_or("10.0.0.0/24").split_once('/')?;
+        Some((base.trim().parse().ok()?, len.trim().parse().ok()?))
+    }
+
+    /// The server's own address in the tunnel: the first one.
+    pub fn tunnel_ip(&self) -> Option<Ipv4Addr> {
+        Some(u32::from(self.subnet()?.0).checked_add(1)?.into())
+    }
+
     /// Nobody could log in, and the server would not start.
     pub fn nobody_left(&self) -> bool {
         self.users().is_empty() && !self.has_global_key()
@@ -135,14 +157,11 @@ impl Ini {
     /// Would the server take this fixed address? It does not start with a wrong one
     /// (mqvpn_addr_pool_reserve).
     pub fn check_ip(&self, ip: Ipv4Addr) -> Result<(), String> {
-        let net = self.get("Interface", "Subnet").unwrap_or("10.0.0.0/24");
-        let (base, len) = net.split_once('/').ok_or("Subnet in der Server-Konfig nicht lesbar")?;
-        let (base, len): (Ipv4Addr, u32) =
-            base.trim().parse().ok().zip(len.trim().parse().ok()).ok_or("Subnet in der Server-Konfig nicht lesbar")?;
+        let (base, len) = self.subnet().ok_or("Subnet in der Server-Konfig nicht lesbar")?;
         let last = (1u32.checked_shl(32u32.saturating_sub(len)).unwrap_or(0)).saturating_sub(2).min(POOL_MAX);
         match u32::from(ip).checked_sub(u32::from(base)) {
             Some(off) if off >= 2 && off <= last => Ok(()),
-            _ => Err(format!("die feste Adresse muss in {net} liegen und darf nicht die des Servers sein")),
+            _ => Err(format!("die feste Adresse muss in {base}/{len} liegen und darf nicht die des Servers sein")),
         }
     }
 
@@ -166,7 +185,7 @@ impl Ini {
             }
             return Ok(());
         }
-        if all.len() >= MAX_USERS {
+        if self.users().len() >= MAX_USERS {
             return Err(format!("mehr als {MAX_USERS} Clients kann der Server nicht"));
         }
         // behind the last user, else behind the last setting of [Auth]
@@ -224,6 +243,23 @@ mod tests {
         i.set_user(&u("Anna's (alt)", "k2")).unwrap(); // a name from the file
         assert_eq!(i.bytes(), b"# f\xfcr Handy\n[Auth]\nUser = Anna's (alt):k2\n");
         assert!(!i.nobody_left() && i.remove_user("Anna's (alt)") && i.nobody_left());
+    }
+
+    #[test]
+    fn byte_order_mark() {
+        assert!(Ini::parse("\u{feff}{\"a\":1}").is_err());
+        let old = "\u{feff}[Auth]\nKey = a\n";
+        let mut i = Ini::parse(old).unwrap();
+        assert!(i.has_global_key());
+        i.set_user(&u("x", "k")).unwrap();
+        assert_eq!(i.str(), format!("{old}User = x:k\n"));
+    }
+
+    #[test]
+    fn repeated_name_as_the_server_reads_it() {
+        let i = Ini::parse("[Auth]\nUser = nas:k1:10.0.0.9\nUser = b:k\nUser = nas:k2\n").unwrap();
+        assert_eq!(i.users(), [User { ip: Some("10.0.0.9".parse().unwrap()), ..u("nas", "k2") }, u("b", "k")]);
+        assert_eq!(i.tunnel_ip(), Some("10.0.0.1".parse().unwrap()));
     }
 
     #[test]

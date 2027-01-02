@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 pub const SESSION: Duration = Duration::from_secs(12 * 3600);
 const MAX_SESSIONS: usize = 50;
 const TRIES: u32 = 5;
+/// For a whole IPv6 /64, and for the server's own address that all clients with TCP
+/// boost share: one of them must not lock out the others so easily.
+const TRIES_SHARED: u32 = 40;
 const LOCK: Duration = Duration::from_secs(5 * 60);
 pub const MIN_PASSWORD: usize = 10;
 
@@ -97,7 +100,8 @@ struct Session {
 pub struct Sessions {
     /// By SHA-256 of the cookie, so a lookup tells nothing about it by its time.
     open: HashMap<String, Session>,
-    fails: HashMap<IpAddr, (u32, Instant)>,
+    /// By address, and (true) by network.
+    fails: HashMap<(bool, IpAddr), (u32, Instant)>,
 }
 
 fn digest(token: &str) -> String {
@@ -105,21 +109,26 @@ fn digest(token: &str) -> String {
 }
 
 impl Sessions {
-    /// Seconds this address must still wait.
-    pub fn locked(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
+    /// Seconds this address must still wait. `shared`: many devices come from it.
+    pub fn locked(&mut self, ip: IpAddr, shared: bool, now: Instant) -> Option<u64> {
         self.fails.retain(|_, (_, t)| now.duration_since(*t) < LOCK);
-        let (n, t) = self.fails.get(&sender(ip))?;
-        (*n >= TRIES).then(|| (LOCK - now.duration_since(*t)).as_secs() + 1)
+        let wait = |key, max| {
+            let (n, t) = self.fails.get(&key)?;
+            (*n >= max).then(|| (LOCK - now.duration_since(*t)).as_secs() + 1)
+        };
+        wait((false, ip), if shared { TRIES_SHARED } else { TRIES }).max(wait((true, sender(ip)), TRIES_SHARED))
     }
 
     pub fn failed(&mut self, ip: IpAddr, now: Instant) {
-        let e = self.fails.entry(sender(ip)).or_insert((0, now));
-        *e = (e.0 + 1, now);
+        for key in [(false, ip), (true, sender(ip))] {
+            let e = self.fails.entry(key).or_insert((0, now));
+            *e = (e.0 + 1, now);
+        }
     }
 
     /// (cookie, CSRF token) of a new session.
     pub fn open(&mut self, ip: IpAddr, now: Instant) -> (String, String) {
-        self.fails.remove(&sender(ip));
+        self.fails.remove(&(false, ip));
         self.open.retain(|_, s| s.end > now);
         if self.open.len() >= MAX_SESSIONS {
             if let Some(k) = self.open.iter().min_by_key(|(_, s)| s.end).map(|(k, _)| k.clone()) {
@@ -171,15 +180,17 @@ mod tests {
     fn sessions_and_lock() {
         let (mut s, now, ip) = (Sessions::default(), Instant::now(), "192.168.1.9".parse().unwrap());
         for _ in 0..TRIES {
-            assert_eq!(s.locked(ip, now), None);
+            assert_eq!(s.locked(ip, false, now), None);
             s.failed(ip, now);
         }
-        assert!(s.locked(ip, now).is_some() && s.locked("192.168.1.10".parse().unwrap(), now).is_none());
-        assert_eq!(s.locked(ip, now + LOCK), None);
-        for i in 0..TRIES {
-            s.failed(format!("2001:db8::{i}").parse().unwrap(), now); // changes its address each time
-        }
-        assert!(s.locked("2001:db8::99".parse().unwrap(), now).is_some());
+        assert!(s.locked(ip, false, now).is_some() && s.locked("192.168.1.10".parse().unwrap(), false, now).is_none());
+        assert!(s.locked(ip, true, now).is_none()); // shared: more tries
+        assert_eq!(s.locked(ip, false, now + LOCK), None);
+        let v6 = |i: u32| format!("2001:db8::{i:x}").parse().unwrap();
+        (0..TRIES).for_each(|_| s.failed(v6(1), now));
+        assert!(s.locked(v6(1), false, now).is_some() && s.locked(v6(2), false, now).is_none());
+        (TRIES..TRIES_SHARED).for_each(|i| s.failed(v6(i), now)); // changes its address each time
+        assert!(s.locked(v6(0xfff), false, now).is_some());
         let (t, c) = s.open(ip, now);
         assert_eq!(s.csrf(&t, now), Some(&c[..]));
         assert!(s.csrf(&t, now + SESSION).is_none() && s.csrf("x", now).is_none());

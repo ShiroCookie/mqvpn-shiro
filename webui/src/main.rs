@@ -20,9 +20,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 const USAGE: &str = "mqvpn-webui serve [--listen [::]:8444] [--state DIR] [--cert PEM --key PEM] [--helper SOCKET]
-mqvpn-webui helper --user NAME [--config INI] [--mqvpn FILE] [--script FILE] [--socket PATH]
+mqvpn-webui helper --user NAME [--config INI] [--mqvpn FILE] [--socket PATH]
 mqvpn-webui set-password [--state DIR]   (reads the password from standard input)
 mqvpn-webui new-password                 (prints a random one)
+mqvpn-webui update-script                (prints the built-in mqvpn-server-update.sh)
 mqvpn-webui --version";
 
 fn tls(cert: &Path, key: &Path) -> Result<Arc<rustls::ServerConfig>, String> {
@@ -68,6 +69,10 @@ fn run() -> Result<(), String> {
             println!("{}", r.as_bytes().chunks(5).map(|c| std::str::from_utf8(c).unwrap()).collect::<Vec<_>>().join("-"));
             Ok(())
         }
+        "update-script" => {
+            print!("{}", helper::SCRIPT);
+            Ok(())
+        }
         "set-password" => {
             let dir = PathBuf::from(take("--state", "/var/lib/mqvpn-webui"));
             let mut p = String::new();
@@ -80,7 +85,6 @@ fn run() -> Result<(), String> {
             let env = helper::Env {
                 conf: take("--config", "/etc/mqvpn/server.conf").into(),
                 mqvpn: take("--mqvpn", "/usr/local/bin/mqvpn").into(),
-                script: take("--script", "/usr/local/sbin/mqvpn-server-update.sh").into(),
                 webui: take("--webui", "/usr/local/bin/mqvpn-webui").into(),
                 work: take("--work", "/var/lib/mqvpn-webui-update").into(),
             };
@@ -113,6 +117,7 @@ fn run() -> Result<(), String> {
                 sessions: Mutex::default(),
                 login: Mutex::default(),
                 control: Mutex::default(),
+                tunnel: Mutex::default(),
                 hostname: hostname.trim().split('.').next().unwrap_or("").to_string(),
             };
             eprintln!("mqvpn-webui: https://{}", l.local_addr().map_err(|e| e.to_string())?);

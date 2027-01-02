@@ -76,10 +76,10 @@ Keine zweite Oberfläche nachbauen.
 - **Anmeldung:** Argon2id-Hash, Sperrzeit nach 5 Fehlversuchen je Absender und insgesamt gebremst. Erstes Passwort erzeugt der Installer und zeigt es einmal.
 - **Sitzung:** zufällig, 12 h, `HttpOnly`, `Secure`, `SameSite=Strict`, dazu Origin-Prüfung und Token bei jeder Änderung. Passwortwechsel beendet alle.
 - **Schlüssel** nie in Logs, Adresszeilen oder Zwischenspeicher (`no-store`). Strenge Content-Security-Policy. Namen werden als Text eingesetzt, nie als HTML.
-- **INI schreiben:** Namen ohne `:`, `#`, `;`, Steuer- und Randzeichen. Sperre, Sicherung, temporäre Datei, umbenennen, Rechte behalten. Erst Datei,
-  dann Control-API; scheitert die, kommt die alte Datei zurück.
+- **INI schreiben:** Namen ohne `:`, `#`, `;`, Steuer- und Randzeichen. Sperre, Sicherung, temporäre Datei, umbenennen, Rechte behalten. Anlegen: erst Datei,
+  dann Control-API; scheitert die, kommt die alte Datei zurück. Löschen und neuer Schlüssel: erst Control-API.
 - **Update:** Das Release signiert künftig auch Server- und WebUI-Datei (Ed25519). Der Helfer prüft die Signatur mit eingebautem Schlüssel, nimmt nur
-  neuere Versionen und übergibt dem vorhandenen Skript die fertige Datei. Der Helfer ist eine eigene Unit und überlebt den Neustart des Servers.
+  neuere Versionen und übergibt dem eingebauten `mqvpn-server-update.sh` die fertige Datei. So deckt die Signatur auch das Skript ab. Der Helfer ist eine eigene Unit und überlebt den Neustart des Servers.
 - **systemd:** WebUI ohne Rechte und mit `ProtectSystem=strict`, Helfer mit Schreibrecht nur, wo er es braucht.
 
 ## Installation

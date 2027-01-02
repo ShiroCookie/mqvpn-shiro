@@ -61,6 +61,22 @@ ok "$(reach li 192.168.50.1)" 200 "Gerät im Heimnetz"
 ok "$(reach li 45.10.0.1)" 000 "Gerät mit öffentlicher Adresse"
 ok "$(reach lc 172.16.10.2)" 000 "Gerät hinter einem Router"
 
+# Tunnel eines fremden VPN-Anbieters auf demselben Server
+python3 -I - <<'PY' &
+import fcntl, os, select, struct
+f = []
+for ns in ("ls", "li"):
+    n = os.open(f"/var/run/netns/{ns}", os.O_RDONLY); os.setns(n, os.CLONE_NEWNET)
+    t = os.open("/dev/net/tun", os.O_RDWR); fcntl.ioctl(t, 0x400454CA, struct.pack("16sH22x", b"prov", 0x1001)); f.append(t)
+while True:
+    for t in select.select(f, [], [])[0]: os.write(f[1 - f.index(t)], os.read(t, 2000))
+PY
+PROV=$!; PIDS+=($PROV); sleep 0.5
+for x in ls:10.8.0.5 li:10.8.3.9; do ip -n ${x%:*} addr add ${x#*:}/16 dev prov; ip -n ${x%:*} link set prov up; done
+ok "$(up ip netns exec li ping -c1 -W2 10.8.0.5)" ja "fremder Tunnel steht"
+ok "$(reach li 10.8.0.5)" 000 "Gerät in einem fremden Tunnel"
+kill $PROV
+
 # 40 Verbindungen, die den TLS-Anfang byteweise schicken
 ip netns exec li python3 -I - > "$T/slow" <<'PY' &
 import socket, time
@@ -95,7 +111,18 @@ connect --connect "$L"
 ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "Client mit dem Link im Tunnel"
 ok "$(call ls 127.0.0.1 overview | field 'v["clients"][0]["user"]+" "+v["clients"][0]["vpn_ip"]')" "Müllers Handy 10.0.0.77" "steht in der Übersicht"
 ok "$(reach lc 10.0.0.1)" 200 "WebUI durch den Tunnel"
-call ls 127.0.0.1 settings '{"allow_tunnel":false}' >/dev/null
+# eine Verbindung, die beim Abschalten schon offen ist
+ip netns exec lc timeout 10 python3 -I - > "$T/open" <<'PY' &
+import http.client, ssl, time
+c = http.client.HTTPSConnection("10.0.0.1", 8444, context=ssl._create_unverified_context(), timeout=5)
+c.request("GET", "/"); r = c.getresponse(); r.read(); print(r.status, flush=True)
+time.sleep(2)
+try: c.auto_open = 0; c.request("GET", "/"); print(c.getresponse().status)
+except (http.client.HTTPException, OSError): print("zu")
+PY
+OPEN=$!; sleep 1
+call ls 127.0.0.1 settings '{"allow_tunnel":false}' >/dev/null; wait $OPEN
+ok "$(paste -sd' ' "$T/open")" "200 zu" "offene Verbindung aus dem Tunnel endet beim Abschalten"
 ok "$(reach lc 10.0.0.1)" 000 "durch den Tunnel, abgeschaltet"
 ok "$(reach lc 192.168.50.1)" 000 "durch den Tunnel über die Heimnetz-Adresse, abgeschaltet"
 # TCP boost: der Server selbst baut die Verbindung auf, Absender ist seine eigene Adresse

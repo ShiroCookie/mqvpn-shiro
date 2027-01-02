@@ -9,7 +9,7 @@ use crate::local::{self, Peer};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -30,6 +30,8 @@ pub struct Web {
     pub login: Mutex<()>,
     /// Where the server's control API is, once known.
     pub control: Mutex<Option<SocketAddr>>,
+    /// The server's address in the tunnel, and until when that is good.
+    pub tunnel: Mutex<Option<(Instant, Option<Ipv4Addr>)>>,
     pub hostname: String,
 }
 
@@ -279,8 +281,8 @@ impl Web {
 
     fn check_password(&self, p: &str, peer: IpAddr) -> Result<(), Response> {
         let _one = self.login.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(s) = self.sessions.lock().unwrap().locked(peer, Instant::now()) {
-            return Err(Response::error(429, &format!("zu viele Versuche, warte {} min", s.div_ceil(60))));
+        if let Some(s) = self.sessions.lock().unwrap().locked(peer, local::own(peer.into(), &local::nets()), Instant::now()) {
+            return Err(Response::error(429, &format!("zu viele falsche Passwörter von diesem Gerät oder aus seinem Netz, warte {} min", s.div_ceil(60))));
         }
         if self.settings.lock().unwrap().clone().password_ok(p) {
             return Ok(());
@@ -347,7 +349,10 @@ impl Web {
                 }
             };
             // the rule may have changed while the connection was open
-            let keep = self.local(peer) && r.header("connection").is_none_or(|c| !c.eq_ignore_ascii_case("close"));
+            if !self.local(peer) {
+                return Ok(());
+            }
+            let keep = r.header("connection").is_none_or(|c| !c.eq_ignore_ascii_case("close"));
             let answer = self.respond(&r, peer.ip);
             s.sock.step();
             answer.write(&mut s, keep).map_err(|e| e.to_string())?;
@@ -360,7 +365,24 @@ impl Web {
     }
 
     fn local(&self, peer: Peer) -> bool {
-        local::allowed(peer, &local::nets(), self.settings.lock().unwrap().allow_tunnel)
+        let nets = local::nets();
+        local::allowed(peer, &nets, None) || local::maybe_tunnel(peer, &nets) && local::allowed(peer, &nets, self.tunnel_ip())
+    }
+
+    /// None when tunnel access is off or the helper does not know.
+    fn tunnel_ip(&self) -> Option<Ipv4Addr> {
+        if !self.settings.lock().unwrap().allow_tunnel {
+            return None;
+        }
+        let mut t = self.tunnel.lock().unwrap();
+        if let Some((until, ip)) = *t {
+            if until > Instant::now() {
+                return ip;
+            }
+        }
+        let ip = self.ask(Req::Info {}).ok().and_then(|v| v["tunnel_ip"].as_str()?.parse().ok());
+        *t = Some((Instant::now() + Duration::from_secs(if ip.is_some() { 60 } else { 5 }), ip));
+        ip
     }
 
     pub fn serve(self: Arc<Self>, l: TcpListener, tls: Arc<rustls::ServerConfig>) -> ! {
@@ -371,14 +393,18 @@ impl Web {
                 continue;
             };
             let peer = Peer::from(from);
-            if !self.local(peer) {
+            let nets = local::nets();
+            if !local::allowed(peer, &nets, None) && !local::maybe_tunnel(peer, &nets) {
                 continue; // closes it without a word
             }
             let Some(place) = places.enter(peer.ip) else { continue };
             let (w, tls) = (self.clone(), tls.clone());
             std::thread::spawn(move || {
                 let _place = place;
-                let _ = w.connection(tcp, peer, tls);
+                // may ask the helper, so not in the loop above
+                if w.local(peer) {
+                    let _ = w.connection(tcp, peer, tls);
+                }
             });
         }
     }
@@ -428,6 +454,7 @@ mod tests {
             sessions: Mutex::default(),
             login: Mutex::default(),
             control: Mutex::default(),
+            tunnel: Mutex::default(),
             hostname: "vpn".into(),
         }
     }

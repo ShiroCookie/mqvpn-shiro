@@ -97,10 +97,10 @@ bash mqvpn-webui-install.sh --host vpn.example.org:443   # so erreichen die Ger�
 Am Ende stehen Adresse (`https://IP-des-Containers:8444`) und Passwort da. Der Browser warnt einmal vor dem eigenen
 Zertifikat; der Installer zeigt den Fingerabdruck zum Vergleichen.
 
-- Erreichbar nur aus dem Heimnetz und (abschaltbar) durch den Tunnel. Mit TCP boost gilt ein Gerät im Tunnel auch über die Heimnetz-Adresse als Tunnel. Andere Absender werden sofort getrennt, Aufrufe über einen
+- Erreichbar nur aus dem Heimnetz und (abschaltbar) durch den Tunnel. Mit TCP boost gilt ein Gerät im Tunnel auch über die Heimnetz-Adresse als Tunnel. Andere VPNs auf dem Server (z. B. ein Anbieter) kommen nicht hinein. Andere Absender werden sofort getrennt, Aufrufe über einen
   Proxy wie Caddy abgelehnt. Port 8444 im Router trotzdem nicht freigeben.
 - Clients anlegen und löschen wirkt sofort und steht in `/etc/mqvpn/server.conf`; der Rest der Datei bleibt, wie er ist. Die
   vorige Fassung liegt als `server.conf.webui.bak` daneben.
-- Fehlt `[Control] Listen`, ergänzt der Installer `127.0.0.1:9090` und fragt vor dem einen Neustart des Servers.
-- Der Update-Knopf nimmt nur signierte Releases und stellt den alten Server wieder her, wenn der neue nicht startet.
+- Fehlt `[Control] Listen`, ergänzt der Installer `127.0.0.1:9090` (belegt, etwa durch Cockpit: den nächsten freien Port) und fragt vor dem einen Neustart des Servers.
+- Der Update-Knopf nimmt nur signierte, neuere Releases und stellt den alten Server wieder her, wenn der neue nicht startet.
 - `--off`, `--on`, `--reset-password`, `--remove` tun, was sie sagen.
