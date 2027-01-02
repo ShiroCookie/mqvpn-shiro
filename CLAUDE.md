@@ -168,7 +168,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   (App gesamt, stärkster Thread), Teilen als Text oder Datei, ohne Server/IPs/Netznamen/Schlüssel. Anlass: Feld S23U (WLAN 340, Mobilfunk 200–400, Server 1 Gbit/s): MTU Automatic 400+,
   fest 1280 knapp 200, WireGuard nur WLAN 330 Mbit/s. Labor 340/8 ms + 300/20 ms (C-Relay statt Python, das ist zu langsam): Automatic 552, 1280 528 (1 Strom 545/468), nur WLAN 303/283 –
   die Halbierung tritt dort nicht auf, Ursache offen. „MTU“ in der App ist innen (Automatic 1382, mit PMTUD 1280), die Wahl in den Einstellungen außen (1280 → innen 1182, kein IPv6).
-- Upstream **main `34aa4fcb`** zusammengeführt (02.01.2027, nach 1.7.9, Branch `claude/merge-upstream-0102`): #698, #702–#715. Capsule-Leser/-Schreiber
+- Upstream **main `34aa4fcb`** zusammengeführt (02.01.2027, Release 1.7.10): #698, #702–#715. Capsule-Leser/-Schreiber
   (`capsule_reader`/`capsule_writer`; unsere Server-Statistik läuft jetzt darüber), Adressliste (`mqvpn-addr-list`), Server-Adressen der Reihe nach und
   neue Namensauflösung vor jedem Wiederverbinden (`server_addrs`, `server_follow`, `server_reresolve`), Schlüsseltausch `X25519MLKEM768`, xquic `de43d34d`.
   Unsere Logik bleibt: je Pfad zuerst IPv6, sonst IPv4; bei an Leitungen gebundenen Pfaden nimmt `arrange` die IPv6-Adressen aus der Liste der
@@ -177,6 +177,7 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   xquics eigene Tests (`run_tests`, brauchen `server.key`/`server.crt` im Arbeitsordner): 1003/1005. Die zwei (`wlb_control_packets_use_minrtt`,
   `wlb_closing_sends_on_evicted_path`) setzen keine `ctl_minrtt` und widersprechen daher Patch 0004, kein Fehler.
   Falle: `mqvpn --version` zeigt den Stand des letzten `cmake`-Laufs, nicht den gebauten.
+- Abhängigkeiten vor 1.7.10 (02.01.2027): zbus 5.19.3/6.12.0 in linux-gui (RUSTSEC-2026-0752), cc/find-msvc-tools in wg; Kotlin bleibt 2.4.21.
 - **Aufzeichnung und Speedtest** (02.01.2027): Jeder Speedtest wird aufgezeichnet; neu startet er auch in eine laufende Aufzeichnung hinein (`joining`),
   die Knöpfe brechen auf schmalen Bildschirmen um.
 - Upstream **main `6faa8fbc`** gemergt (31.12.2026, nach 1.7.8): #700 (Reorder nimmt einen als ACK-Richtung eingestuften Fluss wieder auf, sobald er
