@@ -53,7 +53,9 @@ extern "C" {
  * in a newer .so would overflow an older caller's buffer. For more paths, add
  * a caller-bounded API like mqvpn_client_get_paths. tests/test_xquic_abi_pin.c
  * pins the value. */
-#define MQVPN_MAX_PATHS            8
+#define MQVPN_MAX_PATHS 8
+/* Server addresses a client keeps (mqvpn_client_set_server_addrs). */
+#define MQVPN_MAX_SERVER_ADDRS     8
 #define MQVPN_INIT_MAX_PATH_ID_MAX UINT64_C(128)
 
 /* ─── Opaque handles ─── */
@@ -558,6 +560,11 @@ typedef struct {
      * starts unpaused, so a consumer clears its own paused state when the connection
      * ends. */
     void (*redundant_copies)(int paused, void *user_ctx);
+
+    /* Server address follow-up — appended under ABI 3; OPTIONAL. Called after
+     * reconnect_scheduled each time an automatic reconnect is armed; the
+     * retry then waits for mqvpn_client_connect_ready(). */
+    void (*prepare_connect)(void *user_ctx);
 } mqvpn_client_callbacks_t;
 
 #define MQVPN_CLIENT_CALLBACKS_INIT                      \
@@ -1114,6 +1121,20 @@ MQVPN_API int mqvpn_client_get_interest(const mqvpn_client_t *client,
 MQVPN_API int mqvpn_client_set_server_addr(mqvpn_client_t *client,
                                            const struct sockaddr *addr,
                                            socklen_t addrlen);
+
+/* Every address of the server, each a sockaddr_in or sockaddr_in6 with the
+ * port set; the client tries them in turn, one per attempt. A connection
+ * that is up or being made keeps its address. */
+MQVPN_API int mqvpn_client_set_server_addrs(mqvpn_client_t *client,
+                                            const struct sockaddr_storage *addrs, int n);
+
+/* The address the connection uses or, with none, the next attempt will. */
+MQVPN_API int mqvpn_client_get_server_addr(const mqvpn_client_t *client,
+                                           struct sockaddr_storage *out,
+                                           socklen_t *out_len);
+
+/* Answer to prepare_connect: the armed retry may start at the next tick. */
+MQVPN_API int mqvpn_client_connect_ready(mqvpn_client_t *client);
 
 /* ─── Server API ─── */
 
