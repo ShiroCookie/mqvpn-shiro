@@ -28,7 +28,12 @@ Key = $T/k
 Key = gemeinsam
 [Control]
 Listen = 127.0.0.1:9090
+[Hybrid]
+Enabled = true
+EgressAllow = 192.168.50.0/24
 EOF
+printf '%s\n' '[Server]' 'Address = 10.9.9.9:4433' 'Insecure = true' '[Auth]' 'Key = gemeinsam' '[Multipath]' 'Path = ca' \
+    '[Hybrid]' 'Enabled = true' 'Tcp = stream' > "$T/boost.conf"
 chmod 640 "$T/conf/server.conf"; cp "$T/conf/server.conf" "$T/before"
 server() { ip netns exec ls "$M" --config "$T/conf/server.conf" --mode server > "$T/server.log" 2>&1 & SPID=$!; PIDS+=($SPID); sleep 1; }
 server
@@ -47,7 +52,7 @@ call() {
 }
 field() { python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(eval(sys.argv[1], {"v": v}))' "$1" 2>/dev/null; }
 reach() { ip netns exec "$1" curl -sk -m 3 -o /dev/null -w '%{http_code}' "https://$2:8444/"; }
-connect() { ip netns exec lc "$M" --connect "$1" --tun-name mqvpn0 --path ca > "$T/client.log" 2>&1 & CPID=$!; for _ in $(seq 40); do ip -n lc addr show mqvpn0 2>/dev/null | grep -q "inet " && break; sleep 0.2; done; sleep 0.5; }
+connect() { ip netns exec lc "$M" "$@" --tun-name mqvpn0 --path ca > "$T/client.log" 2>&1 & CPID=$!; for _ in $(seq 40); do ip -n lc addr show mqvpn0 2>/dev/null | grep -q "inet " && break; sleep 0.2; done; sleep 0.5; }
 hang() { kill $CPID 2>/dev/null; wait $CPID 2>/dev/null; CPID=""; }
 
 echo "== wer kommt überhaupt hin"
@@ -63,25 +68,33 @@ ok "$(call ls 127.0.0.1 settings '{"link_host":"10.9.9.9:4433"}')" "{}" "Adresse
 ok "$(call ls 127.0.0.1 clients/add '{"name":"Müllers Handy","ip":"10.0.0.77"}' | field 'v["live"]')" True "angelegt"
 L=$(call ls 127.0.0.1 clients/link '{"name":"Müllers Handy"}' | field 'v["link"]')
 ok "${L:0:8}" mqvpn:// "Link"
-connect "$L"
+connect --connect "$L"
 ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "Client mit dem Link im Tunnel"
 ok "$(call ls 127.0.0.1 overview | field 'v["clients"][0]["user"]+" "+v["clients"][0]["vpn_ip"]')" "Müllers Handy 10.0.0.77" "steht in der Übersicht"
 ok "$(reach lc 10.0.0.1)" 200 "WebUI durch den Tunnel"
 call ls 127.0.0.1 settings '{"allow_tunnel":false}' >/dev/null
 ok "$(reach lc 10.0.0.1)" 000 "durch den Tunnel, abgeschaltet"
+ok "$(reach lc 192.168.50.1)" 000 "durch den Tunnel über die Heimnetz-Adresse, abgeschaltet"
+# TCP boost: der Server selbst baut die Verbindung auf, Absender ist seine eigene Adresse
+hang; connect --config "$T/boost.conf"
+ok "$(reach lc 192.168.50.1)" 000 "dasselbe mit TCP boost"
+ok "$(call ls 127.0.0.1 overview | field 'v["stats"]["tcp_flows_total"] > 0')" True "TCP boost war dabei wirklich an"
+hang; connect --connect "$L"
 call ls 127.0.0.1 settings '{"allow_tunnel":true}' >/dev/null
+
+[ -z "${SHORT:-}" ] || { tail -n 4 "$T/client.log"; exit $FAIL; }
 
 echo "== neuer Schlüssel, Löschen, Neustart"
 call ls 127.0.0.1 clients/renew '{"name":"Müllers Handy"}' >/dev/null; sleep 1
 ok "$(call ls 127.0.0.1 overview | field 'len(v["clients"])')" 0 "alte Verbindung sofort weg"
-hang; connect "$L"
+hang; connect --connect "$L"
 ok "$(up ip netns exec lc ping -c1 -W1 -I mqvpn0 10.0.0.1)" nein "alter Link geht nicht mehr"
-hang; L2=$(call ls 127.0.0.1 clients/link '{"name":"Müllers Handy"}' | field 'v["link"]'); connect "$L2"
+hang; L2=$(call ls 127.0.0.1 clients/link '{"name":"Müllers Handy"}' | field 'v["link"]'); connect --connect "$L2"
 ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "neuer Link geht"
 hang; kill $SPID; wait $SPID 2>/dev/null
 ok "$(call ls 127.0.0.1 overview | field '"läuft nicht" in v["error"]')" True "Server steht: klare Meldung"
 ok "$(call ls 127.0.0.1 clients/add '{"name":"offline"}' | field 'v["live"]')" False "anlegen ohne Server"
-server; connect "$L2"
+server; connect --connect "$L2"
 ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "nach dem Neustart noch gültig"
 call ls 127.0.0.1 clients/remove '{"name":"Müllers Handy"}' >/dev/null; call ls 127.0.0.1 clients/remove '{"name":"offline"}' >/dev/null; sleep 1
 ok "$(call ls 127.0.0.1 overview | field 'len(v["clients"])')" 0 "gelöscht = getrennt"
@@ -90,7 +103,7 @@ ok "$(stat -c %a "$T/conf/server.conf")" 640 "Rechte der INI"
 hang
 
 echo "== Browser"
-SH=$(call ls 127.0.0.1 clients/link '{"name":null}' | field 'v["link"]'); connect "$SH"
+SH=$(call ls 127.0.0.1 clients/link '{"name":null}' | field 'v["link"]'); connect --connect "$SH"
 ip netns exec ls node "$D/webui_browser.js" "geheimes Passwort" "${SHOTS:-$T}" || FAIL=1
 if [ -n "${QR_PY:-}" ]; then
     ok "$("$QR_PY" -I -c 'import sys,zxingcpp;from PIL import Image; print(zxingcpp.read_barcodes(Image.open(sys.argv[1]))[0].text)' "${SHOTS:-$T}/qr.png")" "$(cat "${SHOTS:-$T}/qr.txt")" "QR-Code = Link"

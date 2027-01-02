@@ -89,6 +89,11 @@ fn run() -> Result<(), String> {
             helper::serve(helper::Helper::new(env), (!sock.is_empty()).then(|| Path::new(&sock)), &uids)
         }
         "serve" => {
+            // gives the 19 MB of a password check back at once, in whichever thread it ran
+            #[cfg(target_env = "gnu")]
+            unsafe {
+                libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20);
+            }
             let state = PathBuf::from(take("--state", "/var/lib/mqvpn-webui"));
             let c = tls(Path::new(&take("--cert", "/etc/mqvpn-webui/cert.pem")), Path::new(&take("--key", "/etc/mqvpn-webui/key.pem")))?;
             let at = take("--listen", "[::]:8444");

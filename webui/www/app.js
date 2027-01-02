@@ -86,6 +86,7 @@ function route() {
     if (a.hash === '#' + page) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
   });
   setDown('');
+  setNote('#note', '');
   scrollTo(0, 0);
   if (page === 'server') loadServer();
   tick();
@@ -94,6 +95,13 @@ function route() {
 function setDown(t) {
   setText($('#down'), t);
   $('#down').hidden = !t;
+}
+
+// A change the running server does not know yet: old keys still open the tunnel.
+const later = v => v.live ? '' : 'Der laufende Server weiß davon noch nichts. Erst nach seinem Neustart gilt die Änderung, auch ein gelöschter oder alter Schlüssel geht bis dahin noch.';
+function setNote(where, t) {
+  setText($(where), t);
+  $(where).hidden = !t;
 }
 
 // One timer for everything that repeats; it rests while the page is hidden.
@@ -268,7 +276,8 @@ $('#dlg-link').addEventListener('close', () => { $('#qr').replaceChildren(); $('
 
 async function showLink(name, note = '') {
   let v;
-  try { v = await api('clients/link', { name }); } catch (e) { return setDown((note ? note + ' ' : '') + e.message); }
+  try { v = await api('clients/link', { name }); } catch (e) { return setNote('#note', (note + ' Kein Link: ' + e.message).trim()); }
+  setNote('#link-note', note);
   $('#dlg-link-t').textContent = name || sharedName;
   const box = $('#qr');
   box.replaceChildren();
@@ -303,12 +312,10 @@ $('#dlg-add form').addEventListener('submit', async e => {
     const v = await api('clients/add', { name, ip: f.elements.ip.value });
     $('#dlg-add').close();
     tick();
-    await showLink(name, `„${name}“ ist angelegt.` + later(v));
+    await showLink(name, later(v));
   } catch (err) { $('.error', f).textContent = err.message; }
   b.disabled = false;
 });
-const later = v => v.live ? '' : ' Es gilt, sobald der Server wieder läuft.';
-
 let onYes = null;
 function ask(title, text, yes, f) {
   $('#dlg-ask-t').textContent = title;
@@ -327,8 +334,9 @@ $('#dlg-ask form').addEventListener('submit', async e => {
 
 function askRemove(name) {
   ask(`„${name}“ löschen?`, 'Das Gerät wird sofort getrennt und kommt mit seinem Link nicht mehr hinein.', 'Löschen', async () => {
-    await api('clients/remove', { name });
+    const v = await api('clients/remove', { name });
     $('#dlg-ask').close();
+    setNote('#note', later(v));
     tick();
   });
 }
@@ -337,7 +345,7 @@ function askRenew(name) {
   ask(`Neuer Schlüssel für „${name}“?`, 'Das Gerät wird sofort getrennt. Du musst den neuen Code danach dort einscannen.', 'Neuer Schlüssel', async () => {
     const v = await api('clients/renew', { name });
     $('#dlg-ask').close();
-    await showLink(name, 'Der Schlüssel ist neu.' + later(v));
+    await showLink(name, later(v));
   });
 }
 

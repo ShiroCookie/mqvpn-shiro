@@ -130,11 +130,12 @@ pub fn check_host(h: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// "mqvpn 1.7.12+shiro (upstream ...)" -> "1.7.12"
-fn version_of(bin: &Path) -> Option<String> {
+/// "mqvpn 1.7.12+shiro (upstream ...)" -> "1.7.12"; None for another program than `name`.
+fn version_of(bin: &Path, name: &str) -> Option<String> {
     let o = Command::new(bin).arg("--version").output().ok()?;
     let t = String::from_utf8_lossy(&o.stdout);
-    Some(t.split_whitespace().nth(1)?.split('+').next()?.to_string())
+    let (n, v) = t.split_once(' ')?;
+    (n == name).then(|| v.split(['+', ' ', '\n']).next().unwrap_or("").to_string())
 }
 
 impl Helper {
@@ -148,7 +149,7 @@ impl Helper {
                 let ini = Ini::parse(&Conf::read(&self.env.conf)?.text)?;
                 Ok(json!({
                     "control": ini.control(),
-                    "version": version_of(&self.env.mqvpn),
+                    "version": version_of(&self.env.mqvpn, "mqvpn"),
                     "update_enabled": update::enabled(),
                     "rollback": self.previous().is_file(),
                 }))
@@ -201,7 +202,7 @@ impl Helper {
             Req::UpdateStart {} => self.spawn("loading", |h| h.install()),
             Req::Rollback {} => self.spawn("installing", |h| {
                 h.script(&["--rollback"])?;
-                Ok(format!("Zurück auf {}", version_of(&h.env.mqvpn).unwrap_or_default()))
+                Ok(format!("Zurück auf {}", version_of(&h.env.mqvpn, "mqvpn").unwrap_or_default()))
             }),
         }
     }
@@ -290,9 +291,9 @@ impl Helper {
         if !update::enabled() {
             return Err("dieser Build hat keinen Update-Schlüssel".into());
         }
-        let now = version_of(&self.env.mqvpn).ok_or("installierte Version unbekannt")?;
+        let now = version_of(&self.env.mqvpn, "mqvpn").ok_or("installierte Version unbekannt")?;
         // the server may be new already (script, timer) and only the WebUI old
-        let ui = version_of(&self.env.webui).unwrap_or_default();
+        let ui = version_of(&self.env.webui, "mqvpn-webui").unwrap_or_default();
         let found = update::latest(if update::is_newer(&now, &ui) { &ui } else { &now }, SERVER_ASSET)?;
         let note = if found.is_some() { String::new() } else { "Du hast die neueste Version".into() };
         self.upd.lock().unwrap().available = found;
@@ -306,8 +307,8 @@ impl Helper {
         update::verify(&data, &update::get(&a.sig_url, 1024)?)?;
         let file = self.env.work.join(asset);
         fs::write(&file, &data).and_then(|_| fs::set_permissions(&file, fs::Permissions::from_mode(0o755))).map_err(|e| e.to_string())?;
-        // an old file with its valid signature under a new number
-        match version_of(&file) {
+        // an old file, or the other program, with its valid signature under this name
+        match version_of(&file, asset.trim_end_matches("-linux-x86_64")) {
             Some(v) if v == a.tag => Ok(file),
             v => Err(format!("die Datei meldet Version {}, erwartet {}", v.unwrap_or("?".into()), a.tag)),
         }
@@ -325,7 +326,7 @@ impl Helper {
         let ui = self.fetch(&ui, WEBUI_ASSET, &mut |_| {});
         self.upd.lock().unwrap().phase = "installing";
 
-        if version_of(&self.env.mqvpn).as_deref() != Some(&a.tag) {
+        if version_of(&self.env.mqvpn, "mqvpn").as_deref() != Some(&a.tag) {
             self.script(&["--no-config", &server.to_string_lossy()])?;
         }
         self.upd.lock().unwrap().available = None;
@@ -357,7 +358,7 @@ impl Helper {
         eprintln!("{t}");
         let e = t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Update-Skript fehlgeschlagen").trim_start_matches("FEHLER: ");
         let runs = Command::new("systemctl").args(["is-active", "--quiet", "mqvpn-server"]).status().is_ok_and(|s| s.success());
-        Err(match version_of(&self.env.mqvpn) {
+        Err(match version_of(&self.env.mqvpn, "mqvpn") {
             Some(v) if runs => format!("Das hat nicht geklappt, der Server läuft weiter mit {v}"),
             _ => format!("Update fehlgeschlagen: {e}"),
         })

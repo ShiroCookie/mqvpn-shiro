@@ -30,8 +30,8 @@ fn same_net(a: IpAddr, b: IpAddr, mask: IpAddr) -> bool {
 
 fn private(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(a) => a.is_private() || a.is_link_local(),
-        IpAddr::V6(a) => a.is_unique_local() || a.is_unicast_link_local(),
+        IpAddr::V4(a) => a.is_private(),
+        IpAddr::V6(a) => a.is_unique_local(),
     }
 }
 
@@ -40,10 +40,15 @@ pub fn allowed(peer: IpAddr, nets: &[Net], tunnel: bool) -> bool {
     if peer.is_loopback() {
         return true;
     }
+    // From one of this machine's own addresses: with TCP boost the server itself
+    // opens the connection for a client in the tunnel (EgressAllow).
+    if nets.iter().any(|n| n.addr == peer) {
+        return tunnel;
+    }
     nets.iter().any(|n| {
-        // A public range is a LAN only for IPv6 beside a private IPv4 address; on
-        // a rented server the neighbours in it are strangers.
-        let lan = || private(n.addr) || n.addr.is_ipv6() && nets.iter().any(|o| o.dev == n.dev && o.addr.is_ipv4() && private(o.addr));
+        // Public IPv6 and link-local are a LAN only beside a private address; on a
+        // rented server the neighbours there are strangers.
+        let lan = || private(n.addr) || n.addr.is_ipv6() && nets.iter().any(|o| o.dev == n.dev && private(o.addr));
         same_net(peer, n.addr, n.mask) && if n.tun { tunnel } else { lan() }
     })
 }
@@ -92,6 +97,7 @@ mod tests {
         let home = [
             n("eth0", "192.168.178.5", "255.255.255.0", false),
             n("eth0", "2001:db8:1::5", "ffff:ffff:ffff:ffff::", false),
+            n("eth0", "fe80::5", "ffff:ffff:ffff:ffff::", false),
             n("mqvpn0", "10.0.0.1", "255.255.255.0", true),
         ];
         let ok = |p: &str, t| allowed(p.parse().unwrap(), &home, t);
@@ -102,8 +108,15 @@ mod tests {
         for p in ["203.0.113.9", "::ffff:203.0.113.9", "192.168.1.1", "2001:db8:2::1", "10.0.1.7"] {
             assert!(!ok(p, true), "{p}");
         }
-        let rented = [n("eth0", "203.0.113.5", "255.255.255.0", false), n("eth0", "2001:db8:1::5", "ffff:ffff:ffff:ffff::", false)];
-        for p in ["203.0.113.9", "2001:db8:1::77"] {
+        assert!(ok("fe80::9", false));
+        // the server dialled for a client in the tunnel
+        assert!(ok("192.168.178.5", true) && !ok("192.168.178.5", false) && !ok("2001:db8:1::5", false));
+        let rented = [
+            n("eth0", "203.0.113.5", "255.255.255.0", false),
+            n("eth0", "2001:db8:1::5", "ffff:ffff:ffff:ffff::", false),
+            n("eth0", "fe80::5", "ffff:ffff:ffff:ffff::", false),
+        ];
+        for p in ["203.0.113.9", "2001:db8:1::77", "fe80::9"] {
             assert!(!allowed(p.parse().unwrap(), &rented, true), "{p}");
         }
         assert!(nets().iter().any(|n| n.addr.is_loopback()));

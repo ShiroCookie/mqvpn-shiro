@@ -56,11 +56,14 @@ const ok = (c, t) => { console.log((c ? 'ok   ' : 'FAIL ') + t); if (!c) fail = 
     const row = p.locator('.user', { hasText: n });
     await row.waitFor();
     await fits('Clients'); await shot('clients');
+    // die Antwort eines Servers, der die Änderung noch nicht kennt
+    if (name === 'handy') await p.route('**/api/clients/remove', async r => r.fulfill({ response: await r.fetch(), json: { live: false } }));
     await row.getByRole('button', { name: /^Löschen/ }).click();
     await p.locator('#dlg-ask').waitFor();
     await p.screenshot({ path: `${dir}/${name}-frage.png` });
     await p.click('#ask-yes');
     await row.waitFor({ state: 'detached' });
+    ok(await p.locator('#note').isVisible() === (name === 'handy'), `${name}: Hinweis nur, wenn der Server es noch nicht weiß`);
     ok(true, `${name}: anlegen und löschen`);
 
     await p.click('nav a[href="#server"]');

@@ -47,10 +47,11 @@ done
 [ -z "$LINK_HOST" ] || [[ $LINK_HOST =~ ^[][A-Za-z0-9.:-]+$ ]] || die "--host: Name oder IP, auf Wunsch mit :Port"
 
 WEB=$NAME.service; SOCK=$NAME-helper.socket; HELPER=$NAME-helper.service
+# In $STATE schreibt nur der Benutzer der WebUI, nie root: dort könnten Links liegen
+as_user() { setpriv --reuid=$NAME --regid=$NAME --clear-groups -- "$@"; }
 set_password() {
     PASS=$("$BIN" new-password)
-    printf '%s\n' "$PASS" | "$BIN" set-password --state "$STATE"
-    chown "$NAME:$NAME" "$STATE/settings.json"
+    printf '%s\n' "$PASS" | as_user "$BIN" set-password --state "$STATE"
 }
 
 case $DO in
@@ -115,7 +116,7 @@ if [ ! -f $ETC/cert.pem ]; then
 fi
 PASS=""
 if [ ! -f $STATE/settings.json ]; then
-    [ -z "$LINK_HOST" ] || printf '{"link_host":"%s"}\n' "$LINK_HOST" > $STATE/settings.json
+    [ -z "$LINK_HOST" ] || printf '{"link_host":"%s"}\n' "$LINK_HOST" | as_user sh -c "umask 077; cat > $STATE/settings.json"
     set_password
 elif [ -n "$LINK_HOST" ]; then
     warn "--host gilt nur beim ersten Einrichten, sonst im Browser unter „Server“ ändern"
