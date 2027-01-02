@@ -183,6 +183,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   sind beide Leitungen wach, auch im Hintergrund. Schwaches WLAN = altes Verhalten (nur Bildschirm aus). Wecken: > 64 KB/s, mit Bildschirm an auch
   5 s gleichmäßig > 6 KB/s (Anruf), WLAN stumm/weg/schwach. Geparkte Pfade meldet `get_paths` als STANDBY (keine „lost“-Meldung), der Speedtest weckt
   sie vorher. Mit Bildschirm an nur bis 40 verbrauchte Pfad-IDs (Rest für die Nacht). `lab/idle_park_test.sh`: trägt nach 0,6–1,2 s, stummes WLAN nach 2–3 s überbrückt.
+- **Anruf bei geparktem Mobilfunk und ausgeschaltetem Bildschirm** (02.01.2027, nach 1.7.11, Branch `claude/park-calls`): Ist das WLAN schwach, wecken auch
+  hier 5 s gleichmäßig > 2 KB/s (`steady_traffic`; so ein Fluss zählt auch nicht als Leerlauf). Labor `lab/park_call_test.sh`, WLAN 4 s nach der Warnung stumm:
+  längste Lücke im Ton 0,5 s → 0,14–0,18 s. Ohne Warnung unverändert 0,5 s.
 - **Aufzeichnung und Speedtest** (02.01.2027): Jeder Speedtest wird aufgezeichnet; neu startet er auch in eine laufende Aufzeichnung hinein (`joining`),
   die Knöpfe brechen auf schmalen Bildschirmen um.
 - Upstream **main `6faa8fbc`** gemergt (31.12.2026, nach 1.7.8): #700 (Reorder nimmt einen als ACK-Richtung eingestuften Fluss wieder auf, sobald er

@@ -350,7 +350,7 @@ struct mqvpn_client_s {
     uint32_t sleeping;            /* bit i: paths[i] was closed to sleep */
     int awake_good;               /* mqvpn_client_set_awake_good */
     uint64_t sleep_sample_us;     /* last sample */
-    uint64_t sleep_steady_us;     /* above the idle rate since, 0 = not */
+    uint64_t sleep_steady_us;     /* above SLEEP_STEADY_BYTES since, 0 = not */
     uint32_t sleep_woken;         /* the last wake's paths, and when */
     uint64_t sleep_woken_us;
     uint64_t sleep_path_id[MQVPN_MAX_PATHS];
@@ -5449,7 +5449,8 @@ mqvpn_client_get_path_peer(const mqvpn_client_t *client, mqvpn_path_handle_t pat
  * server. Sampled once a second.
  * While the platform vouches for the other paths (mqvpn_client_set_awake_good:
  * strong Wi-Fi), the screen does not matter: idle is enough. With the screen on
- * a steady trickle ends the sleep too (a call wants its second path). */
+ * or the other paths weak a steady trickle ends the sleep too (a call wants its
+ * second path). */
 #define SLEEP_SAMPLE_US       1000000ULL
 #define SLEEP_AFTER_US        120000000ULL     /* screen off and quiet this long */
 /* Every sleep/wake costs a path ID for good, and a server grants about 128
@@ -5461,9 +5462,17 @@ mqvpn_client_get_path_peer(const mqvpn_client_t *client, mqvpn_path_handle_t pat
 /* With the screen on they sleep more often: leave IDs for the night. */
 #define MQVPN_SLEEP_PATH_ID_BUDGET_ON 40
 #define SLEEP_STEADY_US       5000000ULL
+#define SLEEP_STEADY_BYTES    (2 * 1024)       /* per second: a 12 kbit/s call is above */
 #define SLEEP_WAKING_US       5000000ULL
 #define SLEEP_STALL_SAMPLES   2
 #define SLEEP_HOLD_US         (24ULL * 3600 * 1000000ULL)
+
+/* A small but steady flow, such as a call. */
+static int
+steady_traffic(const mqvpn_client_t *c, uint64_t now)
+{
+    return c->sleep_steady_us && now - c->sleep_steady_us >= SLEEP_STEADY_US;
+}
 
 static void
 idle_sleep_wake(mqvpn_client_t *c, const char *why, uint64_t now)
@@ -5578,11 +5587,12 @@ tick_idle_sleep(mqvpn_client_t *c, uint64_t now)
     /* ticks can be many seconds apart on a quiet connection: here the rate counts */
     uint64_t span = now - c->sleep_sample_us;
     c->sleep_sample_us = now;
-    if (total * 1000000ULL <= SLEEP_IDLE_BYTES * span) c->sleep_steady_us = 0;
+    if (total * 1000000ULL <= SLEEP_STEADY_BYTES * span) c->sleep_steady_us = 0;
     else if (!c->sleep_steady_us) c->sleep_steady_us = now;
+    if (steady_traffic(c, now)) c->sleep_busy_us = now; /* not idle: no sleep during a call */
 
     if (c->sleeping) {
-        if (!c->screen_off && c->sleep_steady_us && now - c->sleep_steady_us >= SLEEP_STEADY_US)
+        if ((!c->screen_off || !c->awake_good) && steady_traffic(c, now))
             idle_sleep_wake(c, "steady traffic", now);
         else if (total > SLEEP_WAKE_BYTES) idle_sleep_wake(c, "traffic", now);
         else if (!awake_ok) idle_sleep_wake(c, awake_stalled ? "awake path stalled" : "no awake path", now);
@@ -5773,7 +5783,8 @@ mqvpn_client_set_awake_good(mqvpn_client_t *c, int good)
     ASSERT_TICK_THREAD(c);
     c->awake_good = good ? 1 : 0;
     /* now: an idle connection may not tick for many seconds */
-    if (!good && !c->screen_off) idle_sleep_wake(c, "other paths weak", client_now_us(c));
+    uint64_t now = client_now_us(c);
+    if (!good && (!c->screen_off || steady_traffic(c, now))) idle_sleep_wake(c, "other paths weak", now);
     return MQVPN_OK;
 }
 

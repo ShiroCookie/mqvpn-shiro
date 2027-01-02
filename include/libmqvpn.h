@@ -1214,8 +1214,8 @@ MQVPN_API int mqvpn_client_set_screen_on(mqvpn_client_t *client, int on);
 /* Whether the paths without MQVPN_PATH_FLAG_SLEEPY are strong (default 0), as
  * only the platform can tell of an idle link (e.g. the Wi-Fi signal). 1: SLEEPY
  * paths sleep while idle with the screen on too, and screen-on does not wake
- * them. They still wake on load, and with the screen on after 5 s of steady
- * small traffic (a call). A sleeping path reads MQVPN_PATH_STANDBY. Call on the
+ * them. They still wake on load, and with the screen on or 0 here after 5 s of
+ * steady small traffic (a call). A sleeping path reads MQVPN_PATH_STANDBY. Call on the
  * tick thread. */
 MQVPN_API int mqvpn_client_set_awake_good(mqvpn_client_t *client, int good);
 
