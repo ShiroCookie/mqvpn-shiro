@@ -97,6 +97,7 @@ fn same_connection(a: &Settings, b: &Settings) -> bool {
         excluded: vec![],
         auto_new: false,
         theme: String::new(), // cosmetic
+        web_ui: String::new(), // only for the browser
         ..s.clone()
     };
     strip(a) == strip(b)

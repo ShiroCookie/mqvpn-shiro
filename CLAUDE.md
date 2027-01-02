@@ -112,7 +112,10 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   Release signiert jetzt auch `mqvpn-linux-x86_64` und `mqvpn-webui-linux-x86_64`; der Update-Knopf geht erst ab einem Release mit beiden.
   Installer `homelab/mqvpn-webui-install.sh`, Test `lab/webui_test.sh`. `PrivateDevices` startet nicht in jedem Container, der Installer nimmt
   dann nur das heraus. Falle: mit TCP boost (`EgressAllow` fürs Heimnetz) wählt der Server selbst für den Client, Absender ist dann seine eigene
-  Adresse; `local.rs` zählt eigene Adressen deshalb als Tunnel. Im Labor `Tcp = stream`, `auto` braucht zwei Leitungen. Später: dieselbe Oberfläche für mqvpn als Client-Dienst (Grundlage `mqvpnctl`).
+  Adresse; `local.rs` zählt eigene Adressen deshalb als Tunnel. Im Labor `Tcp = stream`, `auto` braucht zwei Leitungen. Löschen/neuer Schlüssel: erst der Server, dann die INI.
+  Die INI bleibt byteweise erhalten, der letzte Zugang und falsche feste Adressen werden abgelehnt (der Server startet sonst nicht). Falle: rustls
+  `complete_io` meldet bei `WouldBlock` Erfolg, ein Zeitablauf muss `TimedOut` sein. Der Installer hat den öffentlichen Update-Schlüssel fest
+  drin: bei neuem `UPDATE_SIGNING_KEY` mit ändern. Später: dieselbe Oberfläche für mqvpn als Client-Dienst (Grundlage `mqvpnctl`).
 - **Linux unterwegs im gleichen Adressbereich wie zu Hause, WLAN-Wechsel, DNS** (02.01.2027, `claude/linux-lan-dns`): Drei Fehler.
   (1) Mit nur einer Leitung handelt der Client kein Multipath aus; nach kurzem WLAN-Verlust blieb die neu angelegte Leitung `pending`, der
   Tunnel war tot bis zum Idle-Timeout (1.7.9: über 1 min). `tick_revive_conn` verbindet dann sofort neu, `add_path` zieht einen wartenden

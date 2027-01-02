@@ -23,6 +23,9 @@ UNITS=/etc/systemd/system
 CONF=/etc/mqvpn/server.conf
 SCRIPT=/usr/local/sbin/mqvpn-server-update.sh
 SERVER=mqvpn-server
+# Öffentlicher Schlüssel (Ed25519) der Releases, derselbe wie im Update-Knopf und in der Linux-App.
+# Mit einem neuen UPDATE_SIGNING_KEY auch hier ändern ("Update public key" im Release-Lauf).
+PUBKEY=MCowBQYDK2VwAyEAaEtc/YO2+g7HynNHpTVgNlkGdyFtgYa3jGk8mRN7ANs=
 
 info() { echo "[*] $*"; }
 ok()   { echo "[+] $*"; }
@@ -74,7 +77,7 @@ esac
 
 [ -f $CONF ] || die "$CONF fehlt: erst den Server einrichten (mqvpn-lxc-install.sh)"
 ! grep -q '^[[:space:]]*{' $CONF || die "$CONF ist JSON, die WebUI kann nur INI"
-for c in curl openssl sha256sum; do command -v $c >/dev/null || die "$c fehlt (apt-get install curl openssl)"; done
+for c in curl openssl; do command -v $c >/dev/null || die "$c fehlt (apt-get install curl openssl)"; done
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 
 MQVPN=$(systemctl show -p ExecStart $SERVER 2>/dev/null | grep -o 'path=[^ ;]*' | head -1 | cut -d= -f2 || true)
@@ -85,8 +88,10 @@ if [ -z "$SRC" ]; then
     U=https://github.com/$REPO/releases/latest/download
     info "lade $ASSET"
     curl -fsSL -o "$TMP/$ASSET" "$U/$ASSET" || die "Download fehlgeschlagen (hat das neueste Release schon eine WebUI?)"
-    curl -fsSL -o "$TMP/SHA256SUMS" "$U/SHA256SUMS" || die "SHA256SUMS fehlt"
-    (cd "$TMP" && grep " $ASSET\$" SHA256SUMS | sha256sum -c --quiet -) || die "Prüfsumme stimmt nicht"
+    curl -fsSL -o "$TMP/sig" "$U/$ASSET.sig" || die "die Signatur fehlt im Release"
+    printf '%s\n' '-----BEGIN PUBLIC KEY-----' "$PUBKEY" '-----END PUBLIC KEY-----' > "$TMP/pub.pem"
+    openssl pkeyutl -verify -pubin -inkey "$TMP/pub.pem" -rawin -in "$TMP/$ASSET" -sigfile "$TMP/sig" >/dev/null 2>&1 \
+        || die "die Signatur stimmt nicht, nichts installiert"
     SRC=$TMP/$ASSET
 fi
 install -m 755 "$SRC" $BIN.new

@@ -70,18 +70,18 @@ pub struct Helper {
 /// The INI as it is and a way to put a new text in its place.
 struct Conf {
     path: PathBuf,
-    text: String,
+    text: Vec<u8>,
 }
 
 impl Conf {
     fn read(p: &Path) -> Result<Conf, String> {
         let path = fs::canonicalize(p).map_err(|e| format!("{}: {e}", p.display()))?;
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Conf { path, text })
     }
 
     /// Whole file or nothing: written beside it, then renamed. Keeps owner and mode.
-    fn write(&self, text: &str) -> Result<(), String> {
+    fn write(&self, text: &[u8]) -> Result<(), String> {
         let side = |ext: &str| {
             let mut n = self.path.file_name().unwrap_or_default().to_os_string();
             n.push(ext);
@@ -94,7 +94,7 @@ impl Conf {
                 let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&to)?;
                 fchown(&f, Some(m.uid()), Some(m.gid()))?;
                 f.set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))?;
-                f.write_all(data.as_bytes())?;
+                f.write_all(data)?;
                 f.sync_all()?;
             }
             fs::rename(side(".webui.new"), &self.path)?;
@@ -146,7 +146,7 @@ impl Helper {
     pub fn handle(self: &Arc<Self>, r: Req) -> Result<Value, String> {
         match r {
             Req::Info {} => {
-                let ini = Ini::parse(&Conf::read(&self.env.conf)?.text)?;
+                let ini = Ini::parse(Conf::read(&self.env.conf)?.text)?;
                 Ok(json!({
                     "control": ini.control(),
                     "version": version_of(&self.env.mqvpn, "mqvpn"),
@@ -155,7 +155,7 @@ impl Helper {
                 }))
             }
             Req::Clients {} => {
-                let ini = Ini::parse(&Conf::read(&self.env.conf)?.text)?;
+                let ini = Ini::parse(Conf::read(&self.env.conf)?.text)?;
                 let users: Vec<Value> = ini.users().iter().map(|u| json!({"name": u.name, "ip": u.ip})).collect();
                 Ok(json!({"users": users, "shared_key": ini.has_global_key()}))
             }
@@ -169,19 +169,30 @@ impl Helper {
                 if let Some(u) = ini.users().iter().find(|u| ip.is_some() && u.ip == ip) {
                     return Err(format!("die Adresse hat schon „{}“", u.name));
                 }
+                if let Some(ip) = ip {
+                    ini.check_ip(ip)?;
+                }
                 self.put_user(&c, &mut ini, User { name, key: new_key()?, ip })
             }
             Req::Renew { name } => {
                 let c = Conf::read(&self.env.conf)?;
                 let mut ini = Ini::parse(&c.text)?;
                 let old = ini.users().into_iter().rev().find(|u| u.name == name).ok_or("diesen Client gibt es nicht")?;
-                let u = User { key: new_key()?, ..old };
+                let u = User { key: new_key()?, ..old.clone() };
                 ini.set_user(&u)?;
-                c.write(&ini.text())?;
-                // add_user alone would leave the sessions of the old key open
-                let live = self.tell(&ini, &json!({"cmd": "remove_user", "name": u.name}), Some("user not found"))?;
+                // The server first, so a failure leaves everything as it was. add_user
+                // alone would leave the sessions of the old key open.
+                let mut live = self.tell(&ini, &remove_cmd(&name), Some("user not found"))?;
+                if let Err(e) = c.write(&ini.bytes()) {
+                    let _ = self.tell(&ini, &add_cmd(&old), None);
+                    return Err(e);
+                }
                 if live {
-                    self.tell(&ini, &add_cmd(&u), None)?;
+                    let add = || self.tell(&ini, &add_cmd(&u), None);
+                    live = add().or_else(|_| {
+                        std::thread::sleep(Duration::from_millis(500));
+                        add()
+                    }) == Ok(true);
                 }
                 Ok(json!({"live": live}))
             }
@@ -191,9 +202,16 @@ impl Helper {
                 if !ini.remove_user(&name) {
                     return Err("diesen Client gibt es nicht".into());
                 }
-                c.write(&ini.text())?;
-                // whatever the server says, the line stays gone
-                let live = self.tell(&ini, &json!({"cmd": "remove_user", "name": name}), Some("user not found"))?;
+                if name.contains('\u{fffd}') {
+                    return Err("diesen Namen kann die WebUI nicht ändern, bitte in der server.conf".into());
+                }
+                if ini.nobody_left() {
+                    return Err("das ist der letzte Zugang, ohne einen startet der Server nicht mehr. Lege erst einen anderen Client an".into());
+                }
+                // The server first: if it does not answer, the client stays in the list
+                // and can be removed again.
+                let live = self.tell(&ini, &remove_cmd(&name), Some("user not found")).map_err(|e| format!("nicht gelöscht, versuch es noch einmal: {e}"))?;
+                c.write(&ini.bytes())?;
                 Ok(json!({"live": live}))
             }
             Req::Link { name, host } => self.link(name, host),
@@ -209,14 +227,14 @@ impl Helper {
 
     fn put_user(&self, c: &Conf, ini: &mut Ini, u: User) -> Result<Value, String> {
         ini.set_user(&u)?;
-        c.write(&ini.text())?;
+        c.write(&ini.bytes())?;
         match self.tell(ini, &add_cmd(&u), None) {
             Ok(live) => Ok(json!({"live": live})),
             Err(e) => {
                 // the old file again; the server may have taken it all the same
-                let now = Conf { path: c.path.clone(), text: ini.text() };
+                let now = Conf { path: c.path.clone(), text: ini.bytes() };
                 now.write(&c.text)?;
-                let _ = self.tell(ini, &json!({"cmd": "remove_user", "name": u.name}), Some("user not found"));
+                let _ = self.tell(ini, &remove_cmd(&u.name), Some("user not found"));
                 Err(e)
             }
         }
@@ -238,7 +256,9 @@ impl Helper {
         let mut c = Command::new(&self.env.mqvpn);
         c.arg("--config").arg(&self.env.conf).arg("--show-link");
         if let Some(n) = &name {
-            check_name(n)?;
+            if !Ini::parse(Conf::read(&self.env.conf)?.text)?.users().iter().any(|u| u.name == *n) {
+                return Err("diesen Client gibt es nicht".into());
+            }
             c.arg(format!("--link-user={n}"));
         }
         if let Some(h) = &host {
@@ -363,6 +383,10 @@ impl Helper {
             _ => format!("Update fehlgeschlagen: {e}"),
         })
     }
+}
+
+fn remove_cmd(name: &str) -> Value {
+    json!({"cmd": "remove_user", "name": name})
 }
 
 fn add_cmd(u: &User) -> Value {
@@ -520,11 +544,11 @@ mod tests {
         let (port, t) = server(&["{\"ok\":false,\"error\":\"add_user failed (-1)\"}\n", "{\"ok\":false,\"error\":\"user not found\"}\n"]);
         let conf = format!("[Auth]\nKey = a\n[Control]\nListen = 127.0.0.1:{port}\n");
         let (h, c) = setup("no", &conf);
-        let e = h.handle(Req::Add { name: "x".into(), ip: Some("9.9.9.9".parse().unwrap()) }).unwrap_err();
+        let e = h.handle(Req::Add { name: "x".into(), ip: Some("10.0.0.9".parse().unwrap()) }).unwrap_err();
         assert!(e.contains("add_user failed"));
         assert_eq!(fs::read_to_string(&c).unwrap(), conf);
         let asked = t.join().unwrap();
-        assert_eq!((&asked[0]["cmd"], &asked[0]["ip"], &asked[1]["cmd"]), (&json!("add_user"), &json!("9.9.9.9"), &json!("remove_user")));
+        assert_eq!((&asked[0]["cmd"], &asked[0]["ip"], &asked[1]["cmd"]), (&json!("add_user"), &json!("10.0.0.9"), &json!("remove_user")));
     }
 
     #[test]
@@ -535,6 +559,39 @@ mod tests {
         let asked = t.join().unwrap();
         assert_eq!((&asked[0]["cmd"], &asked[1]["cmd"], &asked[1]["ip"]), (&json!("remove_user"), &json!("add_user"), &json!("10.0.0.7")));
         assert_ne!(asked[1]["key"], "old");
+    }
+
+    #[test]
+    fn failed_removal_can_be_repeated() {
+        let (port, t) = server(&["{\"ok\":false,\"error\":\"too many connections\"}\n", "{\"ok\":true}\n"]);
+        let conf = format!("[Auth]\nKey = a\nUser = x:k\n[Control]\nListen = 127.0.0.1:{port}\n");
+        let (h, c) = setup("again", &conf);
+        let rm = || h.handle(Req::Remove { name: "x".into() });
+        assert!(rm().unwrap_err().contains("noch einmal"));
+        assert_eq!(fs::read_to_string(&c).unwrap(), conf);
+        assert_eq!(rm().unwrap()["live"], true);
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn half_renewed_is_reported() {
+        const NO: &str = "{\"ok\":false,\"error\":\"x\"}\n";
+        let (port, t) = server(&[NO, "{\"ok\":true}\n", NO, NO]);
+        let (h, c) = setup("half", &format!("[Auth]\nUser = x:old\n[Control]\nListen = 127.0.0.1:{port}\n"));
+        let renew = || h.handle(Req::Renew { name: "x".into() });
+        assert!(renew().is_err() && fs::read_to_string(&c).unwrap().contains("x:old"));
+        assert_eq!(renew().unwrap()["live"], false);
+        assert!(!fs::read_to_string(&c).unwrap().contains("x:old"));
+        t.join().unwrap();
+    }
+
+    #[test]
+    fn never_writes_what_stops_the_server() {
+        let (h, c) = setup("stop", "[Interface]\nSubnet = 10.0.0.0/24\n[Auth]\nUser = x:k\n");
+        let before = fs::read(&c).unwrap();
+        assert!(h.handle(Req::Remove { name: "x".into() }).unwrap_err().contains("letzte"));
+        assert!(h.handle(Req::Add { name: "y".into(), ip: Some("192.168.178.50".parse().unwrap()) }).is_err());
+        assert_eq!(fs::read(&c).unwrap(), before);
     }
 
     #[test]

@@ -3,19 +3,47 @@
 //! before TLS, so an open port on the router leads nowhere.
 
 use std::ffi::CStr;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 #[derive(Debug, Clone)]
 pub struct Net {
     dev: String,
     addr: IpAddr,
     mask: IpAddr,
+    /// The interface's number, for link-local addresses only: fe80::/64 is on all.
+    scope: u32,
     tun: bool,
 }
 
-pub fn plain(ip: IpAddr) -> IpAddr {
+fn plain(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V6(v) => v.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        _ => ip,
+    }
+}
+
+/// The sender without its port; an IPv4 address inside IPv6 as IPv4.
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub ip: IpAddr,
+    scope: u32,
+}
+
+impl From<SocketAddr> for Peer {
+    fn from(a: SocketAddr) -> Peer {
+        let scope = match a {
+            SocketAddr::V6(v) if v.ip().is_unicast_link_local() => v.scope_id(),
+            _ => 0,
+        };
+        Peer { ip: plain(a.ip()), scope }
+    }
+}
+
+/// What counts as one sender for limits: a machine can take any address of its
+/// IPv6 /64.
+pub fn sender(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(a) => Ipv6Addr::from(u128::from(a) >> 64 << 64).into(),
         _ => ip,
     }
 }
@@ -35,21 +63,21 @@ fn private(ip: IpAddr) -> bool {
     }
 }
 
-pub fn allowed(peer: IpAddr, nets: &[Net], tunnel: bool) -> bool {
-    let peer = plain(peer);
+pub fn allowed(from: Peer, nets: &[Net], tunnel: bool) -> bool {
+    let peer = from.ip;
     if peer.is_loopback() {
         return true;
     }
     // From one of this machine's own addresses: with TCP boost the server itself
     // opens the connection for a client in the tunnel (EgressAllow).
-    if nets.iter().any(|n| n.addr == peer) {
+    if nets.iter().any(|n| n.addr == peer && n.scope == from.scope) {
         return tunnel;
     }
     nets.iter().any(|n| {
         // Public IPv6 and link-local are a LAN only beside a private address; on a
         // rented server the neighbours there are strangers.
         let lan = || private(n.addr) || n.addr.is_ipv6() && nets.iter().any(|o| o.dev == n.dev && private(o.addr));
-        same_net(peer, n.addr, n.mask) && if n.tun { tunnel } else { lan() }
+        n.scope == from.scope && same_net(peer, n.addr, n.mask) && if n.tun { tunnel } else { lan() }
     })
 }
 
@@ -74,10 +102,14 @@ pub fn nets() -> Vec<Net> {
         while let Some(i) = p.as_ref() {
             p = i.ifa_next;
             let (Some(addr), Some(mask)) = (ip(i.ifa_addr), ip(i.ifa_netmask)) else { continue };
+            let scope = match addr {
+                IpAddr::V6(a) if a.is_unicast_link_local() => (*(i.ifa_addr as *const libc::sockaddr_in6)).sin6_scope_id,
+                _ => 0,
+            };
             let dev = CStr::from_ptr(i.ifa_name).to_string_lossy().into_owned();
             let point = i.ifa_flags & libc::IFF_POINTOPOINT as libc::c_uint != 0;
             let tun = point || std::path::Path::new("/sys/class/net").join(&dev).join("tun_flags").exists();
-            out.push(Net { dev, addr, mask, tun });
+            out.push(Net { dev, addr, mask, scope, tun });
         }
         libc::freeifaddrs(head);
     }
@@ -89,7 +121,23 @@ mod tests {
     use super::*;
 
     fn n(dev: &str, addr: &str, mask: &str, tun: bool) -> Net {
-        Net { dev: dev.into(), addr: addr.parse().unwrap(), mask: mask.parse().unwrap(), tun }
+        let scope = if !addr.starts_with("fe80") { 0 } else if tun { 3 } else { 2 };
+        Net { dev: dev.into(), addr: addr.parse().unwrap(), mask: mask.parse().unwrap(), scope, tun }
+    }
+
+    /// "fe80::9%2": through interface 2.
+    fn peer(s: &str) -> Peer {
+        let (a, scope) = s.split_once('%').unwrap_or((s, "0"));
+        match a.parse().unwrap() {
+            IpAddr::V6(v) => SocketAddr::from(std::net::SocketAddrV6::new(v, 1, 0, scope.parse().unwrap())).into(),
+            v4 => SocketAddr::new(v4, 1).into(),
+        }
+    }
+
+    #[test]
+    fn one_sender() {
+        let s = |a: &str| sender(a.parse().unwrap()).to_string();
+        assert_eq!((s("2001:db8:1:2:3::4"), s("10.0.0.7")), ("2001:db8:1:2::".into(), "10.0.0.7".into()));
     }
 
     #[test]
@@ -99,8 +147,9 @@ mod tests {
             n("eth0", "2001:db8:1::5", "ffff:ffff:ffff:ffff::", false),
             n("eth0", "fe80::5", "ffff:ffff:ffff:ffff::", false),
             n("mqvpn0", "10.0.0.1", "255.255.255.0", true),
+            n("mqvpn0", "fe80::1", "ffff:ffff:ffff:ffff::", true),
         ];
-        let ok = |p: &str, t| allowed(p.parse().unwrap(), &home, t);
+        let ok = |p: &str, t| allowed(peer(p), &home, t);
         for p in ["127.0.0.1", "::1", "192.168.178.20", "::ffff:192.168.178.20", "2001:db8:1::77"] {
             assert!(ok(p, false), "{p}");
         }
@@ -108,16 +157,18 @@ mod tests {
         for p in ["203.0.113.9", "::ffff:203.0.113.9", "192.168.1.1", "2001:db8:2::1", "10.0.1.7"] {
             assert!(!ok(p, true), "{p}");
         }
-        assert!(ok("fe80::9", false));
+        assert!(ok("fe80::9%2", false) && ok("fe80::9%3", true) && !ok("fe80::9%3", false));
         // the server dialled for a client in the tunnel
         assert!(ok("192.168.178.5", true) && !ok("192.168.178.5", false) && !ok("2001:db8:1::5", false));
         let rented = [
             n("eth0", "203.0.113.5", "255.255.255.0", false),
             n("eth0", "2001:db8:1::5", "ffff:ffff:ffff:ffff::", false),
             n("eth0", "fe80::5", "ffff:ffff:ffff:ffff::", false),
+            n("mqvpn0", "10.0.0.1", "255.255.255.0", true),
+            n("mqvpn0", "fe80::1", "ffff:ffff:ffff:ffff::", true),
         ];
-        for p in ["203.0.113.9", "2001:db8:1::77", "fe80::9"] {
-            assert!(!allowed(p.parse().unwrap(), &rented, true), "{p}");
+        for p in ["203.0.113.9", "2001:db8:1::77", "fe80::9%2"] {
+            assert!(!allowed(peer(p), &rented, true), "{p}");
         }
         assert!(nets().iter().any(|n| n.addr.is_loopback()));
     }

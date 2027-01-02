@@ -5,15 +5,20 @@ use crate::auth::{Sessions, Settings, SESSION};
 use crate::control;
 use crate::helper::{ask, check_host, Req};
 use crate::http::{self, Request, Response};
-use crate::local;
+use crate::local::{self, Peer};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MAX_CONNS: usize = 48;
+/// Of one sender; a browser opens up to 6.
+const MAX_PER_SENDER: usize = 12;
+/// For a handshake, for waiting and reading one request, and for its answer.
+const STEP: Duration = Duration::from_secs(15);
 const COOKIE: &str = "__Host-mqvpn";
 
 pub struct Web {
@@ -26,6 +31,79 @@ pub struct Web {
     /// Where the server's control API is, once known.
     pub control: Mutex<Option<SocketAddr>>,
     pub hostname: String,
+}
+
+/// The socket with one deadline for everything until the next `step`: dribbling
+/// single bytes does not hold a place longer.
+struct Timed {
+    tcp: TcpStream,
+    until: Instant,
+}
+
+impl Timed {
+    fn step(&mut self) {
+        self.until = Instant::now() + STEP;
+    }
+
+    fn left(&self) -> std::io::Result<Option<Duration>> {
+        match self.until.checked_duration_since(Instant::now()) {
+            Some(d) if !d.is_zero() => Ok(Some(d)),
+            _ => Err(std::io::ErrorKind::TimedOut.into()),
+        }
+    }
+}
+
+/// The socket's timeout says "would block"; rustls takes that for a good end.
+fn timed_out(e: std::io::Error) -> std::io::Error {
+    if e.kind() == std::io::ErrorKind::WouldBlock { std::io::ErrorKind::TimedOut.into() } else { e }
+}
+
+impl Read for Timed {
+    fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+        self.tcp.set_read_timeout(self.left()?)?;
+        self.tcp.read(b).map_err(timed_out)
+    }
+}
+
+impl Write for Timed {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.tcp.set_write_timeout(self.left()?)?;
+        self.tcp.write(b).map_err(timed_out)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// Open connections per sender; `None` from `enter` = no more.
+#[derive(Default)]
+struct Places(Mutex<HashMap<IpAddr, usize>>);
+
+struct Place(Arc<Places>, IpAddr);
+
+impl Places {
+    fn enter(self: &Arc<Self>, ip: IpAddr) -> Option<Place> {
+        let who = local::sender(ip);
+        let mut m = self.0.lock().unwrap();
+        if m.values().sum::<usize>() >= MAX_CONNS || m.get(&who).is_some_and(|n| *n >= MAX_PER_SENDER) {
+            return None;
+        }
+        *m.entry(who).or_default() += 1;
+        Some(Place(self.clone(), who))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut m = self.0 .0.lock().unwrap();
+        if let Some(n) = m.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.1);
+            }
+        }
+    }
 }
 
 fn asset(path: &str) -> Option<Response> {
@@ -252,13 +330,14 @@ impl Web {
         Ok(json!({}))
     }
 
-    fn connection(&self, tcp: TcpStream, peer: IpAddr, tls: Arc<rustls::ServerConfig>) -> Result<(), String> {
-        let t = Some(Duration::from_secs(10));
-        tcp.set_read_timeout(t).and(tcp.set_write_timeout(t)).and(tcp.set_nodelay(true)).map_err(|e| e.to_string())?;
+    fn connection(&self, tcp: TcpStream, peer: Peer, tls: Arc<rustls::ServerConfig>) -> Result<(), String> {
+        tcp.set_nodelay(true).map_err(|e| e.to_string())?;
         let conn = rustls::ServerConnection::new(tls).map_err(|e| e.to_string())?;
-        let mut s = rustls::StreamOwned::new(conn, tcp);
+        let mut s = rustls::StreamOwned::new(conn, Timed { tcp, until: Instant::now() + STEP });
+        s.conn.complete_io(&mut s.sock).map_err(|e| e.to_string())?;
         let mut rest = Vec::new();
         loop {
+            s.sock.step();
             let r = match http::read(&mut s, &mut rest) {
                 Ok(Some(r)) => r,
                 Ok(None) => return Ok(()),
@@ -269,41 +348,36 @@ impl Web {
             };
             // the rule may have changed while the connection was open
             let keep = self.local(peer) && r.header("connection").is_none_or(|c| !c.eq_ignore_ascii_case("close"));
-            self.respond(&r, peer).write(&mut s, keep).map_err(|e| e.to_string())?;
+            let answer = self.respond(&r, peer.ip);
+            s.sock.step();
+            answer.write(&mut s, keep).map_err(|e| e.to_string())?;
             if !keep {
                 s.conn.send_close_notify();
-                let _ = std::io::Write::flush(&mut s);
+                let _ = s.flush();
                 return Ok(());
             }
         }
     }
 
-    fn local(&self, peer: IpAddr) -> bool {
+    fn local(&self, peer: Peer) -> bool {
         local::allowed(peer, &local::nets(), self.settings.lock().unwrap().allow_tunnel)
     }
 
     pub fn serve(self: Arc<Self>, l: TcpListener, tls: Arc<rustls::ServerConfig>) -> ! {
-        static OPEN: AtomicUsize = AtomicUsize::new(0);
-        struct Count;
-        impl Drop for Count {
-            fn drop(&mut self) {
-                OPEN.fetch_sub(1, Ordering::SeqCst);
-            }
-        }
+        let places = Arc::new(Places::default());
         loop {
             let Ok((tcp, from)) = l.accept() else {
                 std::thread::sleep(Duration::from_millis(100)); // out of descriptors
                 continue;
             };
-            let peer = local::plain(from.ip());
-            // only this thread adds
-            if !self.local(peer) || OPEN.load(Ordering::SeqCst) >= MAX_CONNS {
+            let peer = Peer::from(from);
+            if !self.local(peer) {
                 continue; // closes it without a word
             }
-            OPEN.fetch_add(1, Ordering::SeqCst);
-            let (count, w, tls) = (Count, self.clone(), tls.clone());
+            let Some(place) = places.enter(peer.ip) else { continue };
+            let (w, tls) = (self.clone(), tls.clone());
             std::thread::spawn(move || {
-                let _count = count;
+                let _place = place;
                 let _ = w.connection(tcp, peer, tls);
             });
         }
@@ -328,6 +402,18 @@ mod tests {
             assert!(!ok(h), "{h}");
         }
         assert!(!host_ok("", "", &[]) && !host_ok(".local", "", &[]));
+    }
+
+    #[test]
+    fn places() {
+        let p = Arc::new(Places::default());
+        let ip = |i: usize| IpAddr::from([192, 168, 1, i as u8]);
+        let mine: Vec<_> = (0..MAX_PER_SENDER).map(|_| p.enter(ip(1)).unwrap()).collect();
+        assert!(p.enter(ip(1)).is_none() && p.enter(ip(2)).is_some());
+        drop(mine);
+        assert!(p.0.lock().unwrap().is_empty());
+        let _all: Vec<_> = (0..MAX_CONNS).map(|i| p.enter(ip(i)).unwrap()).collect();
+        assert!(p.enter(ip(200)).is_none());
     }
 
     fn web(name: &str) -> Web {

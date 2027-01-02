@@ -1,6 +1,7 @@
 //! Password, sessions and the brakes on guessing.
 
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use crate::local::sender;
 use argon2::Argon2;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -107,18 +108,18 @@ impl Sessions {
     /// Seconds this address must still wait.
     pub fn locked(&mut self, ip: IpAddr, now: Instant) -> Option<u64> {
         self.fails.retain(|_, (_, t)| now.duration_since(*t) < LOCK);
-        let (n, t) = self.fails.get(&ip)?;
+        let (n, t) = self.fails.get(&sender(ip))?;
         (*n >= TRIES).then(|| (LOCK - now.duration_since(*t)).as_secs() + 1)
     }
 
     pub fn failed(&mut self, ip: IpAddr, now: Instant) {
-        let e = self.fails.entry(ip).or_insert((0, now));
+        let e = self.fails.entry(sender(ip)).or_insert((0, now));
         *e = (e.0 + 1, now);
     }
 
     /// (cookie, CSRF token) of a new session.
     pub fn open(&mut self, ip: IpAddr, now: Instant) -> (String, String) {
-        self.fails.remove(&ip);
+        self.fails.remove(&sender(ip));
         self.open.retain(|_, s| s.end > now);
         if self.open.len() >= MAX_SESSIONS {
             if let Some(k) = self.open.iter().min_by_key(|(_, s)| s.end).map(|(k, _)| k.clone()) {
@@ -175,6 +176,10 @@ mod tests {
         }
         assert!(s.locked(ip, now).is_some() && s.locked("192.168.1.10".parse().unwrap(), now).is_none());
         assert_eq!(s.locked(ip, now + LOCK), None);
+        for i in 0..TRIES {
+            s.failed(format!("2001:db8::{i}").parse().unwrap(), now); // changes its address each time
+        }
+        assert!(s.locked("2001:db8::99".parse().unwrap(), now).is_some());
         let (t, c) = s.open(ip, now);
         assert_eq!(s.csrf(&t, now), Some(&c[..]));
         assert!(s.csrf(&t, now + SESSION).is_none() && s.csrf("x", now).is_none());

@@ -61,6 +61,29 @@ ok "$(reach li 192.168.50.1)" 200 "Gerät im Heimnetz"
 ok "$(reach li 45.10.0.1)" 000 "Gerät mit öffentlicher Adresse"
 ok "$(reach lc 172.16.10.2)" 000 "Gerät hinter einem Router"
 
+# 40 Verbindungen, die den TLS-Anfang byteweise schicken
+ip netns exec li python3 -I - > "$T/slow" <<'PY' &
+import socket, time
+c = []
+for i in range(40):
+    s = socket.create_connection(("192.168.50.1", 8444), 3); s.settimeout(0.01); c.append(s)
+hello = bytes.fromhex("16030100c8010000c40303") + bytes(190)
+t = time.time(); alive = len(c)
+for b in hello:
+    for s in c[:]:
+        try:
+            s.send(bytes([b]))
+            if s.recv(1) == b"": raise OSError
+        except TimeoutError: pass
+        except OSError: c.remove(s)
+    if time.time() - t < 1.5: first = len(c)
+    if not c or time.time() - t > 25: break
+    time.sleep(0.5)
+print(first, len(c), round(time.time() - t))
+PY
+SLOW=$!; sleep 3
+ok "$(reach ls 127.0.0.1)" 200 "ein Gerät blockiert, andere kommen hinein"
+
 echo "== Clients"
 CSRF=$(call ls 127.0.0.1 login '{"password":"geheimes Passwort"}' | field 'v["csrf"]')
 ok "${#CSRF}" 64 "angemeldet"
@@ -101,6 +124,9 @@ ok "$(call ls 127.0.0.1 overview | field 'len(v["clients"])')" 0 "gelöscht = ge
 ok "$(up cmp "$T/before" "$T/conf/server.conf")" ja "INI wieder wie am Anfang"
 ok "$(stat -c %a "$T/conf/server.conf")" 640 "Rechte der INI"
 hang
+
+wait $SLOW; read -r a b c < "$T/slow"
+ok "$a $b" "12 0" "höchstens 12 Verbindungen je Gerät, langsame nach ${c} s getrennt"
 
 echo "== Browser"
 SH=$(call ls 127.0.0.1 clients/link '{"name":null}' | field 'v["link"]'); connect --connect "$SH"

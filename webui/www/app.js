@@ -88,7 +88,7 @@ function route() {
   setDown('');
   setNote('#note', '');
   scrollTo(0, 0);
-  if (page === 'server') loadServer();
+  lockSettings(true);
   tick();
 }
 
@@ -98,7 +98,7 @@ function setDown(t) {
 }
 
 // A change the running server does not know yet: old keys still open the tunnel.
-const later = v => v.live ? '' : 'Der laufende Server weiß davon noch nichts. Erst nach seinem Neustart gilt die Änderung, auch ein gelöschter oder alter Schlüssel geht bis dahin noch.';
+const later = v => v.live ? '' : 'Der laufende Server hat die Änderung nicht übernommen. Sie gilt erst nach seinem Neustart, bis dahin kann ein gelöschter oder alter Schlüssel noch gehen.';
 function setNote(where, t) {
   setText($(where), t);
   $(where).hidden = !t;
@@ -114,7 +114,11 @@ async function tick() {
   try {
     if (page === 'uebersicht') await loadOverview();
     if (page === 'clients') { await loadClients(); again = 5000; }
-    if (page === 'server') again = await loadUpdate() ? 1000 : 0;
+    if (page === 'server') {
+      const busy = await loadUpdate();
+      if (!filled) await loadServer();
+      again = busy ? 1000 : 0;
+    }
     if (me === turn) setDown('');
   } catch (e) {
     if (me === turn && csrf) setDown(e.message);
@@ -351,17 +355,25 @@ function askRenew(name) {
 
 // ---- server ----
 
+// The form holds the real values: filled once when the page opens, never over
+// what somebody is typing, and locked until then.
+let filled = false;
+function lockSettings(on) {
+  filled = !on;
+  for (const e of $('#settings-form').elements) e.disabled = on;
+}
+
 async function loadServer() {
-  try {
-    const v = await api('server');
-    setText($('#version'), v.version ? `mqvpn ${v.version}` : 'Version unbekannt');
-    setText($('#webui-version'), v.webui ? `WebUI ${v.webui}` : '');
-    $('#update-check').hidden = !v.update_enabled;
-    $('#rollback').hidden = !v.rollback;
-    const f = $('#settings-form');
-    f.link_host.value = v.link_host;
-    f.allow_tunnel.checked = v.allow_tunnel;
-  } catch (e) { if (csrf) setDown(e.message); }
+  const v = await api('server');
+  setText($('#version'), v.version ? `mqvpn ${v.version}` : 'Version unbekannt');
+  setText($('#webui-version'), v.webui ? `WebUI ${v.webui}` : '');
+  $('#update-check').hidden = !v.update_enabled;
+  $('#rollback').hidden = !v.rollback;
+  if (filled) return;
+  const f = $('#settings-form');
+  f.link_host.value = v.link_host;
+  f.allow_tunnel.checked = v.allow_tunnel;
+  lockSettings(false);
 }
 
 // true while something runs
@@ -390,7 +402,7 @@ async function loadUpdate() {
   for (const b of ['#update-check', '#update-start', '#rollback']) $(b).disabled = busy;
   $('#update-start').hidden = !a;
   if (a) setText($('#update-start'), `Auf ${a.tag} aktualisieren`);
-  if (wasBusy && !busy) loadServer();
+  if (wasBusy && !busy && filled) loadServer().catch(() => {}); // the new version
   wasBusy = busy;
   return busy;
 }

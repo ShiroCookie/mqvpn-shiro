@@ -6,6 +6,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
 pub const MAX_USERS: usize = 64; // MQVPN_MAX_USERS
+const POOL_MAX: u32 = 254; // MQVPN_ADDR_POOL_MAX
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct User {
@@ -14,9 +15,21 @@ pub struct User {
     pub ip: Option<Ipv4Addr>,
 }
 
+/// One line with its end. `raw` is what the file holds, maybe not UTF-8 (an old
+/// comment); `text` is for reading it.
+struct Line {
+    raw: Vec<u8>,
+    text: String,
+}
+
+impl Line {
+    fn new(raw: &[u8]) -> Line {
+        Line { raw: raw.to_vec(), text: String::from_utf8_lossy(raw).into_owned() }
+    }
+}
+
 pub struct Ini {
-    /// With their line ends.
-    lines: Vec<String>,
+    lines: Vec<Line>,
 }
 
 fn key_value(line: &str) -> Option<(&str, &str)> {
@@ -46,26 +59,27 @@ fn parse_user(v: &str) -> Option<User> {
 }
 
 impl Ini {
-    pub fn parse(text: &str) -> Result<Ini, String> {
-        if text.trim_start().starts_with('{') {
+    pub fn parse(data: impl AsRef<[u8]>) -> Result<Ini, String> {
+        let data = data.as_ref();
+        if data.trim_ascii_start().starts_with(b"{") {
             return Err("die Server-Konfig ist JSON, die WebUI ändert nur INI-Dateien".into());
         }
-        Ok(Ini { lines: text.split_inclusive('\n').map(String::from).collect() })
+        Ok(Ini { lines: data.split_inclusive(|b| *b == b'\n').map(Line::new).collect() })
     }
 
-    pub fn text(&self) -> String {
-        self.lines.concat()
+    pub fn bytes(&self) -> Vec<u8> {
+        self.lines.iter().flat_map(|l| l.raw.iter().copied()).collect()
     }
 
     /// (line number, key, value) of every setting in `sec`.
     fn settings<'a>(&'a self, sec: &'static str) -> impl Iterator<Item = (usize, &'a str, &'a str)> {
         let mut inside = false;
         self.lines.iter().enumerate().filter_map(move |(i, l)| {
-            if let Some(s) = section(l) {
+            if let Some(s) = section(&l.text) {
                 inside = s.trim().eq_ignore_ascii_case(sec);
                 return None;
             }
-            key_value(l).filter(|_| inside).map(|(k, v)| (i, k, v))
+            key_value(&l.text).filter(|_| inside).map(|(k, v)| (i, k, v))
         })
     }
 
@@ -102,20 +116,42 @@ impl Ini {
     }
 
     fn eol(&self) -> &'static str {
-        if self.lines.first().is_some_and(|l| l.ends_with("\r\n")) { "\r\n" } else { "\n" }
+        if self.lines.first().is_some_and(|l| l.text.ends_with("\r\n")) { "\r\n" } else { "\n" }
     }
 
     fn insert(&mut self, at: usize, line: String) {
         let eol = self.eol();
-        if at > 0 && !self.lines[at - 1].ends_with('\n') {
-            self.lines[at - 1].push_str(eol);
+        if at > 0 && !self.lines[at - 1].raw.ends_with(b"\n") {
+            self.lines[at - 1].raw.extend_from_slice(eol.as_bytes());
         }
-        self.lines.insert(at, line + eol);
+        self.lines.insert(at, Line::new((line + eol).as_bytes()));
     }
 
-    /// Adds the user, or replaces their line.
+    /// Nobody could log in, and the server would not start.
+    pub fn nobody_left(&self) -> bool {
+        self.users().is_empty() && !self.has_global_key()
+    }
+
+    /// Would the server take this fixed address? It does not start with a wrong one
+    /// (mqvpn_addr_pool_reserve).
+    pub fn check_ip(&self, ip: Ipv4Addr) -> Result<(), String> {
+        let net = self.get("Interface", "Subnet").unwrap_or("10.0.0.0/24");
+        let (base, len) = net.split_once('/').ok_or("Subnet in der Server-Konfig nicht lesbar")?;
+        let (base, len): (Ipv4Addr, u32) =
+            base.trim().parse().ok().zip(len.trim().parse().ok()).ok_or("Subnet in der Server-Konfig nicht lesbar")?;
+        let last = (1u32.checked_shl(32u32.saturating_sub(len)).unwrap_or(0)).saturating_sub(2).min(POOL_MAX);
+        match u32::from(ip).checked_sub(u32::from(base)) {
+            Some(off) if off >= 2 && off <= last => Ok(()),
+            _ => Err(format!("die feste Adresse muss in {net} liegen und darf nicht die des Servers sein")),
+        }
+    }
+
+    /// Adds the user, or replaces their line. A new name is checked with `check_name`
+    /// before; one from the file may be anything the server takes.
     pub fn set_user(&mut self, u: &User) -> Result<(), String> {
-        check_name(&u.name)?;
+        if u.name.is_empty() || u.name.contains([':', '\n', '\r', '\u{fffd}']) {
+            return Err("diesen Namen kann die WebUI nicht ändern, bitte in der server.conf".into());
+        }
         if u.key.is_empty() || u.key.len() > 255 || !u.key.bytes().all(|b| b.is_ascii_graphic() && b != b':') {
             return Err("ungültiger Schlüssel".into());
         }
@@ -124,7 +160,7 @@ impl Ini {
         let all = self.user_lines();
         let old: Vec<usize> = all.iter().filter(|(_, x)| x.name == u.name).map(|(i, _)| *i).collect();
         if let Some((first, again)) = old.split_first() {
-            self.lines[*first] = line + self.eol();
+            self.lines[*first] = Line::new((line + self.eol()).as_bytes());
             for i in again.iter().rev() {
                 self.lines.remove(*i); // the server takes the last one
             }
@@ -135,7 +171,7 @@ impl Ini {
         }
         // behind the last user, else behind the last setting of [Auth]
         let at = all.last().map(|(i, _)| i + 1).or_else(|| self.settings("Auth").map(|(i, _, _)| i + 1).last());
-        let header = self.lines.iter().position(|l| section(l).is_some_and(|s| s.trim().eq_ignore_ascii_case("Auth")));
+        let header = self.lines.iter().position(|l| section(&l.text).is_some_and(|s| s.trim().eq_ignore_ascii_case("Auth")));
         match at.or(header.map(|i| i + 1)) {
             Some(i) => self.insert(i, line),
             None => {
@@ -174,6 +210,32 @@ mod tests {
 
     const CONF: &str = "# mein Server\n[Interface]\nListen = [::]:443\n; alt\n\n[auth]\n# Schlüssel\nKey = abc\n  user = alice : k1 \nMaxClients = 64\nUser = bob:k2:10.0.0.9\n\n[Foo]\nUser = x:y\n[Control]\nListen = 127.0.0.1:9090";
 
+    impl Ini {
+        fn str(&self) -> String {
+            String::from_utf8(self.bytes()).unwrap()
+        }
+    }
+
+    #[test]
+    fn keeps_foreign_bytes() {
+        let old = b"# f\xfcr Handy\n[Auth]\nUser = Anna's (alt):k\n";
+        let mut i = Ini::parse(old).unwrap();
+        assert_eq!(i.bytes(), old);
+        i.set_user(&u("Anna's (alt)", "k2")).unwrap(); // a name from the file
+        assert_eq!(i.bytes(), b"# f\xfcr Handy\n[Auth]\nUser = Anna's (alt):k2\n");
+        assert!(!i.nobody_left() && i.remove_user("Anna's (alt)") && i.nobody_left());
+    }
+
+    #[test]
+    fn fixed_addresses() {
+        let i = Ini::parse("[Interface]\nSubnet = 10.0.0.0/24\n").unwrap();
+        for (a, ok) in [("10.0.0.0", false), ("10.0.0.1", false), ("10.0.0.2", true), ("10.0.0.254", true), ("10.0.0.255", false), ("10.0.1.5", false), ("9.9.9.9", false), ("192.168.178.50", false)] {
+            assert_eq!(i.check_ip(a.parse().unwrap()).is_ok(), ok, "{a}");
+        }
+        assert!(Ini::parse("").unwrap().check_ip("10.0.0.7".parse().unwrap()).is_ok());
+        assert!(Ini::parse("[Interface]\nSubnet = x\n").unwrap().check_ip("10.0.0.7".parse().unwrap()).is_err());
+    }
+
     fn u(n: &str, k: &str) -> User {
         User { name: n.into(), key: k.into(), ip: None }
     }
@@ -181,7 +243,7 @@ mod tests {
     #[test]
     fn reads_like_the_server() {
         let i = Ini::parse(CONF).unwrap();
-        assert_eq!(i.text(), CONF);
+        assert_eq!(i.str(), CONF);
         assert_eq!(i.users(), [u("alice", "k1"), User { name: "bob".into(), key: "k2".into(), ip: Some("10.0.0.9".parse().unwrap()) }]);
         assert!(i.has_global_key());
         assert_eq!(i.control(), Some("127.0.0.1:9090".parse().unwrap()));
@@ -193,16 +255,16 @@ mod tests {
     fn changes_only_its_line() {
         let mut i = Ini::parse(CONF).unwrap();
         i.set_user(&u("carol", "k3")).unwrap();
-        assert_eq!(i.text(), CONF.replace("10.0.0.9\n", "10.0.0.9\nUser = carol:k3\n"));
+        assert_eq!(i.str(), CONF.replace("10.0.0.9\n", "10.0.0.9\nUser = carol:k3\n"));
         i.set_user(&u("alice", "new")).unwrap();
-        assert!(i.text().contains("Key = abc\nUser = alice:new\nMaxClients"));
+        assert!(i.str().contains("Key = abc\nUser = alice:new\nMaxClients"));
         assert!(i.remove_user("carol") && !i.remove_user("carol"));
         assert!(!i.remove_user("x")); // not in [Auth]
         let mut twice = Ini::parse("[Auth]\nUser = a:1\nUser = b:1\nUser = a:2\n").unwrap();
         twice.set_user(&u("a", "3")).unwrap();
-        assert_eq!(twice.text(), "[Auth]\nUser = a:3\nUser = b:1\n");
+        assert_eq!(twice.str(), "[Auth]\nUser = a:3\nUser = b:1\n");
         i.set_user(&u("alice", "k1")).unwrap();
-        assert_eq!(i.text(), CONF.replace("  user = alice : k1 \n", "User = alice:k1\n"));
+        assert_eq!(i.str(), CONF.replace("  user = alice : k1 \n", "User = alice:k1\n"));
     }
 
     #[test]
@@ -216,7 +278,7 @@ mod tests {
         ] {
             let mut i = Ini::parse(from).unwrap();
             i.set_user(&u("a", "k")).unwrap();
-            assert_eq!(i.text(), to);
+            assert_eq!(i.str(), to);
         }
     }
 

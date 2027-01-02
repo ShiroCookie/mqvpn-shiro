@@ -66,7 +66,29 @@ const ok = (c, t) => { console.log((c ? 'ok   ' : 'FAIL ') + t); if (!c) fail = 
     ok(await p.locator('#note').isVisible() === (name === 'handy'), `${name}: Hinweis nur, wenn der Server es noch nicht weiß`);
     ok(true, `${name}: anlegen und löschen`);
 
+    // eine gescheiterte Abfrage: das Formular bleibt zu, bis die Werte da sind
+    let broken = name === 'desktop';
+    await p.route('**/api/server', r => broken ? r.fulfill({ status: 400, json: { error: 'kaputt' } }) : r.continue());
     await p.click('nav a[href="#server"]');
+    if (broken) {
+      await p.getByText('kaputt').waitFor();
+      ok(await p.isDisabled('[name=link_host]') && await p.isDisabled('#settings-form .main'), `${name}: Formular gesperrt ohne Werte`);
+      broken = false;
+      await p.waitForFunction(() => !document.querySelector('[name=link_host]').disabled);
+      ok(await p.isChecked('[name=allow_tunnel]'), `${name}: danach mit den echten Werten`);
+      // ein fertiges Update lässt Getipptes stehen
+      await p.fill('[name=link_host]', 'getippt.example');
+      const state = phase => r => r.fulfill({ json: { update: { phase, available: null, note: 'fertig', failed: false } } });
+      await p.route('**/api/update/check', r => r.fulfill({ json: {} }));
+      await p.route('**/api/update', state('checking'));
+      await p.evaluate(() => document.querySelector('#update-check').click());
+      await p.getByText('Suche nach Updates').waitFor();
+      await p.unroute('**/api/update');
+      await p.route('**/api/update', state(''));
+      await p.getByText('fertig').waitFor();
+      await p.waitForTimeout(500);
+      ok(await p.inputValue('[name=link_host]') === 'getippt.example', `${name}: Getipptes bleibt nach der Update-Suche`);
+    }
     await p.waitForFunction(() => /\d/.test(document.querySelector('#version').textContent));
     await p.fill('[name=link_host]', '10.9.9.9:4433');
     await p.click('#settings-form .main');
