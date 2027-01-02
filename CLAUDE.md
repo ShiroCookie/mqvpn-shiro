@@ -106,7 +106,9 @@ einem Latenz-Labor. Ziel: die eigene Bonding-Nutzung (Handy unterwegs, Hotel-WLA
   der Server auch ohne Tunnel).
 - **Idee für später (Wunsch vom 02.01.2027, noch nicht begonnen): kleine WebUI für den Server.** Clients und Statistik sehen, Clients anlegen und
   entfernen ohne die INI, je Client mqvpn://-Link und QR-Code. Vorhanden: Control-API (`add_user`, `remove_user`, `list_users`, `get_stats`,
-  `get_status`), Link (`show_link.c`), QR (`qr_term.c`). Zu klären: Änderungen dauerhaft in die INI, Anmeldung, Zugriff nur aus LAN/Tunnel.
+  `get_status`), Link (`show_link.c`), QR (`qr_term.c`). Vorgaben: eigener Port,
+  Anmeldung mit Passwort, nur lokal erreichbar und nie aus dem Internet (Absender prüfen, nicht nur die Bind-Adresse), Update-Knopf für den
+  Server, Änderungen dauerhaft in die INI, Statistik nur abfragen, solange die Seite offen ist.
 - **Linux unterwegs im gleichen Adressbereich wie zu Hause, WLAN-Wechsel, DNS** (02.01.2027, `claude/linux-lan-dns`): Drei Fehler.
   (1) Mit nur einer Leitung handelt der Client kein Multipath aus; nach kurzem WLAN-Verlust blieb die neu angelegte Leitung `pending`, der
   Tunnel war tot bis zum Idle-Timeout (1.7.9: über 1 min). `tick_revive_conn` verbindet dann sofort neu, `add_path` zieht einen wartenden
