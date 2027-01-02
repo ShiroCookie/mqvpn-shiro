@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# Die WebUI gegen einen echten Server: wer darf zugreifen, Clients anlegen und
+# verbinden, neuer Schlüssel, Löschen, Neustart, Bedienung im echten Browser.
+#   lab/webui_test.sh [Ordner für Bilder]      QR_PY=python-mit-zxingcpp  prüft den QR-Code
+set -u
+D=$(cd "$(dirname "$0")" && pwd); R=$(dirname "$D")
+M=${MQVPN_BIN:-$R/build/mqvpn}; W=${WEBUI_BIN:-$R/webui/target/debug/mqvpn-webui}
+SHOTS=${1:-}; T=$(mktemp -d /tmp/webui_lab.XXXX); chmod 711 "$T"; PIDS=(); CPID=""
+trap 'kill "${PIDS[@]}" $CPID 2>/dev/null; sleep 0.3; "$D/teardown.sh" 2>/dev/null; rm -rf "$T"' EXIT
+FAIL=0
+ok() { if [ "$1" = "$2" ]; then echo "ok   $3"; else echo "FAIL $3: $1, erwartet $2"; FAIL=1; fi; }
+up() { "$@" >/dev/null 2>&1 && echo ja || echo nein; }
+
+"$D/setup.sh" >/dev/null
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -keyout "$T/k" -out "$T/c" -days 2 -nodes -subj /CN=t 2>/dev/null
+mkdir "$T/ui" "$T/conf"; cp "$T/k" "$T/c" "$T/ui/"
+cat > "$T/conf/server.conf" <<EOF
+# mein Server
+[Interface]
+Listen = 10.9.9.9:4433
+TunName = mqvpns
+Subnet = 10.0.0.0/24
+[TLS]
+Cert = $T/c
+Key = $T/k
+[Auth]
+; alle zusammen
+Key = gemeinsam
+[Control]
+Listen = 127.0.0.1:9090
+EOF
+chmod 640 "$T/conf/server.conf"; cp "$T/conf/server.conf" "$T/before"
+server() { ip netns exec ls "$M" --config "$T/conf/server.conf" --mode server > "$T/server.log" 2>&1 & SPID=$!; PIDS+=($SPID); sleep 1; }
+server
+echo "geheimes Passwort" | "$W" set-password --state "$T/ui"
+chown -R nobody "$T/ui"
+ip netns exec ls "$W" helper --user nobody --config "$T/conf/server.conf" --mqvpn "$M" --socket "$T/h.sock" --work "$T/work" 2> "$T/helper.log" & PIDS+=($!)
+sleep 0.3; chmod 666 "$T/h.sock"
+ip netns exec ls setpriv --reuid=65534 --regid=65534 --clear-groups "$W" serve --state "$T/ui" --cert "$T/ui/c" --key "$T/ui/k" --helper "$T/h.sock" 2> "$T/web.log" & WPID=$!; PIDS+=($WPID)
+sleep 0.5
+
+J=$T/jar; CSRF=""
+# call NETNS HOST PATH [BODY]
+call() {
+    local a=(-sk -m 8 -b "$J" -c "$J"); [ -z "${4:-}" ] || a+=(-H "Origin: https://$2:8444" -H 'Content-Type: application/json' -H "X-CSRF: $CSRF" -d "$4")
+    ip netns exec "$1" curl "${a[@]}" "https://$2:8444/api/$3"
+}
+field() { python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(eval(sys.argv[1], {"v": v}))' "$1" 2>/dev/null; }
+reach() { ip netns exec "$1" curl -sk -m 3 -o /dev/null -w '%{http_code}' "https://$2:8444/"; }
+connect() { ip netns exec lc "$M" --connect "$1" --tun-name mqvpn0 --path ca > "$T/client.log" 2>&1 & CPID=$!; for _ in $(seq 40); do ip -n lc addr show mqvpn0 2>/dev/null | grep -q "inet " && break; sleep 0.2; done; sleep 0.5; }
+hang() { kill $CPID 2>/dev/null; wait $CPID 2>/dev/null; CPID=""; }
+
+echo "== wer kommt überhaupt hin"
+ok "$(reach ls 127.0.0.1)" 200 "der Server selbst"
+ok "$(reach li 192.168.50.1)" 200 "Gerät im Heimnetz"
+ok "$(reach li 45.10.0.1)" 000 "Gerät mit öffentlicher Adresse"
+ok "$(reach lc 172.16.10.2)" 000 "Gerät hinter einem Router"
+
+echo "== Clients"
+CSRF=$(call ls 127.0.0.1 login '{"password":"geheimes Passwort"}' | field 'v["csrf"]')
+ok "${#CSRF}" 64 "angemeldet"
+ok "$(call ls 127.0.0.1 settings '{"link_host":"10.9.9.9:4433"}')" "{}" "Adresse gesetzt"
+ok "$(call ls 127.0.0.1 clients/add '{"name":"Müllers Handy","ip":"10.0.0.77"}' | field 'v["live"]')" True "angelegt"
+L=$(call ls 127.0.0.1 clients/link '{"name":"Müllers Handy"}' | field 'v["link"]')
+ok "${L:0:8}" mqvpn:// "Link"
+connect "$L"
+ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "Client mit dem Link im Tunnel"
+ok "$(call ls 127.0.0.1 overview | field 'v["clients"][0]["user"]+" "+v["clients"][0]["vpn_ip"]')" "Müllers Handy 10.0.0.77" "steht in der Übersicht"
+ok "$(reach lc 10.0.0.1)" 200 "WebUI durch den Tunnel"
+call ls 127.0.0.1 settings '{"allow_tunnel":false}' >/dev/null
+ok "$(reach lc 10.0.0.1)" 000 "durch den Tunnel, abgeschaltet"
+call ls 127.0.0.1 settings '{"allow_tunnel":true}' >/dev/null
+
+echo "== neuer Schlüssel, Löschen, Neustart"
+call ls 127.0.0.1 clients/renew '{"name":"Müllers Handy"}' >/dev/null; sleep 1
+ok "$(call ls 127.0.0.1 overview | field 'len(v["clients"])')" 0 "alte Verbindung sofort weg"
+hang; connect "$L"
+ok "$(up ip netns exec lc ping -c1 -W1 -I mqvpn0 10.0.0.1)" nein "alter Link geht nicht mehr"
+hang; L2=$(call ls 127.0.0.1 clients/link '{"name":"Müllers Handy"}' | field 'v["link"]'); connect "$L2"
+ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "neuer Link geht"
+hang; kill $SPID; wait $SPID 2>/dev/null
+ok "$(call ls 127.0.0.1 overview | field '"läuft nicht" in v["error"]')" True "Server steht: klare Meldung"
+ok "$(call ls 127.0.0.1 clients/add '{"name":"offline"}' | field 'v["live"]')" False "anlegen ohne Server"
+server; connect "$L2"
+ok "$(up ip netns exec lc ping -c1 -W2 -I mqvpn0 10.0.0.1)" ja "nach dem Neustart noch gültig"
+call ls 127.0.0.1 clients/remove '{"name":"Müllers Handy"}' >/dev/null; call ls 127.0.0.1 clients/remove '{"name":"offline"}' >/dev/null; sleep 1
+ok "$(call ls 127.0.0.1 overview | field 'len(v["clients"])')" 0 "gelöscht = getrennt"
+ok "$(up cmp "$T/before" "$T/conf/server.conf")" ja "INI wieder wie am Anfang"
+ok "$(stat -c %a "$T/conf/server.conf")" 640 "Rechte der INI"
+hang
+
+echo "== Browser"
+SH=$(call ls 127.0.0.1 clients/link '{"name":null}' | field 'v["link"]'); connect "$SH"
+ip netns exec ls node "$D/webui_browser.js" "geheimes Passwort" "${SHOTS:-$T}" || FAIL=1
+if [ -n "${QR_PY:-}" ]; then
+    ok "$("$QR_PY" -I -c 'import sys,zxingcpp;from PIL import Image; print(zxingcpp.read_barcodes(Image.open(sys.argv[1]))[0].text)' "${SHOTS:-$T}/qr.png")" "$(cat "${SHOTS:-$T}/qr.txt")" "QR-Code = Link"
+fi
+hang
+ok "$(grep -c "gemeinsam\|mqvpn://" "$T/web.log" "$T/helper.log" | grep -vc ":0")" 0 "kein Schlüssel in den Logs"
+
+echo "== Aufwand"
+c() { awk '{print $14+$15}' /proc/$WPID/stat; }; a=$(c); sleep 10
+echo "     Web-Teil ohne offene Seite: $(( $(c) - a )) CPU-Ticks in 10 s, $(awk '/VmRSS/{print $2}' /proc/$WPID/status) KB RAM"
+[ $FAIL = 0 ] && echo "alles ok" || { echo "FEHLER"; tail -n 5 "$T/web.log" "$T/helper.log" "$T/server.log" "$T/client.log"; }
+exit $FAIL

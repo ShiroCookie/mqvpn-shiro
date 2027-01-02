@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>mqvpn Server</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<noscript>Diese Seite braucht JavaScript.</noscript>
+
+<main id="login" hidden>
+  <form class="card" id="login-form">
+    <img src="/icon.svg" alt="" width="48" height="48">
+    <h1>mqvpn Server</h1>
+    <input type="text" name="username" autocomplete="username" value="admin" hidden>
+    <label>Passwort
+      <input type="password" name="password" autocomplete="current-password" required>
+    </label>
+    <button class="main">Anmelden</button>
+    <p class="error" role="alert"></p>
+  </form>
+</main>
+
+<div id="app" hidden>
+  <header>
+    <nav aria-label="Seiten">
+      <a href="#uebersicht">Übersicht</a>
+      <a href="#clients">Clients</a>
+      <a href="#server">Server</a>
+    </nav>
+    <button id="logout">Abmelden</button>
+  </header>
+
+  <main>
+    <p id="down" class="banner" role="alert" hidden></p>
+
+    <section id="uebersicht" hidden>
+      <h1>Übersicht</h1>
+      <dl class="tiles">
+        <div><dt>Verbunden</dt><dd id="t-clients">–</dd></div>
+        <div><dt>Zu den Clients</dt><dd id="t-down">–</dd></div>
+        <div><dt>Von den Clients</dt><dd id="t-up">–</dd></div>
+        <div><dt>Server läuft seit</dt><dd id="t-uptime">–</dd></div>
+      </dl>
+      <h2>Verbundene Clients</h2>
+      <p id="nobody" class="hint" hidden>Gerade ist niemand verbunden.</p>
+      <div id="sessions"></div>
+    </section>
+
+    <section id="clients" hidden>
+      <div class="title"><h1>Clients</h1><button class="main" id="add">Client hinzufügen</button></div>
+      <p class="hint">Jedes Gerät bekommt einen eigenen Schlüssel. So kannst du eines löschen, ohne die anderen neu einzurichten.</p>
+      <div id="users"></div>
+    </section>
+
+    <section id="server" hidden>
+      <h1>Server</h1>
+      <div class="card">
+        <h2>Version</h2>
+        <p><span id="version">–</span> <span class="hint" id="webui-version"></span></p>
+        <p id="update-text" role="status"></p>
+        <div id="update-run" hidden>
+          <progress id="update-bar" max="1" aria-label="Fortschritt"></progress>
+          <p class="hint" id="update-progress"></p>
+        </div>
+        <div class="buttons">
+          <button id="update-check">Nach Updates suchen</button>
+          <button class="main" id="update-start" hidden></button>
+          <button id="rollback" hidden>Zurück zur vorigen Version</button>
+        </div>
+      </div>
+      <form class="card" id="settings-form">
+        <h2>Adresse für die Links</h2>
+        <label>So erreichen die Geräte deinen Server von außen
+          <input name="link_host" placeholder="vpn.example.org:443" autocapitalize="off" autocorrect="off" spellcheck="false">
+        </label>
+        <h2>Zugriff</h2>
+        <label class="check"><input type="checkbox" name="allow_tunnel"> Auch Geräte im Tunnel dürfen diese Seite öffnen</label>
+        <p class="hint">Aus dem Internet ist die Seite nie erreichbar.</p>
+        <div class="buttons"><button class="main">Speichern</button></div>
+        <p class="result" role="status"></p>
+      </form>
+      <form class="card" id="password-form">
+        <h2>Passwort ändern</h2>
+        <input type="text" name="username" autocomplete="username" value="admin" hidden>
+        <label>Bisheriges Passwort <input type="password" name="old" autocomplete="current-password" required></label>
+        <label>Neues Passwort, mindestens 10 Zeichen <input type="password" name="new" autocomplete="new-password" minlength="10" required></label>
+        <label>Neues Passwort wiederholen <input type="password" name="again" autocomplete="new-password" required></label>
+        <div class="buttons"><button class="main">Ändern</button></div>
+        <p class="result" role="status"></p>
+      </form>
+    </section>
+  </main>
+</div>
+
+<dialog id="dlg-add" aria-labelledby="dlg-add-t">
+  <form>
+    <h2 id="dlg-add-t">Client hinzufügen</h2>
+    <label>Name <input name="name" maxlength="63" required placeholder="Handy" autocomplete="off"></label>
+    <label>Feste Adresse im Tunnel (freiwillig) <input name="ip" placeholder="10.0.0.20" inputmode="decimal" autocomplete="off"></label>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="close">Abbrechen</button><button class="main">Hinzufügen</button></div>
+  </form>
+</dialog>
+
+<dialog id="dlg-link" aria-labelledby="dlg-link-t">
+  <h2 id="dlg-link-t"></h2>
+  <p>Scanne den Code in der App oder öffne den Link auf dem Gerät.</p>
+  <div id="qr"></div>
+  <textarea id="link" readonly rows="4" aria-label="Link" spellcheck="false"></textarea>
+  <p class="hint">Wer den Link hat, kommt in dein VPN. Gib ihn nur an das eigene Gerät.</p>
+  <div class="buttons"><button id="copy" class="main" autofocus>Link kopieren</button><button class="close">Schließen</button></div>
+</dialog>
+
+<dialog id="dlg-ask" aria-labelledby="dlg-ask-t">
+  <form>
+    <h2 id="dlg-ask-t"></h2>
+    <p id="ask-text"></p>
+    <p class="error" role="alert"></p>
+    <div class="buttons"><button type="button" class="close">Abbrechen</button><button class="main" id="ask-yes"></button></div>
+  </form>
+</dialog>
+</body>
+</html>

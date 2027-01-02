@@ -63,6 +63,8 @@ pub struct Upd {
 pub struct Helper {
     env: Env,
     upd: Mutex<Upd>,
+    /// This program was replaced then.
+    replaced: Mutex<Option<Instant>>,
 }
 
 /// The INI as it is and a way to put a new text in its place.
@@ -137,7 +139,7 @@ fn version_of(bin: &Path) -> Option<String> {
 
 impl Helper {
     pub fn new(env: Env) -> Arc<Helper> {
-        Arc::new(Helper { env, upd: Mutex::default() })
+        Arc::new(Helper { env, upd: Mutex::default(), replaced: Mutex::default() })
     }
 
     pub fn handle(self: &Arc<Self>, r: Req) -> Result<Value, String> {
@@ -289,7 +291,9 @@ impl Helper {
             return Err("dieser Build hat keinen Update-Schlüssel".into());
         }
         let now = version_of(&self.env.mqvpn).ok_or("installierte Version unbekannt")?;
-        let found = update::latest(&now, SERVER_ASSET)?;
+        // the server may be new already (script, timer) and only the WebUI old
+        let ui = version_of(&self.env.webui).unwrap_or_default();
+        let found = update::latest(if update::is_newer(&now, &ui) { &ui } else { &now }, SERVER_ASSET)?;
         let note = if found.is_some() { String::new() } else { "Du hast die neueste Version".into() };
         self.upd.lock().unwrap().available = found;
         Ok(note)
@@ -321,7 +325,9 @@ impl Helper {
         let ui = self.fetch(&ui, WEBUI_ASSET, &mut |_| {});
         self.upd.lock().unwrap().phase = "installing";
 
-        self.script(&["--no-config", &server.to_string_lossy()])?;
+        if version_of(&self.env.mqvpn).as_deref() != Some(&a.tag) {
+            self.script(&["--no-config", &server.to_string_lossy()])?;
+        }
         self.upd.lock().unwrap().available = None;
         let mut note = format!("Version {} läuft", a.tag);
         // The server counts; an old WebUI works on with it.
@@ -337,7 +343,8 @@ impl Helper {
         let mut side = self.env.webui.clone().into_os_string();
         side.push(".new");
         fs::copy(new, &side).and_then(|_| fs::rename(&side, &self.env.webui)).map_err(|e| e.to_string())?;
-        // this process is the old program until it is idle
+        // this process is the old program until it leaves, soon
+        *self.replaced.lock().unwrap() = Some(Instant::now());
         update::run(Command::new("systemctl").args(["try-restart", "--no-block", "mqvpn-webui.service"])).map(|_| ())
     }
 
@@ -348,7 +355,12 @@ impl Helper {
         }
         let t = String::from_utf8_lossy(&o.stderr).into_owned();
         eprintln!("{t}");
-        Err(t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Update-Skript fehlgeschlagen").to_string())
+        let e = t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("Update-Skript fehlgeschlagen").trim_start_matches("FEHLER: ");
+        let runs = Command::new("systemctl").args(["is-active", "--quiet", "mqvpn-server"]).status().is_ok_and(|s| s.success());
+        Err(match version_of(&self.env.mqvpn) {
+            Some(v) if runs => format!("Das hat nicht geklappt, der Server läuft weiter mit {v}"),
+            _ => format!("Update fehlgeschlagen: {e}"),
+        })
     }
 }
 
@@ -404,6 +416,10 @@ pub fn serve(h: Arc<Helper>, path: Option<&Path>, uids: &[u32]) -> Result<(), St
     };
     let mut last = Instant::now();
     loop {
+        // time for the page to fetch how it went; systemd then starts the new one
+        if h.replaced.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(30)) && !h.busy() {
+            return Ok(());
+        }
         let mut p = libc::pollfd { fd: l.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         let n = unsafe { libc::poll(&mut p, 1, 10_000) };
         if n > 0 {
