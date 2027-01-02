@@ -246,6 +246,8 @@ set(MQVPN_LIB_SOURCES
     src/mqvpn_server.c
     src/server_addrs.c
     src/capsule_reader.c
+    src/addr_list.c
+    src/capsule_writer.c
     src/mqvpn_conn_settings.c
     src/mqvpn_engine_keys.c
     src/mqvpn_pin.c
@@ -1500,6 +1502,20 @@ if(BUILD_TESTING)
     set_target_properties(test_api PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_api COMMAND test_api)
 
+    # CONNECT-IP address list codec (links libmqvpn + xquic)
+    add_executable(test_addr_list tests/test_addr_list.c)
+    target_link_libraries(test_addr_list mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_addr_list PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    set_target_properties(test_addr_list PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_addr_list COMMAND test_addr_list)
+
+    # Capsule writer (links libmqvpn + xquic)
+    add_executable(test_capsule_writer tests/test_capsule_writer.c)
+    target_link_libraries(test_capsule_writer mqvpn_lib ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB} dl m stdc++)
+    target_include_directories(test_capsule_writer PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    set_target_properties(test_capsule_writer PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_capsule_writer COMMAND test_capsule_writer)
+
     # Model-based test of the client's path-slot glue: its own copies of
     # mqvpn_client.c (via tests/mbt_client_tu.c, against the scripted fake
     # xquic) and path_state_machine.c, both with asserts on; never mqvpn_lib's.
@@ -1540,6 +1556,24 @@ if(BUILD_TESTING)
     target_compile_options(test_path_table_seq PRIVATE -UNDEBUG)
     set_target_properties(test_path_table_seq PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_path_table_seq COMMAND test_path_table_seq)
+
+    # The client's CONNECT-IP address list procedure, against the same private
+    # copy of mqvpn_client.c and the same scripted fake xquic.
+    add_executable(test_client_addr_list tests/test_client_addr_list.c tests/mbt_client_tu.c
+        tests/mbt_dgram_tx_tu.c
+        tests/fake_xquic.c tests/fake_transport.c src/path_state_machine.c
+        ${MBT_LIB_SOURCES} ${MQVPN_BIND_SOURCES})
+    target_include_directories(test_client_addr_list PRIVATE ${CMAKE_SOURCE_DIR}/include
+        ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/tests ${XQUIC_INCLUDE_DIR})
+    target_link_libraries(test_client_addr_list ${XQUIC_LIB} ${SSL_LIB} ${CRYPTO_LIB}
+        pthread dl m stdc++)
+    if(MQVPN_HYBRID_TCP_LANE_BUILD)
+        target_link_libraries(test_client_addr_list lwip_core)
+        target_compile_definitions(test_client_addr_list PRIVATE MQVPN_HYBRID_TCP_LANE_ENABLED)
+    endif()
+    target_compile_options(test_client_addr_list PRIVATE -UNDEBUG)
+    set_target_properties(test_client_addr_list PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
+    add_test(NAME test_client_addr_list COMMAND test_client_addr_list)
 
     # Server API test (links libmqvpn + xquic)
     add_executable(test_server tests/test_server.c tests/fake_transport.c)
@@ -1637,9 +1671,9 @@ if(BUILD_TESTING)
     set_target_properties(test_server_double_connectip PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/tests)
     add_test(NAME test_server_double_connectip COMMAND test_server_double_connectip)
     # A full QUIC handshake + two H3 requests is slower than the pre-accept
-    # probe above; 60s matches that test's budget and is generous for a
-    # loopback exchange bounded by this test's own pump-loop iteration caps.
-    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 60)
+    # probe above, and the MSan job runs this test about nine times slower
+    # than ASan does (13 s for what ASan ran in under 2 s).
+    set_tests_properties(test_server_double_connectip PROPERTIES TIMEOUT 180)
 
     # CONNECT-IP capsule overflow regression: same raw-client plumbing as the
     # test above; an oversized capsule must close the connection and release

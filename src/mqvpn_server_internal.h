@@ -42,6 +42,9 @@ typedef struct {
      * the request that establishes the tunnel. */
     int has_other_reorder_value;
     int has_dedup_hdr; /* request advertised mqvpn-dedup */
+    /* mqvpn-addr-list: occurrences, and whether the last value was "1" */
+    int n_addr_list_hdr;
+    int addr_list_value_ok;
 } svr_req_headers_t;
 
 /* Test hook (mqvpn_server.c). */
@@ -58,6 +61,20 @@ MQVPN_INTERNAL int mqvpn_server_test_dgram_read(mqvpn_server_t *s, uint32_t off,
 /* Test hook: the reorder sequence pkt would get now, -1 when not stamped. */
 MQVPN_INTERNAL int64_t mqvpn_server_test_reorder_next_seq(mqvpn_server_t *s, uint32_t off,
                                                           const uint8_t *pkt, size_t len);
+
+/* Test hook: 1 while session off's tunnel stream has capsule bytes queued;
+ * -1 without a tunnel stream. */
+MQVPN_INTERNAL int mqvpn_server_test_cap_tx_pending(const mqvpn_server_t *s,
+                                                    uint32_t off);
+/* Test hook: the next n capsule send attempts on this server find the stream
+ * unable to take a byte (what a full flow-control window does). */
+MQVPN_INTERNAL void mqvpn_server_test_cap_send_again(mqvpn_server_t *s, int n);
+/* Test hook: while on, every capsule send attempt on this server finds the
+ * stream failed (what a reset stream does). */
+MQVPN_INTERNAL void mqvpn_server_test_cap_send_fail(mqvpn_server_t *s, int on);
+/* Test hook: runs the write notification of session off's tunnel stream and
+ * returns what it returned; -1 also without a tunnel stream. */
+MQVPN_INTERNAL int mqvpn_server_test_tunnel_writable(mqvpn_server_t *s, uint32_t off);
 
 /* Whether a MASQUE request needs Bearer auth. CONNECT-IP and connect-tcp use
  * this one answer: a server that never held a PSK or user is open on both.
