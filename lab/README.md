@@ -19,6 +19,7 @@ lc (Client) --ca--> lra (Router a: tbf + UDP-Delay-Relay) --> ls (mqvpn-Server) 
   (privates Ziel) oder `45.10.0.10` (öffentlich), `CC=cubic`, `P=1` (Streams),
   `DIR=` (leer = Upload, Standard `-R` = Download), `SHYB="EgressAllow = 192.168.50.0/24"`
   (Server-[Hybrid]), `CEXTRA=$'[Multipath]\nAckAnyPath = true'` (Client-Config).
+- `MQVPN_SERVER_BIN=` – andere Programmversion nur für den Server (alt gegen neu).
 - `bond_test.sh`, `max_test.sh`, `dns_test.sh` – ältere Einzeltests (Bündelung
   ohne Latenz, Obergrenze ohne Limit, `--lan-dns`-Umleitung).
 

@@ -2,6 +2,7 @@
 # run.sh wg|mq  PATHS(a|ab)  HYB(0|1)  [extra client config lines via EXTRA env]
 set -u
 M=${MQVPN_BIN:-$(cd "$(dirname "$0")/.." && pwd)/build/mqvpn}
+MS=${MQVPN_SERVER_BIN:-$M}  # a different server version
 KIND=$1; PATHS=${2:-a}; HYB=${3:-1}; T=${T:-15}; P=${P:-1}; DIR=${DIR:--R}
 W=/tmp/latw; mkdir -p $W
 iperf() { pkill -f "iperf3 [-]s" 2>/dev/null; sleep 0.3; ip netns exec li iperf3 -s -D; sleep 0.3; ip netns exec lc iperf3 -c ${TARGET:-45.10.0.10} ${CC:+-C $CC} $DIR -P $P -t $T -O 2 -J 2>/dev/null |
@@ -64,7 +65,7 @@ if [ "$HYB" = 1 ]; then printf '[Hybrid]\nEnabled = true\nTcp = auto\n'; fi
 printf '[Reorder]\nEnabled = true\n'
 echo "${CEXTRA:-}"
 } > /tmp/lat_c.conf
-ip netns exec ls $M --config /tmp/lat_s.conf > /tmp/lat_s.log 2>&1 &
+ip netns exec ls $MS --config /tmp/lat_s.conf > /tmp/lat_s.log 2>&1 &
 sleep 1.5
 ip netns exec lc $M --config /tmp/lat_c.conf > /tmp/lat_c.log 2>&1 &
 for i in $(seq 1 40); do ip -n lc addr show 2>/dev/null | grep -q "10.0.0." && break; sleep 0.25; done
